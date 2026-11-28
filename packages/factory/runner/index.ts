@@ -81,10 +81,9 @@ const AGENT_OOM_SCORE_ADJ = 500;
 const RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 
 /**
- * How long the runner waits for an agent's CLI to exit after it writes its
- * final result, before it stops the CLI. A CLI can keep running after its
- * result while the processes the agent started, such as a dev server, are
- * still running.
+ * How long the runner waits for an agent's CLI output to close after the CLI
+ * writes its final result, before it stops the CLI. A process that the agent
+ * started, such as a dev server, can keep the output open.
  */
 const RESULT_GRACE_MS = Number(process.env.FACTORY_RESULT_GRACE_MS ?? 30 * 1000);
 

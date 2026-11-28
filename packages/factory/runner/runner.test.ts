@@ -16,6 +16,14 @@ const calls = join(root, "calls");
 const port = 40000 + Math.floor(Math.random() * 20000);
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 // A fake Claude Code: it records how it was called, the prompt on its stdin
 // and the token that gh gets, and writes a transcript for a session named after its
@@ -86,8 +94,7 @@ case "$prompt" in
     sleep 30 >/dev/null 2>&1 &
     echo $! > linger.pid
     echo "{\\"type\\":\\"result\\",\\"result\\":\\"lingered\\",\\"session_id\\":\\"$session\\"}"
-    wait
-    exit 0 ;;
+    wait ;;
   *stall*)
     if [ ! -e draft.txt ]; then
       echo draft > draft.txt
@@ -1062,14 +1069,7 @@ test("a CLI that keeps running after its result is stopped, and its result is th
   await post(run({ id, message: say(id, "linger") }, { worktree: { branch: "issue-65" } }));
   assert.equal((await nextReply()).text, "lingered");
   const child = Number(readFileSync(join(data, "worktrees", "acme-api", "issue-65", "linger.pid"), "utf8"));
-  await until(() => {
-    try {
-      process.kill(child, 0);
-      return false;
-    } catch {
-      return true;
-    }
-  });
+  await until(() => !alive(child));
 });
 
 test("stopping a run's agent stops the processes that the agent started too", async () => {
@@ -1079,18 +1079,10 @@ test("stopping a run's agent stops the processes that the agent started too", as
   const pidFile = join(data, "worktrees", "acme-api", "issue-64", "child.pid");
   await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "");
   const child = Number(readFileSync(pidFile, "utf8"));
-  const alive = () => {
-    try {
-      process.kill(child, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  assert.ok(alive());
+  assert.ok(alive(child));
   lostRuns.add(body.id);
   await endedLost(body.id);
-  await until(() => !alive());
+  await until(() => !alive(child));
 });
 
 test("a run whose reply the router refuses because it marked the run lost stops its agent and posts nothing more", async () => {

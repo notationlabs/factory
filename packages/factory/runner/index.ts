@@ -80,6 +80,13 @@ const AGENT_OOM_SCORE_ADJ = 500;
 /** The longest a run's agent may take. */
 const RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 
+/**
+ * How long the runner waits for an agent's CLI output to close after the CLI
+ * writes its final result, before it stops the CLI. A process that the agent
+ * started, such as a dev server, can keep the output open.
+ */
+const RESULT_GRACE_MS = Number(process.env.FACTORY_RESULT_GRACE_MS ?? 30 * 1000);
+
 /** How long a stopped command's processes have to exit after SIGTERM, before they get SIGKILL. */
 const STOP_GRACE_MS = 10 * 1000;
 
@@ -696,7 +703,9 @@ const buildPrompt = (run: Run, messages: ThreadMessage[], seen: Seen | undefined
  * Returns the agent's final message, or `error` if the CLI failed, and the
  * session id the CLI reported either way. `progress` gets each message the
  * agent writes while it runs, if the runtime reads them, and `onSession` the
- * session's id. Once `signal` aborts, the runner stops the CLI.
+ * session's id. Once `signal` aborts, the runner stops the CLI. It also stops
+ * the CLI `RESULT_GRACE_MS` after the CLI writes its final result, and a
+ * result that isn't an error is the reply whatever the CLI's exit code.
  */
 const runAgent = async (
   adapter: RuntimeRunner,
@@ -715,6 +724,8 @@ const runAgent = async (
   const [command, commandArgs] = existsSync("/proc/self/oom_score_adj")
     ? ["sh", ["-c", `echo ${AGENT_OOM_SCORE_ADJ} > /proc/self/oom_score_adj; exec "$0" "$@"`, adapter.command, ...args]]
     : [adapter.command, args];
+  const finished = new AbortController();
+  let grace: ReturnType<typeof setTimeout> | undefined;
   const result = await exec(command, commandArgs, {
     cwd,
     env: {
@@ -726,8 +737,14 @@ const runAgent = async (
     },
     timeout: RUN_TIMEOUT_MS,
     input: adapter.input?.(context) ?? prompt,
-    signal,
+    signal: AbortSignal.any([signal, finished.signal]),
     onLine: (line) => {
+      if (!grace && adapter.parse(line)) {
+        grace = setTimeout(() => {
+          log({ run: run.id, state: "stopping agent", reason: `${adapter.name} didn't exit after its result.` });
+          finished.abort();
+        }, RESULT_GRACE_MS);
+      }
       const model = adapter.model?.(line);
       if (model) progress.model(model);
       const text = adapter.message?.(line);
@@ -740,8 +757,9 @@ const runAgent = async (
       }
     },
   });
+  clearTimeout(grace);
   const output = adapter.parse(result.stdout);
-  if (result.code !== 0 || !output || output.isError) {
+  if (!output || output.isError) {
     const detail = output?.result ?? (result.stderr.trim() || result.stdout.trim()).slice(-4000);
     return { text: "", sessionId: output?.sessionId, error: `${adapter.name} exited with code ${result.code}: ${detail}` };
   }

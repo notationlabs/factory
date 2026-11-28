@@ -59,7 +59,12 @@ export type RuntimeRunner = {
   input?(context: RunContext): string;
   /** The arguments that resume a session. */
   resume(sessionId: string): string[];
-  /** Reads the CLI's output. Returns undefined if it isn't the CLI's output. */
+  /**
+   * Reads the CLI's output, and returns its final result. Returns undefined
+   * if the output has no final result. The runner also calls it with each
+   * line of the output while the CLI runs, and stops the CLI shortly after a
+   * line that it returns a result for.
+   */
   parse(stdout: string): RuntimeOutput | undefined;
   /**
    * Reads one line of the CLI's output while it runs, and returns the text

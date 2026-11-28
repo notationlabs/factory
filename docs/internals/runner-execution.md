@@ -44,7 +44,9 @@ If the router answers a heartbeat with `lost`, or refuses a reply with 409, the 
 
 ## Stopping the agent
 
-The runner starts each command in its own process group. To stop the agent, it sends `SIGTERM` to the group, and `SIGKILL` 10 seconds later. This also stops the processes that the agent started, such as `tsc` or a dev server. The runner stops the agent when the run is lost or when it has run for 2 hours.
+The runner starts each command in its own process group. To stop the agent, it sends `SIGTERM` to the group, and `SIGKILL` 10 seconds later. This also stops the processes that the agent started, such as `tsc` or a dev server. The runner stops the agent when the run is lost, when it has run for 2 hours, or 30 seconds after the CLI writes its final result (`RESULT_GRACE_MS`). A CLI can keep running after its result while a process that the agent started, such as a dev server, is still running.
+
+The final result is the reply if it isn't an error, whatever the CLI's exit code.
 
 ## Container logs
 

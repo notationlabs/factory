@@ -41,7 +41,7 @@ The container runner loads `runtimes/<id>.ts` dynamically without `node_modules`
 | `args` | Required; builds CLI flags for print mode, permissions, model, and system prompt |
 | `input` | Optional; overrides stdin payload when the CLI lacks a system prompt flag |
 | `resume` | Required; returns extra CLI arguments to resume a saved session ID |
-| `parse` | Required; extracts `result`, `isError`, and `sessionId` from final stdout |
+| `parse` | Required; extracts `result`, `isError`, and `sessionId` from final stdout. The runner also calls it on each stdout line, and stops the CLI 30 seconds after a line it returns a result for |
 | `message` | Optional; parses an NDJSON stdout line into streaming assistant text |
 | `model` | Optional; parses an NDJSON stdout line into the active model identifier |
 | `session` | Optional; returns the session ID from an NDJSON stdout line. The runner needs it to save a new session during the run |

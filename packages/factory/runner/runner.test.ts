@@ -16,13 +16,21 @@ const calls = join(root, "calls");
 const port = 40000 + Math.floor(Math.random() * 20000);
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 // A fake Claude Code: it records how it was called, the prompt on its stdin
 // and the token that gh gets, and writes a transcript for a session named after its
 // working directory, and writes stream-json. It fails, edits the worktree,
 // exits with no result after it reports its session, runs until it's stopped the first time,
 // waits for the runner to refresh its tokens, hangs, writes messages
-// before its result, has the fake earlyoom stop it, or stalls after it edits the worktree and reports its
+// before its result, has the fake earlyoom stop it, keeps running after its result, or stalls after it edits the worktree and reports its
 // session the first time, when the prompt says so.
 const FAKE_CLAUDE = `#!/bin/sh
 prompt="$(cat)"
@@ -82,6 +90,11 @@ case "$prompt" in
       echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Looking."}]}}'
       exec sleep 30
     fi ;;
+  *linger*)
+    sleep 30 >/dev/null 2>&1 &
+    echo $! > linger.pid
+    echo "{\\"type\\":\\"result\\",\\"result\\":\\"lingered\\",\\"session_id\\":\\"$session\\"}"
+    wait ;;
   *stall*)
     if [ ! -e draft.txt ]; then
       echo draft > draft.txt
@@ -343,6 +356,7 @@ const startRunner = async () => {
       FACTORY_SAVE_INTERVAL_MS: "200",
       FACTORY_HEARTBEAT_INTERVAL_MS: "200",
       FACTORY_DONE_RETRY_MS: "50",
+      FACTORY_RESULT_GRACE_MS: "300",
       // Clones of github.com come from the local remotes.
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: `url.${join(root, "remotes")}/.insteadOf`,
@@ -1050,6 +1064,14 @@ test("a running run that the router marks lost stops its agent, saves its work, 
   assert.match(lastPrompt(), /### Messages in thread since last turn[^]*run forever[^]*carry on/);
 });
 
+test("a CLI that keeps running after its result is stopped, and its result is the reply", async () => {
+  const id = "github:acme/api#65";
+  await post(run({ id, message: say(id, "linger") }, { worktree: { branch: "issue-65" } }));
+  assert.equal((await nextReply()).text, "lingered");
+  const child = Number(readFileSync(join(data, "worktrees", "acme-api", "issue-65", "linger.pid"), "utf8"));
+  await until(() => !alive(child));
+});
+
 test("stopping a run's agent stops the processes that the agent started too", async () => {
   const id = "github:acme/api#64";
   const body = watched({ id, message: say(id, "leave a child") }, { worktree: { branch: "issue-64" } });
@@ -1057,18 +1079,10 @@ test("stopping a run's agent stops the processes that the agent started too", as
   const pidFile = join(data, "worktrees", "acme-api", "issue-64", "child.pid");
   await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "");
   const child = Number(readFileSync(pidFile, "utf8"));
-  const alive = () => {
-    try {
-      process.kill(child, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  assert.ok(alive());
+  assert.ok(alive(child));
   lostRuns.add(body.id);
   await endedLost(body.id);
-  await until(() => !alive());
+  await until(() => !alive(child));
 });
 
 test("a run whose reply the router refuses because it marked the run lost stops its agent and posts nothing more", async () => {

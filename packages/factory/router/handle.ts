@@ -1,8 +1,8 @@
-import type { Instance, ReleaseRequest, ShellAccess, ShellGrant, ShellRequest } from "../contracts/hub.ts";
+import type { Instance, ReleaseRequest, ShellAccess, ShellRequest } from "../contracts/hub.ts";
 import type { OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
 import type { AccessPermission, RepoPattern, RouterConfig } from "../contracts/router.ts";
 import { allowsRepo } from "../lib/repos.ts";
-import { type Grant, grantOf, granted } from "./access.ts";
+import { allowedRepos, granted } from "./access.ts";
 import {
   type ContainerBuild,
   type DeliveriesResult,
@@ -134,9 +134,10 @@ export type RemoteDeployer = {
    * Wakes the instance, restores its worktree, keeps it awake until
    * `leaseUntil`, and says how to connect. With `session`, it also restores
    * the session's transcript, and holds the worktree until the lease ends.
-   * Throws with a message for the person if it can't.
+   * Resolves to "lapsed" for a renewal of a lease that the instance no
+   * longer has. Throws with a message for the person if it can't.
    */
-  shell?(request: ShellRequest, grant: ShellGrant): Promise<ShellAccess>;
+  shell?(request: ShellRequest): Promise<ShellAccess | "lapsed">;
   /** Ends a lease that `shell` gave. A resumed session's worktree and transcript are saved first. */
   release?(request: ReleaseRequest): Promise<void>;
 };
@@ -693,7 +694,7 @@ const footerOf = async (
   const trigger = record?.dispatches.find((d) => d.run === run)?.trigger;
   const selector = trigger ? outpost?.triggers?.[trigger]?.match : undefined;
   const mention = (selector as { mention?: unknown } | undefined)?.mention;
-  const resume = grantsAnywhere(store, "sessions:resume", session.repo);
+  const resume = granted(store.config.operators, "sessions:resume", session.repo);
   return replyFooter({
     session,
     agent: outpost?.agents?.[session.agent],
@@ -1173,19 +1174,15 @@ export const signedIn = async (request: Request, store: RouterStore) => {
 type SignedIn = { person: Operator; channel: RemoteChannel };
 
 /**
- * Where the signed-in person has `permission`, as `grantOf` finds it, or a
- * 403 if no role grants it to them on any repo, or a 502 if the platform
- * can't say.
+ * The repos among `repos` where the signed-in person has `permission`, as
+ * `allowedRepos` finds them, or a 502 if the platform can't say.
  */
-const grantFor = async (store: RouterStore, { person, channel }: SignedIn, permission: AccessPermission, repos: string[]) => {
-  let grant: Grant;
+const allowedFor = async (store: RouterStore, { person, channel }: SignedIn, permission: AccessPermission, repos: string[]) => {
   try {
-    grant = await grantOf(store.config.operators, channel, person, permission, repos);
+    return await allowedRepos(store.config.operators, channel, person, permission, repos);
   } catch (error) {
     return json(502, { error: `the hub couldn't check ${person.login}'s roles: ${message(error)}` });
   }
-  if (!grant.any) return json(403, { error: `no role lets ${person.login} use ${permission}` });
-  return grant;
 };
 
 /**
@@ -1196,23 +1193,19 @@ const grantFor = async (store: RouterStore, { person, channel }: SignedIn, permi
 export const authorize = async (request: Request, store: RouterStore, permission: AccessPermission, repo: string) => {
   const found = await signedIn(request, store);
   if (found instanceof Response) return found;
-  const grant = await grantFor(store, found, permission, [repo]);
-  if (grant instanceof Response) return grant;
-  if (!grant.covers(repo)) return json(403, { error: `no role lets ${found.person.login} use ${permission} on ${repo}` });
+  const allowed = await allowedFor(store, found, permission, [repo]);
+  if (allowed instanceof Response) return allowed;
+  if (!allowed.length) return json(403, { error: `no role lets ${found.person.login} use ${permission} on ${repo}` });
   return found.person;
 };
-
-/** Whether any role grants `permission` on `repo`, to anyone. It makes no call to the platform. */
-export const grantsAnywhere = (store: RouterStore, permission: AccessPermission, repo: string) =>
-  granted(store.config.operators, permission, repo);
 
 /** Lists the last deploy, and the containers' latest builds, of each repo where the person has `deploys:read`. */
 const listRepos = async (store: RouterStore, found: SignedIn) => {
   if (!store.deploys) return json(501, { error: "the router keeps no deploys" });
   const repos = await store.deploys.list();
-  const grant = await grantFor(store, found, "deploys:read", repos.map((r) => r.repo));
-  if (grant instanceof Response) return grant;
-  const result: ReposResult = { repos: repos.filter((r) => grant.covers(r.repo)) };
+  const allowed = await allowedFor(store, found, "deploys:read", repos.map((r) => r.repo));
+  if (allowed instanceof Response) return allowed;
+  const result: ReposResult = { repos: repos.filter((r) => allowed.includes(r.repo)) };
   result.repos.sort((a, b) => a.repo.localeCompare(b.repo));
   return json(200, result);
 };
@@ -1220,16 +1213,17 @@ const listRepos = async (store: RouterStore, found: SignedIn) => {
 /** Lists the failed deliveries of the repos where the person has `deliveries:read`. */
 const listDeliveries = async (store: RouterStore, found: SignedIn) => {
   const failed = await store.inbox.failed();
-  const grant = await grantFor(store, found, "deliveries:read", failed.map((d) => d.repo));
-  if (grant instanceof Response) return grant;
-  const result: DeliveriesResult = { failed: failed.filter((d) => grant.covers(d.repo)) };
+  const allowed = await allowedFor(store, found, "deliveries:read", failed.map((d) => d.repo));
+  if (allowed instanceof Response) return allowed;
+  const result: DeliveriesResult = { failed: failed.filter((d) => allowed.includes(d.repo)) };
   result.failed.sort((a, b) => a.received - b.received);
   return json(200, result);
 };
 
 /**
  * Replays one failed delivery, or every one of the repos where the person
- * has `deliveries:replay`. Runs reply to this router's origin.
+ * has `deliveries:replay`. A named delivery that isn't failed, or that the
+ * person may not replay, is skipped. Runs reply to this router's origin.
  */
 const replay = async (request: Request, store: RouterStore, found: SignedIn) => {
   const body = await readJson<ReplayRequest>(request);
@@ -1238,27 +1232,18 @@ const replay = async (request: Request, store: RouterStore, found: SignedIn) => 
   if ((body.connection === undefined) !== (body.id === undefined)) {
     return json(400, { error: "name both connection and id, or neither" });
   }
+  const failed = await inbox.failed();
+  const allowed = await allowedFor(store, found, "deliveries:replay", failed.map((d) => d.repo));
+  if (allowed instanceof Response) return allowed;
+  let targets = failed.filter((d) => allowed.includes(d.repo));
   const result: ReplayResult = { replayed: [], skipped: [] };
-  const failed = (await inbox.failed()).map(({ connection, id, repo }) => ({ connection, id, repo }));
-  let targets: { connection: string; id: string; repo?: string }[] = failed;
   if (body.connection !== undefined && body.id !== undefined) {
     const { connection, id } = body;
-    targets = [{ connection, id, repo: failed.find((d) => d.connection === connection && d.id === id)?.repo }];
-  }
-  const grant = await grantFor(store, found, "deliveries:replay", targets.flatMap((t) => t.repo ?? []));
-  if (grant instanceof Response) return grant;
-  const named = body.id !== undefined ? targets[0] : undefined;
-  if (named?.repo !== undefined && !grant.covers(named.repo)) {
-    return json(403, { error: `no role lets ${found.person.login} use deliveries:replay on ${named.repo}` });
+    targets = targets.filter((d) => d.connection === connection && d.id === id);
+    if (!targets.length) result.skipped.push({ connection, id });
   }
   const { origin } = new URL(request.url);
-  for (const { connection, id, repo } of targets) {
-    // The inbox would skip a delivery that it no longer has as failed.
-    if (repo === undefined) {
-      result.skipped.push({ connection, id });
-      continue;
-    }
-    if (!grant.covers(repo)) continue;
+  for (const { connection, id } of targets) {
     const replayed = await inbox.replay(connection, id, origin);
     result[replayed ? "replayed" : "skipped"].push({ connection, id });
   }
@@ -1331,7 +1316,7 @@ export const handle = (request: Request, store: RouterStore) => {
     return admin(request, pathname.slice("/admin/".length), store);
   }
   if (request.method === "GET" && pathname.startsWith(SESSION_PATH)) {
-    return sessionPage(request, store);
+    return Promise.resolve(sessionPage(request));
   }
   return Promise.resolve(json(404, { error: "not found" }));
 };

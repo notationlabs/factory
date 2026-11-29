@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { connect, exitCode, keepLease, MIN_RENEW_MS, renewDelay, runAttached } from "./lease.ts";
+import { HubError } from "./operator.ts";
 
 const MINUTE = 60_000;
 
@@ -14,30 +15,52 @@ const flush = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 };
 
-test("keepLease renews before the lease lapses, takes each answer's lease, and stops", async (t) => {
+test("keepLease renews the same lease before it lapses, and stops", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
   const renewed: string[] = [];
-  let n = 0;
-  const keeper = keepLease({ lease: "l0", leaseUntil: 5 * MINUTE }, async (lease) => {
-    renewed.push(lease);
-    n++;
-    return { lease: `l${n}`, leaseUntil: Date.now() + 5 * MINUTE };
-  });
+  const keeper = keepLease(
+    { lease: "l0", leaseUntil: 5 * MINUTE },
+    async (lease) => {
+      renewed.push(lease);
+      return { leaseUntil: Date.now() + 5 * MINUTE };
+    },
+    () => assert.fail("not lapsed"),
+  );
   t.mock.timers.tick(2.5 * MINUTE - 1);
   await flush();
   assert.deepEqual(renewed, []);
   t.mock.timers.tick(1);
   await flush();
   assert.deepEqual(renewed, ["l0"]);
-  assert.equal(keeper.lease, "l1");
   t.mock.timers.tick(2.5 * MINUTE);
   await flush();
-  assert.deepEqual(renewed, ["l0", "l1"]);
+  assert.deepEqual(renewed, ["l0", "l0"]);
   await keeper.stop();
   t.mock.timers.tick(10 * MINUTE);
   await flush();
-  assert.deepEqual(renewed, ["l0", "l1"]);
-  assert.equal(keeper.lease, "l2");
+  assert.deepEqual(renewed, ["l0", "l0"]);
+});
+
+test("keepLease stops, and calls lapsed, when the hub answers 410", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  let tries = 0;
+  let lapsed = 0;
+  const keeper = keepLease(
+    { lease: "l0", leaseUntil: 5 * MINUTE },
+    async () => {
+      tries++;
+      throw new HubError("gone", 410);
+    },
+    () => lapsed++,
+    () => assert.fail("no warning"),
+  );
+  t.mock.timers.tick(2.5 * MINUTE);
+  await flush();
+  t.mock.timers.tick(10 * MINUTE);
+  await flush();
+  assert.equal(tries, 1);
+  assert.equal(lapsed, 1);
+  await keeper.stop();
 });
 
 test("keepLease retries a failed renewal sooner, and warns", async (t) => {
@@ -47,11 +70,12 @@ test("keepLease retries a failed renewal sooner, and warns", async (t) => {
   let fail = true;
   const keeper = keepLease(
     { lease: "l0", leaseUntil: 5 * MINUTE },
-    async (lease) => {
+    async () => {
       at.push(Date.now());
       if (fail) throw new Error("the hub is down");
-      return { lease, leaseUntil: Date.now() + 5 * MINUTE };
+      return { leaseUntil: Date.now() + 5 * MINUTE };
     },
+    () => assert.fail("not lapsed"),
     (message) => warnings.push(message),
   );
   t.mock.timers.tick(2.5 * MINUTE);
@@ -70,10 +94,13 @@ test("keepLease retries a failed renewal sooner, and warns", async (t) => {
 test("stop waits for a renewal in flight", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
   let finish!: () => void;
-  const keeper = keepLease({ lease: "l0", leaseUntil: 5 * MINUTE }, () =>
-    new Promise((resolve) => {
-      finish = () => resolve({ lease: "l1", leaseUntil: 10 * MINUTE });
-    }),
+  const keeper = keepLease(
+    { lease: "l0", leaseUntil: 5 * MINUTE },
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ leaseUntil: 10 * MINUTE });
+      }),
+    () => {},
   );
   t.mock.timers.tick(2.5 * MINUTE);
   let stopped = false;
@@ -84,7 +111,6 @@ test("stop waits for a renewal in flight", async (t) => {
   assert.equal(stopped, false);
   finish();
   await stopping;
-  assert.equal(keeper.lease, "l1");
 });
 
 test("a command killed by a signal exits as a shell reports it", () => {
@@ -107,4 +133,11 @@ test("connect releases the lease when the command exits, and when it can't start
   assert.equal(await connect(access, renew, async (lease) => released.push(lease)), 3);
   await assert.rejects(connect({ ...access, argv: ["factory-no-such-program"] }, renew, async (lease) => released.push(lease)));
   assert.deepEqual(released, ["l0", "l0"]);
+});
+
+test("runAttached ends the command when its signal aborts", async () => {
+  const end = new AbortController();
+  const running = runAttached([process.execPath, "-e", "setTimeout(() => {}, 60_000)"], {}, end.signal);
+  setTimeout(() => end.abort(), 100);
+  assert.equal(await running, 143);
 });

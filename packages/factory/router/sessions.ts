@@ -1,5 +1,3 @@
-import type { RouterStore } from "./handle.ts";
-
 /** What names a session: an agent's runs in one conversation of a repo. */
 export type SessionKey = { repo: string; conversation: string; agent: string };
 
@@ -80,7 +78,7 @@ export const assignSession = async (
     const existing = await store.get(id);
     if (existing && !sameKey(existing, key)) continue;
     if (existing && existing.container === place.container && existing.instance === place.instance) return existing;
-    const moved = existing && existing.instance !== place.instance;
+    const moved = existing && (existing.container !== place.container || existing.instance !== place.instance);
     const { runtimeSession, ...rest }: SessionRecord = existing ?? { id, ...key, ...place };
     const record: SessionRecord = { ...rest, ...place, ...(runtimeSession && !moved && { runtimeSession }) };
     await store.put(record);
@@ -97,6 +95,3 @@ export const noteRuntimeSession = async (store: SessionStore, id: string, runtim
   await store.put(updated);
   return updated;
 };
-
-/** What the session ID `id` resolves to, if the hub has it. */
-export const resolveSession = async (store: RouterStore, id: string) => store.sessions?.get(id);

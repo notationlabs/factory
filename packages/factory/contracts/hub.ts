@@ -43,18 +43,22 @@ export type Instance = {
   running: boolean;
 };
 
-/** What `factory container ssh` and `factory container resume` ask the deployer for. */
+/**
+ * What `factory container ssh` and `factory container resume` ask the
+ * deployer for. The router adds what a run in the instance would get: the
+ * container's runtimes, its startup files, and new tokens.
+ */
 export type ShellRequest = Omit<Instance, "running"> & {
   /** Runs this instead of an interactive shell. */
   command?: string[];
-  /** Restores this session's transcript, and holds the worktree, for `resume`. */
-  session?: { conversation: string; agent: string };
+  /**
+   * For `resume`: restores this session's transcript, and holds the worktree.
+   * `agent` is the session's agent as the outpost config has it, and
+   * `runtimeSession` the runtime's own session ID.
+   */
+  session?: { conversation: string; agent: { id: string; runtime: string } & Record<string, unknown>; runtimeSession: string };
   /** The lease that an earlier answer gave, which this request renews. */
   lease?: string;
-};
-
-/** What the router adds to a `ShellRequest`: what a run in the instance would get. */
-export type ShellGrant = {
   /** The container's runtimes, whose accounts' credentials the instance gets. */
   runtimes: string[];
   /** The container's startup files. */
@@ -63,8 +67,6 @@ export type ShellGrant = {
   cloneToken: string;
   /** A token for each of the container's code host policies. */
   tokens: { policy: string; repo: string; token: string }[];
-  /** For `resume`: the session's agent as the outpost config has it, and the runtime's own session ID. */
-  session?: { agent: { id: string; runtime: string } & Record<string, unknown>; runtimeSession: string };
 };
 
 /** How the CLI connects to an instance. */

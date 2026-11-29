@@ -15,7 +15,6 @@ export type {
   OperatorAuth,
   ReleaseRequest,
   ShellAccess,
-  ShellGrant,
   ShellRequest,
 } from "./hub.ts";
 export type {

@@ -242,10 +242,12 @@ export const isBranchName = (name: string) =>
  * worktree. `env` is the credentials that a run's container gets. With
  * `session`, the runner restores the session's transcript, and holds the
  * worktree until the lease ends. A second request with the same `lease`
- * renews it, and writes the new tokens.
+ * renews it, and writes the new tokens. With `renew`, the runner answers 410
+ * if it no longer has the lease, rather than attach again.
  */
 export type Attach = {
   lease: string;
+  renew?: boolean;
   /** How long the lease lasts from now. */
   ms: number;
   repo: string;

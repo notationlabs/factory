@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import type { ShellAccess } from "@notation/factory";
+import { HubError } from "./operator.ts";
 
 /** Renewals are at least this far apart, including retries after a failed one. */
 export const MIN_RENEW_MS = 10_000;
@@ -9,22 +10,24 @@ export const MIN_RENEW_MS = 10_000;
 export const renewDelay = (leaseUntil: number, now: number) => Math.max(MIN_RENEW_MS, Math.floor((leaseUntil - now) / 2));
 
 export type LeaseKeeper = {
-  /** The lease as the last answer named it. */
-  readonly lease: string;
   /** Stops renewing, and waits for a renewal in flight. */
   stop: () => Promise<void>;
 };
 
 /**
  * Renews `access`'s lease with `renew` before it lapses, until `stop`. A
- * failed renewal is retried, and each failure is reported with `warn`.
+ * failed renewal is retried, and each failure is reported with `warn`. If
+ * the hub answers 410, the instance no longer has the lease, so it stops
+ * renewing and calls `lapsed`.
  */
 export const keepLease = (
   access: Pick<ShellAccess, "lease" | "leaseUntil">,
-  renew: (lease: string) => Promise<Pick<ShellAccess, "lease" | "leaseUntil">>,
+  renew: (lease: string) => Promise<Pick<ShellAccess, "leaseUntil">>,
+  lapsed: () => void,
   warn: (message: string) => void = (message) => console.error(`factory: ${message}`),
 ): LeaseKeeper => {
-  let { lease, leaseUntil } = access;
+  const { lease } = access;
+  let { leaseUntil } = access;
   let stopped = false;
   let inFlight: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -34,12 +37,16 @@ export const keepLease = (
   const tick = () => {
     inFlight = renew(lease).then(
       (renewed) => {
-        lease = renewed.lease;
         leaseUntil = renewed.leaseUntil;
       },
       (error) => {
-        const lapsed = Date.now() >= leaseUntil ? " The lease has lapsed, so the instance may sleep." : "";
-        warn(`Couldn't renew the lease: ${error instanceof Error ? error.message : error}.${lapsed} Trying again.`);
+        if (error instanceof HubError && error.status === 410) {
+          stopped = true;
+          lapsed();
+          return;
+        }
+        const late = Date.now() >= leaseUntil ? " The lease has lapsed, so the instance may sleep." : "";
+        warn(`Couldn't renew the lease: ${error instanceof Error ? error.message : error}.${late} Trying again.`);
       },
     );
     inFlight.then(() => {
@@ -49,9 +56,6 @@ export const keepLease = (
   };
   schedule();
   return {
-    get lease() {
-      return lease;
-    },
     stop: async () => {
       stopped = true;
       clearTimeout(timer);
@@ -69,18 +73,22 @@ export const exitCode = (code: number | null, signal: NodeJS.Signals | null) =>
  * Programs like wrangler misbehave when their output is piped, so the child
  * inherits stdio. Ctrl-C reaches the child through the terminal, so the CLI
  * ignores SIGINT while the child runs, and passes SIGTERM and SIGHUP on.
+ * When `end` aborts, the child gets SIGTERM.
  */
-export const runAttached = (argv: string[], env: Record<string, string> = {}) =>
+export const runAttached = (argv: string[], env: Record<string, string> = {}, end?: AbortSignal) =>
   new Promise<number>((resolve, reject) => {
     const [file, ...args] = argv;
     if (!file) return reject(new Error("The hub answered with no command to run."));
     const child = spawn(file, args, { stdio: "inherit", env: { ...process.env, ...env } });
     const ignore = () => {};
     const forward = (signal: NodeJS.Signals) => child.kill(signal);
+    const terminate = () => child.kill("SIGTERM");
     process.on("SIGINT", ignore);
     process.on("SIGTERM", forward);
     process.on("SIGHUP", forward);
+    end?.addEventListener("abort", terminate);
     const done = () => {
+      end?.removeEventListener("abort", terminate);
       process.off("SIGINT", ignore);
       process.off("SIGTERM", forward);
       process.off("SIGHUP", forward);
@@ -100,7 +108,9 @@ export const runAttached = (argv: string[], env: Record<string, string> = {}) =>
  * code:
  * 1. Prints the notes on what the instance couldn't restore.
  * 2. Runs `access.argv` attached to the terminal, renewing the lease meanwhile.
- * 3. Releases the lease when the command exits.
+ *    If the instance no longer has the lease, it ends the command and says
+ *    that the session was detached.
+ * 3. Releases the lease when the command exits, unless it had lapsed.
  */
 export const connect = async (
   access: ShellAccess,
@@ -108,15 +118,21 @@ export const connect = async (
   release: (lease: string) => Promise<unknown>,
 ) => {
   for (const note of access.notes ?? []) console.error(`Note: ${note}`);
-  const keeper = keepLease(access, renew);
+  const detach = new AbortController();
+  const keeper = keepLease(access, renew, () => {
+    console.error("\nfactory: The instance no longer has this connection's lease, because it lapsed. Factory detached the session. Run the command again to connect again.");
+    detach.abort();
+  });
   let code: number;
   try {
-    code = await runAttached(access.argv, access.env);
+    code = await runAttached(access.argv, access.env, detach.signal);
   } finally {
     await keeper.stop();
-    await release(keeper.lease).catch((error) =>
-      console.error(`factory: Couldn't release the lease, so the instance stays awake until it lapses: ${error instanceof Error ? error.message : error}`),
-    );
+    if (!detach.signal.aborted) {
+      await release(access.lease).catch((error) =>
+        console.error(`factory: Couldn't release the lease, so the instance stays awake until it lapses: ${error instanceof Error ? error.message : error}`),
+      );
+    }
   }
   return code;
 };

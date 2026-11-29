@@ -1,4 +1,4 @@
-import type { Instance, ReleaseRequest, ShellAccess, ShellGrant, ShellRequest } from "@notation/factory";
+import type { Instance, ReleaseRequest, ShellAccess, ShellRequest } from "@notation/factory";
 import { type AttachResult, deriveKey, hmacHex, timingSafeEqual } from "@notation/factory/router";
 import {
   LEASE_MS,
@@ -111,30 +111,29 @@ export const sshArgv = (instance: string, remote: string, tty: boolean) => [
 /**
  * Wakes the instance through its outpost Worker, has the runner restore it,
  * and answers with the SSH command. A request with `lease` renews that
- * lease. The lease lasts `LEASE_MS`.
+ * lease, and resolves to "lapsed" if the runner no longer has it. The lease
+ * lasts `LEASE_MS`.
  */
-export const openShell = async (access: OutpostAccess, request: ShellRequest, grant: ShellGrant): Promise<ShellAccess> => {
-  if (request.session && !grant.session) throw new Error("A resume needs the session's agent and runtime session.");
+export const openShell = async (access: OutpostAccess, request: ShellRequest): Promise<ShellAccess | "lapsed"> => {
   const lease = request.lease ?? crypto.randomUUID();
   const leaseUntil = Date.now() + LEASE_MS;
   const body: OutpostShell = {
     name: request.name,
     container: request.container,
     lease,
-    runtimes: grant.runtimes,
+    ...(request.lease !== undefined && { renew: true }),
+    runtimes: request.runtimes,
     attach: {
       repo: request.repo,
-      files: grant.files,
-      cloneToken: grant.cloneToken,
-      tokens: grant.tokens,
-      ...(request.session &&
-        grant.session && {
-          session: { conversation: request.session.conversation, agent: grant.session.agent, runtimeSession: grant.session.runtimeSession },
-        }),
+      files: request.files,
+      cloneToken: request.cloneToken,
+      tokens: request.tokens,
+      ...(request.session && { session: request.session }),
     },
   };
   const result = await postOutpost<OutpostShellResult>(access, "/shell", body);
   if (result === "building") throw new Error(`The container \`${request.container}\`'s first image build hasn't finished.`);
+  if ("lapsed" in result) return "lapsed";
   const { id, answer } = result;
   const remote = remoteCommand(answer, request.command ?? answer.command);
   return {

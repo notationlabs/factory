@@ -337,6 +337,8 @@ export class OutpostContainer extends Container<Env> {
   async shell(request: OutpostShell): Promise<OutpostShellResult> {
     const place = instanceWorktree(request.name);
     if (!place) throw new Error(`${request.name} isn't an instance name.`);
+    // A sleeping container has no leases.
+    if (request.renew && !this.ctx.container?.running) return { lapsed: true };
     const env = await this.env.DEPLOYER.credentials(request.runtimes, request.attach.repo);
     try {
       await this.startAndWaitForPorts({
@@ -348,13 +350,14 @@ export class OutpostContainer extends Container<Env> {
       throw error;
     }
     await this.noteSelf(request.name);
-    const attach: Attach = { ...request.attach, ...place, lease: request.lease, ms: LEASE_MS, env };
+    const attach: Attach = { ...request.attach, ...place, lease: request.lease, ...(request.renew && { renew: true }), ms: LEASE_MS, env };
     const response = await this.containerFetch("http://runner/attach", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(attach),
     });
     const text = await response.text();
+    if (response.status === 410) return { lapsed: true };
     if (!response.ok) {
       let error = `The runner refused the connection with status ${response.status}: ${text.slice(0, 500)}`;
       try {

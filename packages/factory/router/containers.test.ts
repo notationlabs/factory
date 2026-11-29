@@ -178,6 +178,32 @@ test("listing instances needs containers:ssh on the repo, and lists each contain
   assert.equal((await call(s, "GET", "/admin/instances?repo=acme/api&container=ci", { login: "alice" })).status, 404);
 });
 
+test("the router calls the deployer's methods without binding them, as a Workers RPC stub needs", async () => {
+  const { s, calls } = store();
+  // An RPC stub answers every property as a remote method, so `instances.bind` would be a call to the deployer.
+  const rpc = (target: RemoteDeployer) =>
+    new Proxy(target, {
+      get: (object, key) => {
+        const value = object[key as keyof RemoteDeployer];
+        if (typeof value !== "function") return value;
+        return new Proxy(value, {
+          get: (fn, prop) => {
+            if (prop === "bind") throw new Error('The RPC receiver does not implement the method "bind".');
+            return Reflect.get(fn, prop);
+          },
+        });
+      },
+    });
+  s.deployer = rpc(s.deployer!);
+  assert.equal((await call(s, "GET", "/admin/instances?repo=acme/api", { login: "alice" })).status, 200);
+  const opened = await call(s, "POST", "/admin/shell", { login: "alice", body: { repo: "acme/api", container: "dev", name: "worktree:issue-1" } });
+  assert.equal(opened.status, 200);
+  assert.equal((await call(s, "POST", "/admin/release", { bearer: opened.body.leaseToken, body: { lease: opened.body.lease } })).status, 200);
+  assert.equal(calls.instances.length, 1);
+  assert.equal(calls.shell.length, 1);
+  assert.equal(calls.release.length, 1);
+});
+
 test("a shell needs containers:ssh, and the deployer gets the container's runtimes, files and new tokens", async () => {
   const { s, calls } = store();
   const body = { repo: "acme/api", container: "dev", name: "worktree:issue-1", command: ["ls", "-la"] };

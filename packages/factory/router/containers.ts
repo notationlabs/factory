@@ -119,11 +119,22 @@ const sessionInfo = (origin: string, record: SessionRecord): SessionInfo => ({
 });
 
 /**
+ * The deployer's optional method `key`, called on the deployer. A Workers RPC
+ * stub answers every property as a remote method, `bind` included, so the
+ * method can't be bound with `Function.prototype.bind`.
+ */
+const call = <K extends "shell" | "instances" | "release">(deployer: RemoteDeployer | undefined, key: K) => {
+  const method = deployer?.[key];
+  if (!deployer || !method) return undefined;
+  return ((...args: unknown[]) => (deployer[key] as (...args: unknown[]) => unknown)(...args)) as NonNullable<RemoteDeployer[K]>;
+};
+
+/**
  * What a shell or resume in the repo's container needs from the router:
  * the deployer's `shell`, the outpost's container, and new tokens.
  */
 const prepare = async (store: RouterStore, repo: string, container: string) => {
-  const shell = store.deployer?.shell?.bind(store.deployer);
+  const shell = call(store.deployer, "shell");
   if (!shell) return json(501, { error: "The hub's deployer can't open shells in containers." });
   const outpost = await store.outpost(repo);
   if (!outpost) return json(404, { error: `The hub has no outpost for ${repo}.` });
@@ -234,7 +245,7 @@ const instances = async (request: Request, url: URL, store: RouterStore) => {
   if (!repo) return json(400, { error: "name the repo with ?repo=<owner/name>" });
   const person = await authorize(request, store, "containers:ssh", repo);
   if (person instanceof Response) return person;
-  const list = store.deployer?.instances?.bind(store.deployer);
+  const list = call(store.deployer, "instances");
   if (!list) return json(501, { error: "The hub's deployer can't list container instances." });
   const outpost = await store.outpost(repo);
   if (!outpost) return json(404, { error: `The hub has no outpost for ${repo}.` });
@@ -308,7 +319,7 @@ const shell = async (request: Request, store: RouterStore) => {
 
 /** Has the deployer end the lease of `grant`. */
 const release = async (store: RouterStore, grant: LeaseGrant) => {
-  const end = store.deployer?.release?.bind(store.deployer);
+  const end = call(store.deployer, "release");
   if (!end) return json(501, { error: "The hub's deployer can't release container instances." });
   try {
     await end({ repo: grant.repo, container: grant.container, name: grant.instance, lease: grant.lease });

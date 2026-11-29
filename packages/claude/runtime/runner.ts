@@ -57,7 +57,9 @@ const claude: RuntimeRunner = {
     ];
     if (typeof agent.model === "string") args.push("--model", agent.model);
     if (typeof agent.effort === "string") args.push("--effort", agent.effort);
-    args.push("--append-system-prompt", systemPrompt);
+    // A resumed session otherwise reuses the system prompt recorded on its
+    // first request, so it never sees a changed runner or agent prompt.
+    args.push("--system-prompt-snapshot", "off", "--append-system-prompt", systemPrompt);
     if (agent.settings) args.push("--settings", JSON.stringify(agent.settings));
     return args;
   },

@@ -53,5 +53,5 @@ const coder = new claude.Agent("coder", {
 | Config directory | `CLAUDE_CONFIG_DIR` set to `/data/agents/<agent>/.claude` |
 | Environment | `DISABLE_AUTOUPDATER=1` and `CLAUDE_ENV_FILE` exporting `CLAUDE_CODE_OAUTH_TOKEN` |
 | Tracked home file | `.claude.json` inside `CLAUDE_CONFIG_DIR` |
-| Session resume | `--resume <sessionId>` |
+| Session resume | `--resume <sessionId>`. `--system-prompt-snapshot off` makes a resumed session use the current system prompt rather than the one from its first run |
 | Transcript persistence | `projects` directory across container sleeps |

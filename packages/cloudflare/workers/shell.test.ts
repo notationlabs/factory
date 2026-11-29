@@ -74,10 +74,10 @@ test("a shell wakes the instance through its outpost Worker, and connects with s
     runtimes: ["claude"],
     attach: { repo: "acme/api", files: {}, cloneToken: "clone", tokens: grant.tokens },
   });
-  assert.deepEqual(shell.argv.slice(0, -1), [
+  assert.match(shell.argv[2] ?? "", /^ProxyCommand=sh -c '.*' %h$/);
+  assert.deepEqual([...shell.argv.slice(0, 2), ...shell.argv.slice(3, -1)], [
     "ssh",
     "-o",
-    "ProxyCommand=wrangler containers ssh %h",
     "-o",
     "StrictHostKeyChecking=no",
     "-o",
@@ -170,6 +170,21 @@ test("an interactive remote command opens a new terminal as factory and sets TER
   assert.match(interactive, /exec su --pty factory /);
   const command = remoteCommand(answer, ["true"]);
   assert.doesNotMatch(command, /--pty|TERM=/);
+});
+
+test("the ProxyCommand runs cf containers ssh --stdio, or wrangler without cf, or says it needs one", () => {
+  const proxy = (sshArgv("0123abcd", "true", false)[2] ?? "").replace(/^ProxyCommand=/, "").replaceAll("%h", "0123abcd");
+  const bin = (tools: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "factory-proxy-"));
+    for (const tool of tools) writeFileSync(join(dir, tool), `#!/bin/sh\necho ${tool} "$@"\n`, { mode: 0o755 });
+    return dir;
+  };
+  const run = (tools: string[]) => spawnSync("/bin/sh", ["-c", proxy], { encoding: "utf8", env: { PATH: `${bin(tools)}:/usr/bin:/bin` } });
+  assert.equal(run(["cf", "wrangler"]).stdout, "cf containers ssh 0123abcd --stdio\n");
+  assert.equal(run(["wrangler"]).stdout, "wrangler containers ssh 0123abcd\n");
+  const neither = run([]);
+  assert.equal(neither.status, 1);
+  assert.match(neither.stderr, /needs the cf CLI or wrangler/);
 });
 
 test("the ssh command takes the remote command as one argument", () => {

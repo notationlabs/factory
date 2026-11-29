@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { connect, exitCode, keepLease, MIN_RENEW_MS, renewDelay, runAttached } from "./lease.ts";
 import { HubError } from "./operator.ts";
@@ -153,6 +156,33 @@ test("connect releases the lease when the command exits, and when it can't start
   assert.equal(await connect(access, { renew, release }), 3);
   await assert.rejects(connect({ ...access, argv: ["factory-no-such-program"] }, { renew, release }));
   assert.deepEqual(released, ["l0", "l0"]);
+});
+
+test("connect runs the command again while it fails to connect as it starts, and stops after forMs", async () => {
+  const renew = async () => assert.fail("no renewal in time");
+  const release = async () => {};
+  const counter = join(mkdtempSync(join(tmpdir(), "factory-retry-")), "tries");
+  // Exits 255, as ssh does when it can't connect, on its first two tries.
+  const flaky = `const fs = require("node:fs"); const n = Number(fs.existsSync(process.argv[1]) ? fs.readFileSync(process.argv[1], "utf8") : 0) + 1; fs.writeFileSync(process.argv[1], String(n)); process.exit(n < 3 ? 255 : 0);`;
+  const access = { argv: [process.execPath, "-e", flaky, counter], lease: "l0", leaseMs: 5 * MINUTE };
+  const retry = { quickMs: 5_000, forMs: 5_000, waitMs: 10 };
+  assert.equal(await connect(access, { renew, release }, retry), 0);
+  assert.equal(readFileSync(counter, "utf8"), "3");
+  const failing = { ...access, argv: [process.execPath, "-e", "process.exit(255)"] };
+  assert.equal(await connect(failing, { renew, release }, { quickMs: 5_000, forMs: 0, waitMs: 10 }), 255);
+});
+
+test("connect doesn't run a command again that ran longer than quickMs, or exited otherwise", async () => {
+  const renew = async () => assert.fail("no renewal in time");
+  const release = async () => {};
+  const counter = join(mkdtempSync(join(tmpdir(), "factory-retry-")), "tries");
+  const count = (code: number) =>
+    `const fs = require("node:fs"); fs.appendFileSync(process.argv[1], "x"); process.exit(${code});`;
+  const run = (code: number, quickMs: number) =>
+    connect({ argv: [process.execPath, "-e", count(code), counter], lease: "l0", leaseMs: 5 * MINUTE }, { renew, release }, { quickMs, forMs: 5_000, waitMs: 10 });
+  assert.equal(await run(255, 0), 255);
+  assert.equal(await run(7, 5_000), 7);
+  assert.equal(readFileSync(counter, "utf8"), "xx");
 });
 
 test("runAttached ends the command when its signal aborts", async () => {

@@ -99,10 +99,12 @@ The instance's `shell` starts the container with the same credentials as a run, 
 The deployer answers with this `argv`:
 
 ```sh
-ssh -o "ProxyCommand=wrangler containers ssh %h" -o StrictHostKeyChecking=no \
+ssh -o "ProxyCommand=<proxy> %h" -o StrictHostKeyChecking=no \
   -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR [-t] \
   cloudchamber@<Durable Object ID> -- '<remote command>'
 ```
+
+`<proxy>` runs `cf containers ssh <id> --stdio` if the `cf` CLI is on the person's `PATH`, or else `wrangler containers ssh <id>`, which proxies over stdio when its output isn't a terminal. With neither, it exits with a message. An instance that was just woken can refuse SSH for a few seconds after its runner is ready, with `INSTANCE_NOT_READY`, so the CLI runs the command again when it exits 255 within 5 seconds, for up to 30 seconds.
 
 - `-t` is there for an interactive shell or a resume, and left out when the person gives a command, so its output can be piped.
 - If the session runs as root, the remote command becomes `factory` with `runuser`, `setpriv` or `su`, whichever the image has. Without any of them, it exits with a message. It then runs the lease's script with `sh`, with the person's command as its arguments. If it can't read the script, because the session runs as another user, it exits with a message and runs nothing.

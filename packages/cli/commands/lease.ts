@@ -113,15 +113,28 @@ export type LeaseCalls = {
 };
 
 /**
+ * When the command exits 255 within `quickMs` of starting, `connect` waits
+ * `waitMs` and runs it again, until `forMs` have passed since the first try.
+ * `ssh` exits 255 when it can't connect, and an instance that the hub just
+ * woke may not take SSH connections for a few seconds after its runner is
+ * ready: Cloudflare answers `INSTANCE_NOT_READY`. A remote command that
+ * exits 255 that quickly is run again too.
+ */
+export type ConnectRetry = { quickMs: number; forMs: number; waitMs: number };
+
+const CONNECT_RETRY: ConnectRetry = { quickMs: 5_000, forMs: 30_000, waitMs: 3_000 };
+
+/**
  * Connects to an instance with `access`, and resolves with the command's exit
  * code:
  * 1. Prints the notes on what the instance couldn't restore.
  * 2. Runs `access.argv` attached to the terminal, renewing the lease meanwhile.
- *    If the instance no longer has the lease, it ends the command and says
- *    that the session was detached.
+ *    If the command fails to connect straight away, it runs it again, as
+ *    `ConnectRetry` says. If the instance no longer has the lease, it ends the
+ *    command and says that the session was detached.
  * 3. Releases the lease when the command exits, unless it had lapsed.
  */
-export const connect = async (access: ShellAccess, { renew, release }: LeaseCalls) => {
+export const connect = async (access: ShellAccess, { renew, release }: LeaseCalls, retry = CONNECT_RETRY) => {
   for (const note of access.notes ?? []) console.error(`Note: ${note}`);
   const detach = new AbortController();
   const keeper = keepLease(access, renew, (status) => {
@@ -134,7 +147,15 @@ export const connect = async (access: ShellAccess, { renew, release }: LeaseCall
   });
   let code: number;
   try {
-    code = await runAttached(access.argv, access.env, detach.signal);
+    const first = Date.now();
+    for (;;) {
+      const started = Date.now();
+      code = await runAttached(access.argv, access.env, detach.signal);
+      const quick = Date.now() - started < retry.quickMs;
+      if (code !== 255 || !quick || detach.signal.aborted || Date.now() - first >= retry.forMs) break;
+      console.error("factory: The connection failed as it started, which happens while a woken instance starts taking connections. Trying again…");
+      await new Promise((resolve) => setTimeout(resolve, retry.waitMs));
+    }
   } finally {
     await keeper.stop();
     if (!detach.signal.aborted) {

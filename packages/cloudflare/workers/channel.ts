@@ -78,8 +78,8 @@ export default class ChannelWorker extends WorkerEntrypoint<Env> {
     return messages(thread);
   }
 
-  async acknowledge(delivery: Delivery<unknown>, selectors: unknown[]) {
-    await channel(context(this.env)).acknowledge?.(delivery, selectors);
+  async acknowledge(delivery: Delivery<unknown>, selectors: unknown[], all: unknown[] = []) {
+    await channel(context(this.env)).acknowledge?.(delivery, selectors, all);
   }
 
   async answered(delivery: Delivery<unknown>) {

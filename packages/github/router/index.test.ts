@@ -186,7 +186,7 @@ test("on an issue with the listen label, a comment that mentions another agent d
 test("the default listen label is cut to GitHub's 50 characters", async () => {
   await withGithub({}, async (_, writes) => {
     const d = await accepted("issue_comment", commentPayload);
-    await keyed.acknowledge!(d, [selector({ mention: "@some-org/a-very-long-team-name-that-goes-on-and-on" })]);
+    await keyed.acknowledge!(d, [selector({ mention: "@some-org/a-very-long-team-name-that-goes-on-and-on" })], []);
     const [, , body] = writes.find(([, path]) => path.endsWith("/labels"))!;
     const [label] = (body as { labels: string[] }).labels;
     assert.equal(label!.length, 50);
@@ -415,9 +415,9 @@ test("remove deletes a comment", async () => {
 
 test("acknowledge reacts with 👀 to the comment that matched, or to the issue for an issue event", async () => {
   await withGithub({}, async (_, writes) => {
-    await keyed.acknowledge!(await accepted("issue_comment", commentPayload), []);
+    await keyed.acknowledge!(await accepted("issue_comment", commentPayload), [], []);
     const opened = { action: "opened", repository: commentPayload.repository, issue: commentPayload.issue };
-    await keyed.acknowledge!(await accepted("issues", opened), []);
+    await keyed.acknowledge!(await accepted("issues", opened), [], []);
     assert.deepEqual(writes, [
       ["POST", "/repos/acme/api/issues/comments/99/reactions", { content: "eyes" }],
       ["POST", "/repos/acme/api/issues/7/reactions", { content: "eyes" }],
@@ -442,7 +442,7 @@ test("answered removes the App's 👀 from the comment that matched, or from the
 test("acknowledge adds the listen label of each selector that listens", async () => {
   await withGithub({}, async (_, writes) => {
     const d = await accepted("issue_comment", commentPayload);
-    await keyed.acknowledge!(d, [selector(), selector({ mention: "@cursor", listen: false })]);
+    await keyed.acknowledge!(d, [selector(), selector({ mention: "@cursor", listen: false })], []);
     const labelled = writes.filter(([, path]) => path.endsWith("/labels"));
     assert.deepEqual(labelled, [["POST", "/repos/acme/api/issues/7/labels", { labels: ["claude:listening"] }]]);
   });
@@ -451,8 +451,30 @@ test("acknowledge adds the listen label of each selector that listens", async ()
 test("acknowledge adds no label that the issue has", async () => {
   await withGithub({}, async (_, writes) => {
     const d = await accepted("issue_comment", commentPayload);
-    await keyed.acknowledge!({ ...d, data: { ...d.data, labels: ["Claude:Listening"] } }, [selector()]);
-    assert.equal(writes.filter(([, path]) => path.endsWith("/labels")).length, 0);
+    await keyed.acknowledge!({ ...d, data: { ...d.data, labels: ["Claude:Listening"] } }, [selector()], []);
+    assert.equal(writes.filter(([, path]) => path.includes("/labels")).length, 0);
+  });
+});
+
+test("acknowledge moves listening to the agents that a mention starts", async () => {
+  const all = [selector(), selector({ mention: "@droid" }), selector({ mention: "@cursor" })];
+  const labelWrites = (writes: [string, string, unknown][]) =>
+    writes.filter(([, path]) => path.includes("/labels")).sort(([, a], [, b]) => a.localeCompare(b));
+  await withGithub({}, async (_, writes) => {
+    const d = await accepted("issue_comment", commentPayload);
+    const data = { ...d.data, body: "@droid take this over", labels: ["claude:listening", "cursor:listening", "bug"] };
+    await keyed.acknowledge!({ ...d, data }, [selector({ mention: "@droid" })], all);
+    assert.deepEqual(labelWrites(writes), [
+      ["POST", "/repos/acme/api/issues/7/labels", { labels: ["droid:listening"] }],
+      ["DELETE", "/repos/acme/api/issues/7/labels/claude%3Alistening", undefined],
+      ["DELETE", "/repos/acme/api/issues/7/labels/cursor%3Alistening", undefined],
+    ]);
+  });
+  await withGithub({}, async (_, writes) => {
+    const d = await accepted("issue_comment", commentPayload);
+    const data = { ...d.data, body: "and the tests", labels: ["claude:listening", "droid:listening"] };
+    await keyed.acknowledge!({ ...d, data }, [selector()], all);
+    assert.deepEqual(labelWrites(writes), []);
   });
 });
 

@@ -239,7 +239,8 @@ const selectorsOf = (outpost: OutpostConfig, provider: string, delivery: Deliver
  * 1. Reads the repo's outpost config as it is now.
  * 2. Has the channel show on the delivery's post that a run is starting,
  *    once. It passes the channel the selectors of the delivery's triggers,
- *    as the outpost has them now.
+ *    and of all the outpost's triggers on the provider, as the outpost has
+ *    them now.
  *    Then it dispatches each due trigger with new tokens.
  * 3. A dispatch whose container's first image build hasn't finished waits
  *    for it. See `waitForBuild`. It isn't tried again while the deploy log
@@ -262,7 +263,8 @@ export const advance = async (record: DeliveryRecord, store: RouterStore, now = 
         const trigger = outpost?.triggers?.[d.trigger];
         return trigger ? [trigger.match] : [];
       });
-      await channel.acknowledge(record.delivery, selectors).catch((error) =>
+      const all = outpost ? selectorsOf(outpost, entry.provider, record.delivery) : [];
+      await channel.acknowledge(record.delivery, selectors, all).catch((error) =>
         console.error(JSON.stringify({ delivery: record.id, state: "acknowledge failed", error: message(error) })),
       );
       record.acknowledged = true;

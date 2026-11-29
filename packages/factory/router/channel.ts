@@ -124,9 +124,10 @@ interface ChannelBase<E> {
   /**
    * Shows on the delivery's post that a run is starting for it, such as with
    * GitHub's 👀 reaction. `selectors` are those of the triggers that start
-   * runs for it.
+   * runs for it, and `all` are those of all the outpost's triggers on the
+   * provider's connections for the delivery's scope, as `match` gets them.
    */
-  acknowledge?(delivery: Delivery<E>, selectors: unknown[]): Promise<void>;
+  acknowledge?(delivery: Delivery<E>, selectors: unknown[], all: unknown[]): Promise<void>;
   /**
    * Shows that the delivery's post has been answered, once a run's last
    * reply or failure notice is posted, such as by removing GitHub's 👀

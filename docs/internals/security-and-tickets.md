@@ -58,11 +58,11 @@ Every `/admin/*` call verifies that signature, and then checks the person agains
 
 1. The router keeps the roles whose `can` includes the route's permission, such as `deploys:read` for `GET /admin/repos`.
 2. For each of those roles, it calls the channel's `matchRole(who, person, repos)`. `repos` are the repos that the request is about, inside the role's `repos`. The channel answers `all` for a match that doesn't depend on the repo, such as a user or a team member, and the subset of `repos` where a repo-dependent match holds, such as write access for `collaborators()`.
-3. The router answers 403 if no role matches, and filters lists to the repos that the matching roles cover.
+3. A route on one repo answers 403 if no role matches. A route that lists deploys or deliveries answers only those of the repos that the matching roles cover, which may be none, and a replay skips the deliveries of other repos. `allowedRepos` in `packages/factory/router/access.ts` does this check.
 
 Removing a person from a role revokes their access on the next request. The GitHub channel caches write access and team membership for up to one minute (`MEMBERSHIP_TTL_MS` in `packages/github/router/membership.ts`).
 
-Routes outside `/admin/*` that act on one repo call `authorize(request, store, permission, repo)` from `@notation/factory/router`. It resolves to the signed-in `Operator`, or to a 401, 403 or 502 response. `grantsAnywhere(store, permission, repo)` answers whether any role grants a permission on a repo, from the config alone.
+Routes that act on one repo call `authorize(request, store, permission, repo)` in `packages/factory/router/handle.ts`. It resolves to the signed-in `Operator`, or to a 401, 403 or 502 response. `granted(operators, permission, repo)` in `access.ts` answers whether any role grants a permission on a repo, from the config alone. The reply footer's resume row and `GET /admin/serves` use it.
 
 ## Restart links
 

@@ -149,7 +149,7 @@ The router adds the footer, not the agent. A silent run, and a run that was skip
 
 The router gives each agent's session a short ID, such as `k7m2q9`, when it first dispatches a run for that repo, conversation and agent. Later runs in the conversation keep the ID. IDs are unique within a hub.
 
-The router keeps a record of what each ID names: the repo, the conversation, the agent, and the container and instance of the conversation's last run. When a run ends, the runner reports the runtime's own session ID, and the router adds it to the record. If a run moves to another instance, the record drops the old runtime session ID until the new run reports its own.
+The router keeps a record of what each ID names: the repo, the conversation, the agent, and the container and instance of the conversation's last run. When a run ends, the runner reports the runtime's own session ID, and the router adds it to the record. If a run moves to another container or instance, the record drops the old runtime session ID until the new run reports its own.
 
 When the final reply is posted, the router removes the 👀. It also removes it when it posts a failure notice for a run that couldn't be dispatched. If several triggers start runs for one comment, the first run to finish removes it.
 

@@ -98,10 +98,15 @@ type Instance = {
 type ShellRequest = Omit<Instance, "running"> & {
   /** Runs this instead of an interactive shell. */
   command?: string[];
-  /** Restores this session's transcript, and holds the worktree, for `resume`. */
-  session?: { conversation: string; agent: string };
+  /** For `resume`: restores this session's transcript, and holds the worktree. */
+  session?: { conversation: string; agent: { id: string; runtime: string } & Record<string, unknown>; runtimeSession: string };
   /** The lease that an earlier answer gave, which this request renews. */
   lease?: string;
+  /** What a run in the instance would get. */
+  runtimes: string[];
+  files: Record<string, string | Record<string, unknown>>;
+  cloneToken: string;
+  tokens: { policy: string; repo: string; token: string }[];
 };
 
 type ShellAccess = {
@@ -115,14 +120,14 @@ type ShellAccess = {
 };
 
 instances?(repo: string, container: string): Promise<Instance[]>;
-shell?(request: ShellRequest, grant: ShellGrant): Promise<ShellAccess>;
+shell?(request: ShellRequest): Promise<ShellAccess | "lapsed">;
 release?(request: ReleaseRequest): Promise<void>;
 ```
 
 - `instances` lists the instances that have taken a run, and whether each one runs now.
-- `shell` wakes the instance with the same credentials as a run, restores its worktree, keeps it awake until `leaseUntil`, and says how to connect. `grant` is what the router adds: the container's runtimes and files, a clone token and the policy tokens, and for a resume, the agent's config and the runtime's session ID. Throw an error with a message for the person, such as when the container has no free instance.
+- `shell` wakes the instance with the same credentials as a run, restores its worktree, keeps it awake until `leaseUntil`, and says how to connect. The router adds the container's runtimes and files, a clone token and the policy tokens, and for a resume, the session's agent config and the runtime's session ID. Resolve to `"lapsed"` for a renewal of a lease that the instance no longer has, and the router answers 410, so the CLI ends the connection. Throw an error with a message for the person, such as when the container has no free instance.
 - `release` ends a lease when the CLI disconnects. For a resume, save the worktree and the transcript first.
 
-The runner does the work inside the container. Post an `Attach` to the runner's `POST /attach`, and a `Release` to `POST /release`, and keep the container awake while `GET /status` answers `leases` above 0. See [Container Access](../internals/container-access.md).
+The runner does the work inside the container. Post an `Attach` to the runner's `POST /attach`, with `renew: true` for a renewal, and a `Release` to `POST /release`, and keep the container awake while `GET /status` answers `leases` above 0. See [Container Access](../internals/container-access.md).
 
 The router marks a run lost if it gets no heartbeat for 5 minutes, counting from the first heartbeat. If your deployer holds a run while its container starts, post a heartbeat to `run.reply.heartbeat` when you take the run, and then every minute until the runner has it. If you can't deliver the run, send the failure reply with `done: true`.

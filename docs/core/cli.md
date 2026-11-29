@@ -71,7 +71,7 @@ factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
 
 ### `factory infra status`
 
-Sign in and print each repository's last deploy status, container build status, and any deliveries that failed in the last 7 days. The command lists deploys only for the repos where a role grants you `deploys:read`, and failed deliveries only for the repos where a role grants you `deliveries:read`:
+Sign in and print each repository's last deploy status, container build status, and any deliveries that failed in the last 7 days. The command lists deploys only for the repos where a role grants you `deploys:read`, and failed deliveries only for the repos where a role grants you `deliveries:read`. Without such a role, the lists are empty:
 
 ```sh [Terminal]
 factory infra status
@@ -87,7 +87,7 @@ Retry all failed deliveries from the last 7 days, or target one specific deliver
 factory infra replay [<delivery>]
 ```
 
-Replaying evaluates against each repository's current outpost configuration.
+Replaying evaluates against each repository's current outpost configuration. The command replays only the deliveries of repos where a role grants you `deliveries:replay`, and skips the others.
 
 ### `factory infra sign-in`
 
@@ -182,13 +182,15 @@ Both commands do the following:
 
 If the CLI can't release the lease, the instance stays awake until the lease lapses, 5 minutes after the last renewal.
 
+If the CLI couldn't renew the lease in time and the lease lapsed, the hub answers that it no longer has the lease. The CLI then ends the command and says that the session was detached. Run the command again to connect again.
+
 ### Finding the hub
 
 An outpost repository doesn't name its hub. The CLI uses the first of these:
 
 1. The `--hub <url>` flag.
 2. `hub` in `.factory/config.ts`.
-3. The hub that says it serves the repository, out of the hubs that you have a cached session for.
+3. The hub that says it serves the repository, out of the hubs that you have a cached session for. A hub says so only if a role on it grants `containers:ssh` or `sessions:resume` on the repository.
 
 The CLI asks cached hubs without opening the browser. If no hub serves the repository, the command fails and says to sign in with `factory infra sign-in <url>`. If more than one does, it fails and says to pass `--hub`.
 
@@ -211,6 +213,6 @@ sequenceDiagram
   Router-->>CLI: Signed session token (4-hour TTL)
 ```
 
-The CLI binds `http://127.0.0.1:47219/callback` to receive the OAuth callback, so port 47219 must be free during sign-in. Anyone with a GitHub account can sign in, and the router returns a signed session token valid for 4 hours. The session doesn't grant anything itself. The router checks each request against the roles that `github.Access` declares, so a command fails with 403 if no role grants its permission.
+The CLI binds `http://127.0.0.1:47219/callback` to receive the OAuth callback, so port 47219 must be free during sign-in. Anyone with a GitHub account can sign in, and the router returns a signed session token valid for 4 hours. The session doesn't grant anything itself. The router checks each request against the roles that `github.Access` declares, so a container command fails with 403 if no role grants its permission on the repository, and `factory infra status` lists nothing that no role lets you see.
 
 Sessions are cached by router origin in `~/.config/notation-factory/sessions.json` with `0600` file permissions. The CLI reuses a cached session until 5 minutes before expiry and automatically re-authenticates if the router rejects a token.

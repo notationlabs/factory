@@ -58,27 +58,29 @@ test("keepLease counts each lease's length from when the answer arrives, whateve
   await keeper.stop();
 });
 
-test("keepLease stops, and calls lapsed, when the hub answers 410", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
-  let tries = 0;
-  let lapsed = 0;
-  const keeper = keepLease(
-    { lease: "l0", leaseMs: 5 * MINUTE },
-    async () => {
-      tries++;
-      throw new HubError("gone", 410);
-    },
-    () => lapsed++,
-    () => assert.fail("no warning"),
-  );
-  t.mock.timers.tick(2.5 * MINUTE);
-  await flush();
-  t.mock.timers.tick(10 * MINUTE);
-  await flush();
-  assert.equal(tries, 1);
-  assert.equal(lapsed, 1);
-  await keeper.stop();
-});
+for (const status of [410, 401, 403]) {
+  test(`keepLease stops, and calls lapsed with the status, when the hub answers ${status}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+    let tries = 0;
+    const lapsed: number[] = [];
+    const keeper = keepLease(
+      { lease: "l0", leaseMs: 5 * MINUTE },
+      async () => {
+        tries++;
+        throw new HubError("gone", status);
+      },
+      (answered) => lapsed.push(answered),
+      () => assert.fail("no warning"),
+    );
+    t.mock.timers.tick(2.5 * MINUTE);
+    await flush();
+    t.mock.timers.tick(10 * MINUTE);
+    await flush();
+    assert.equal(tries, 1);
+    assert.deepEqual(lapsed, [status]);
+    await keeper.stop();
+  });
+}
 
 test("keepLease retries a failed renewal sooner, and warns", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
@@ -147,8 +149,9 @@ test("connect releases the lease when the command exits, and when it can't start
   const released: string[] = [];
   const renew = async () => assert.fail("no renewal in time");
   const access = { argv: [process.execPath, "-e", "process.exit(3)"], lease: "l0", leaseMs: 5 * MINUTE };
-  assert.equal(await connect(access, renew, async (lease) => released.push(lease)), 3);
-  await assert.rejects(connect({ ...access, argv: ["factory-no-such-program"] }, renew, async (lease) => released.push(lease)));
+  const release = async (lease: string) => released.push(lease);
+  assert.equal(await connect(access, { renew, release }), 3);
+  await assert.rejects(connect({ ...access, argv: ["factory-no-such-program"] }, { renew, release }));
   assert.deepEqual(released, ["l0", "l0"]);
 });
 

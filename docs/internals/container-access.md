@@ -20,24 +20,25 @@ sequenceDiagram
   DO->>Runner: POST /attach
   Runner-->>DO: the lease's script
   DO-->>Deployer: Durable Object ID, runner's answer
-  Deployer-->>CLI: argv, env, lease, leaseMs
+  Deployer-->>Router: argv, env, lease, leaseMs
+  Router-->>CLI: the deployer's answer and a lease token
   CLI->>CLI: run argv (ssh through wrangler)
 ```
 
 ## Router routes
 
-Each route takes the admin session as `authorization: Bearer <session>` and answers JSON. The answer types are exported from `@notation/factory/router`, and `ShellRequest`, `ReleaseRequest` and `ShellAccess` from `@notation/factory`.
+Each route takes the admin session as `authorization: Bearer <session>`, except renewals and releases, which take the lease token instead. Each answers JSON. The answer types are exported from `@notation/factory/router`, and `ShellRequest`, `ReleaseRequest` and `ShellAccess` from `@notation/factory`.
 
 | Route | Permission | Body | Answer |
 | :--- | :--- | :--- | :--- |
 | `GET /admin/serves?repo=<owner/name>` | Signed in, and `containers:ssh` or `sessions:resume` to get `serves: true` | | `ServesResult`: `{ repo, serves, containers }` |
 | `GET /admin/instances?repo=<owner/name>[&container=<id>]` | `containers:ssh` | | `InstancesResult`: `{ instances: Instance[] }` |
-| `POST /admin/shell` | `containers:ssh` | `{ repo, container, name, command?, lease? }`, from `ShellRequest` | `ShellAccess` |
-| `POST /admin/release` | `containers:ssh` | `ReleaseRequest`: `{ repo, container, name, lease }` | `{ ok: true }` |
+| `POST /admin/shell` | `containers:ssh` | `{ repo, container, name, command? }`, from `ShellRequest`, or `LeaseRequest` to renew: `{ lease }` | `LeaseAccess` |
+| `POST /admin/release` | `containers:ssh` | `LeaseRequest` | `{ ok: true }` |
 | `GET /admin/sessions?repo=<owner/name>` | `sessions:resume` | | `SessionsResult`: `{ sessions: SessionInfo[] }`, the latest dispatch first |
 | `GET /admin/sessions/<id>` | `sessions:resume` | | `SessionInfo` |
-| `POST /admin/sessions/<id>/resume` | `sessions:resume` | `{}`, or `ResumeLease` to renew: `{ lease, container, instance }` | `ResumeAccess`: `ShellAccess` with `container` and `instance` |
-| `POST /admin/sessions/<id>/release` | `sessions:resume` | `ResumeLease` | `{ ok: true }` |
+| `POST /admin/sessions/<id>/resume` | `sessions:resume` | `{}`, or `LeaseRequest` to renew | `LeaseAccess` |
+| `POST /admin/sessions/<id>/release` | `sessions:resume` | `LeaseRequest` | `{ ok: true }` |
 | `GET /s/<id>` | None | | An HTML page that says how to resume the session. It doesn't look the session up, so it doesn't show which IDs exist |
 
 - `name` is `worktree:<branch>` or `scratch:<conversation>`.
@@ -45,17 +46,17 @@ Each route takes the admin session as `authorization: Bearer <session>` and answ
 - Without `container`, `/admin/instances` lists the instances of each of the outpost's containers.
 - `SessionInfo` is the session's record, `{ id, repo, conversation, agent, container, instance, at?, runtimeSession? }`, with its `url` and `resumable`. `at` is when the router last dispatched a run for the session. A session is resumable once a run has reported the runtime's session ID.
 - The session routes answer 404 both for a session that doesn't exist and for one that the person may not resume, so nobody learns which IDs exist.
-- `ShellAccess` is `{ argv, env?, lease, leaseMs, notes? }`. The CLI runs `argv` with `env` added, attached to the terminal. `notes` say what the instance couldn't restore.
+- `ShellAccess` is `{ argv, env?, lease, leaseMs, notes? }`. The CLI runs `argv` with `env` added, attached to the terminal. `notes` say what the instance couldn't restore. `LeaseAccess` is `ShellAccess` with `leaseToken`, which only the first answer has.
 - `leaseMs` is how long the lease lasts from when the CLI gets the answer. It is a duration, not a time, so the CLI's clock doesn't have to agree with the hub's.
 - The CLI asks again with `lease` before `leaseMs` have passed, for as long as the connection is open, and calls the release route when it disconnects. If the answer is 410, the instance no longer has the lease, so the CLI ends the connection and says that the session was detached.
-- A resume's renewals and its release carry the `container` and `instance` that the first answer gave. They reach the instance that holds the lease, even if a later run moved the session to another instance.
+- A renewal or a release takes the lease token as `authorization: Bearer <leaseToken>`, and never the admin session, so the CLI never has to open the browser to sign in while it is connected, and a connection can outlive the 4-hour admin session. The token is signed with the `router:lease` key. It names the person, the repo, the container, the instance, the lease, and the session for a resume. The router takes the repo, container and instance from the token, not the body, so a resume's renewals and release reach the instance that holds the lease, even if a later run moved the session to another instance. On each renewal and release, the router checks the person's roles in the config again. A token lasts 24 hours (`LEASE_TOKEN_TTL_MS`), so no connection is renewed for longer than that.
 
 Errors are `{ error }`, with the message to show:
 
 | Status | Meaning |
 | :--- | :--- |
 | 400 | The request is malformed, such as a name that isn't an instance name |
-| 401 | No session, or an expired one |
+| 401 | No session, or an expired one. For a renewal or a release, no lease token for that lease, or an expired one |
 | 403 | No role grants the permission on the repo. The session routes answer 404 instead |
 | 404 | The hub has no outpost for the repo, or no such container, agent or session |
 | 409 | The session has no runtime session yet, or the instance refused the connection because a run or another session uses the worktree |

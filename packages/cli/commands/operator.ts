@@ -183,3 +183,11 @@ export const adminIfSignedIn = async <T>(router: string, method: string, path: s
   if (!usable(cached, Date.now())) throw new HubError(`You aren't signed in to ${new URL(router).origin}.`, 401);
   return answer<T>(await call(router, method, path, cached!.session, body), method, path);
 };
+
+/**
+ * Calls a renewal or release route with a lease token in place of the admin
+ * session, so that it never opens the browser to sign in. Throws a
+ * `HubError` if the hub refuses the call.
+ */
+export const withLeaseToken = async <T>(router: string, method: string, path: string, token: string, body: unknown): Promise<T> =>
+  answer<T>(await call(router, method, path, token, body), method, path);

@@ -2,11 +2,13 @@ import type { AccessPermission, OperatorsEntry, RoleEntry } from "../contracts/r
 import { allowsRepo } from "../lib/repos.ts";
 import type { Operator, RemoteChannel, RoleMatch } from "./channel.ts";
 
-/** The roles that grant `permission`. */
-const rolesWith = (operators: OperatorsEntry | undefined, permission: AccessPermission) =>
-  Object.values(operators?.roles ?? {}).filter(
-    (role): role is RoleEntry => Array.isArray(role?.can) && role.can.includes(permission),
+/** The roles that grant `permission`, or any of them for a list. */
+const rolesWith = (operators: OperatorsEntry | undefined, permission: AccessPermission | AccessPermission[]) => {
+  const wanted = [permission].flat();
+  return Object.values(operators?.roles ?? {}).filter(
+    (role): role is RoleEntry => Array.isArray(role?.can) && role.can.some((can) => wanted.includes(can)),
   );
+};
 
 const inScope = (role: RoleEntry, repo: string) => !role.repos || allowsRepo(role.repos, repo);
 
@@ -18,9 +20,10 @@ export const granted = (operators: OperatorsEntry | undefined, permission: Acces
   rolesWith(operators, permission).some((role) => inScope(role, repo));
 
 /**
- * The repos among `repos` where `person` has `permission`. The channel is
- * asked once for each role that grants the permission, about the repos in
- * the role's `repos` that no earlier role allowed. A role whose check fails
+ * The repos among `repos` where `person` has `permission`, or any of them
+ * for a list. The channel is asked once for each role that grants the
+ * permission, about the repos in the role's `repos` that no earlier role
+ * allowed. A role whose check fails
  * is skipped, so another role can still allow the repos. Throws only if no
  * role allowed any repo and some role's check failed, since then the
  * platform couldn't say.
@@ -29,7 +32,7 @@ export const allowedRepos = async (
   operators: OperatorsEntry | undefined,
   channel: RemoteChannel,
   person: Operator,
-  permission: AccessPermission,
+  permission: AccessPermission | AccessPermission[],
   repos: string[],
 ): Promise<string[]> => {
   const allowed = new Set<string>();

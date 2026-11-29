@@ -203,13 +203,13 @@ export const verifyBuildReport = (rootKey: string, report: BuildReport, signatur
 /** A lost run that a restart link starts again: the run `run` of the delivery `delivery` of `connection`. `expires` is in ms since the epoch. */
 export type RestartTicket = { connection: string; delivery: string; run: string; expires: number };
 
-const base64url = (text: string) =>
+export const base64url = (text: string) =>
   btoa(String.fromCharCode(...new TextEncoder().encode(text)))
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replace(/=+$/, "");
 
-const fromBase64url = (text: string) =>
+export const fromBase64url = (text: string) =>
   new TextDecoder().decode(Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0)));
 
 /** A restart link's token: the ticket as base64url JSON, a dot, and its signature. */

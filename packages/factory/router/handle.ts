@@ -1125,7 +1125,7 @@ const readJson = async <T>(request: Request): Promise<T | Response> => {
 };
 
 /** The channel that signs people in, for an operator auth that signs in through a connection's platform. */
-const signInChannel = (store: RouterStore) => {
+export const signInChannel = (store: RouterStore) => {
   const operators = store.config.operators;
   if (!operators) return json(404, { error: "the hub has no operator auth" });
   // Only GitHub sign-in is built.
@@ -1188,7 +1188,7 @@ export const signedIn = async (request: Request, store: RouterStore) => {
 };
 
 /** Signed in, as `signedIn` finds them. */
-type SignedIn = { person: Operator; channel: RemoteChannel };
+export type SignedIn = { person: Operator; channel: RemoteChannel };
 
 /**
  * The repos among `repos` where the signed-in person has `permission`, as
@@ -1203,6 +1203,17 @@ const allowedFor = async (store: RouterStore, { person, channel }: SignedIn, per
 };
 
 /**
+ * The person, if a role lets them do `permission` on `repo`. Otherwise a
+ * response: 403 without the permission, and 502 if the platform can't say.
+ */
+export const permitted = async (store: RouterStore, found: SignedIn, permission: AccessPermission, repo: string) => {
+  const allowed = await allowedFor(store, found, permission, [repo]);
+  if (allowed instanceof Response) return allowed;
+  if (!allowed.length) return json(403, { error: `no role lets ${found.person.login} use ${permission} on ${repo}` });
+  return found.person;
+};
+
+/**
  * The person of the request's admin session, if a role lets them do
  * `permission` on `repo`. Otherwise a response: 401 without a good session,
  * 403 without the permission, and 502 if the platform can't say.
@@ -1210,10 +1221,7 @@ const allowedFor = async (store: RouterStore, { person, channel }: SignedIn, per
 export const authorize = async (request: Request, store: RouterStore, permission: AccessPermission, repo: string) => {
   const found = await signedIn(request, store);
   if (found instanceof Response) return found;
-  const allowed = await allowedFor(store, found, permission, [repo]);
-  if (allowed instanceof Response) return allowed;
-  if (!allowed.length) return json(403, { error: `no role lets ${found.person.login} use ${permission} on ${repo}` });
-  return found.person;
+  return permitted(store, found, permission, repo);
 };
 
 /** Lists the last deploy, and the containers' latest builds, of each repo where the person has `deploys:read`. */

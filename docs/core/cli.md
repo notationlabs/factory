@@ -1,6 +1,6 @@
 # CLI Reference
 
-The `factory` CLI deploys and inspects Notation Factory hubs from your infrastructure repository and subscribes outpost repositories to them.
+The `factory` CLI deploys and inspects Notation Factory hubs from your infrastructure repository, subscribes outpost repositories to them, and connects your terminal to an outpost's containers.
 
 ```sh [Terminal]
 @pm.add("-g @notation/factory-cli")
@@ -38,6 +38,7 @@ Place `.factory/config.ts` beside `.factory/infra.ts` in each subscribed reposit
 export default {
   githubApps: { gh: 123456 },
   repo: "acme/webapp",
+  hub: "https://acme--prod--router.your-subdomain.workers.dev",
 };
 ```
 
@@ -45,6 +46,7 @@ export default {
 | :--- | :--- |
 | `githubApps` | Maps each GitHub connection name in `.factory/infra.ts` to its numeric App ID |
 | `repo` | Explicit `owner/name` override when the git `origin` remote points elsewhere |
+| `hub` | The hub's router URL, which `factory container ssh` and `factory container resume` call. See [Finding the hub](#finding-the-hub) |
 
 The remote deployer evaluates `.factory/infra.ts` and ignores `.factory/config.ts`. Set `repo` when `.factory/` lives inside a subdirectory rather than the git repository root.
 
@@ -87,6 +89,16 @@ factory infra replay [<delivery>]
 
 Replaying evaluates against each repository's current outpost configuration.
 
+### `factory infra sign-in`
+
+Sign in to the hub whose router is at `<url>`, and cache the session. The command signs in again even when a session is cached:
+
+```sh [Terminal]
+factory infra sign-in <url>
+```
+
+The container commands ask each hub that you are signed in to whether it serves the repository. See [Finding the hub](#finding-the-hub).
+
 ### `factory infra down`
 
 Destroy the hub's Deployer, Router, outpost Workers, container applications, and vault secrets:
@@ -121,9 +133,68 @@ factory repo status [--repo <owner/name>]
 
 Exits with a non-zero code when the repository's last outpost deploy failed.
 
+## Container commands
+
+Run `factory container` commands inside an outpost repository, or anywhere with `--repo`. They need a role on the hub that grants `containers:ssh` or `sessions:resume` on the repository. See [`Access`](../reference/github.md#access).
+
+### `factory container ssh`
+
+Open a shell in a container instance, or run a command in it:
+
+```sh [Terminal]
+factory container ssh [--repo <owner/name>] [--container <name>]
+                      [--branch <branch> | --conversation <id>] [--hub <url>] [-- <cmd...>]
+```
+
+| Flag | Behavior |
+| :--- | :--- |
+| `--repo` | The repository. Defaults to `repo` in `.factory/config.ts`, then the git `origin` remote |
+| `--container` | The container. Needed only when the outpost has more than one |
+| `--branch` | Picks the instance of the branch's worktree |
+| `--conversation` | Picks the instance of the conversation's scratch worktree. Can't be used with `--branch` |
+| `--hub` | The hub's router URL. See [Finding the hub](#finding-the-hub) |
+| `-- <cmd...>` | Runs `<cmd...>` instead of a shell. The CLI exits with its exit code |
+
+Without `--branch` or `--conversation`, the CLI lists the container's instances that have run at least once, marks the running ones, and asks which one to use. An instance is named `worktree:<branch>` or `scratch:<conversation>`.
+
+The hub wakes a sleeping instance, restores the worktree from its last save, and gives the container the same credentials as for a run. Changes that you make in the shell are not saved, and are lost when the instance sleeps, unless a run saves the worktree first. If the container already runs its maximum number of instances, the command fails and says so.
+
+### `factory container resume`
+
+Open the agent's interactive interface on a session, in the session's worktree:
+
+```sh [Terminal]
+factory container resume [<session>] [--repo <owner/name>] [--hub <url>]
+```
+
+`<session>` is a session ID, such as `k7m2q9`, or a session URL, such as `https://<router>/s/k7m2q9`. The footer of each reply shows both. A URL names its hub, so the CLI doesn't look for one. Without `<session>`, the CLI lists the repository's sessions that can be resumed, and asks which one to use.
+
+The hub restores the worktree and the agent's transcript before you attach. While you are attached, new runs in the worktree wait, and each one posts a notice once. The worktree and the transcript are saved every minute and when you disconnect, and the next run continues from your session.
+
+### Connecting
+
+Both commands do the following:
+
+1. Ask the hub for the command that connects to the instance, and print the hub's notes on what the instance couldn't restore.
+2. Run the command attached to the terminal. On Cloudflare it is `ssh` through `wrangler containers ssh`, so it needs OpenSSH, `wrangler login`, and your public key in `cloudflare.Deployer`'s `authorizedKeys`. See [Cloudflare](../reference/cloudflare.md).
+3. Ask the hub again before the instance's lease lapses, every 2.5 minutes, so that the instance stays awake.
+4. Release the lease when the command exits, including on Ctrl-C and SIGTERM, and exit with the command's exit code.
+
+If the CLI can't release the lease, the instance stays awake until the lease lapses, 5 minutes after the last renewal.
+
+### Finding the hub
+
+An outpost repository doesn't name its hub. The CLI uses the first of these:
+
+1. The `--hub <url>` flag.
+2. `hub` in `.factory/config.ts`.
+3. The hub that says it serves the repository, out of the hubs that you have a cached session for.
+
+The CLI asks cached hubs without opening the browser. If no hub serves the repository, the command fails and says to sign in with `factory infra sign-in <url>`. If more than one does, it fails and says to pass `--hub`.
+
 ## Sign-in
 
-`factory infra status` and `factory infra replay` authenticate against the hub's router via GitHub OAuth rather than cloud provider credentials:
+`factory infra status`, `factory infra replay`, `factory infra sign-in` and the container commands authenticate against the hub's router via GitHub OAuth rather than cloud provider credentials:
 
 ```mermaid [Operator OAuth flow]
 sequenceDiagram

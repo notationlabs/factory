@@ -21,11 +21,18 @@ export type AccessConfig = v.InferInput<typeof accessConfig>;
 
 export type AccessOptions = AccessConfig & { connection: Connection };
 
-/** Contributes roles to the router's config, for people who sign in with GitHub through `connection`'s App. */
+/**
+ * Contributes roles to the router's config, for people who sign in with
+ * GitHub through `connection`'s App. If a role names a `team()`, the App
+ * also gets the organization permission Members read, which the team check
+ * needs.
+ */
 export const contributeRoles = (connection: Connection, roles: Record<string, RoleEntry>) => {
   connection.router.store.contribute({
     operators: { provider: "github", connection: connection.name, roles },
   });
+  const sets = Object.values(roles).flatMap((role) => (Array.isArray(role.who) ? role.who : [role.who]) as { kind?: string }[]);
+  if (sets.some((set) => set?.kind === "team")) connection.app.contribute({ permissions: { members: "read" } });
 };
 
 /**

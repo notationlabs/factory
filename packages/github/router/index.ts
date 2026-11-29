@@ -28,6 +28,7 @@ import {
   readDir,
   removeLabel,
   repoToken,
+  sharedRepoToken,
   sourceChanges,
   unreactEyes,
   writeCheck as writeRepoCheck,
@@ -301,10 +302,10 @@ const checkEvent = async (from: Selector["from"], event: GithubEvent, teams: Tea
   return checks.every((c) => c.result === "allowed") ? { result: "allowed" } : { result: "denied" };
 };
 
-/** A token for reading `repo`'s metadata, minted the first time it's called and shared after that. */
+/** A token for reading `repo`'s metadata, asked for the first time it's called and shared after that. */
 const metadataToken = (auth: AppAuth, repo: string) => {
   let token: Promise<string> | undefined;
-  return () => (token ??= repoToken(auth, repo, { metadata: "read" }));
+  return () => (token ??= sharedRepoToken(auth, repo, { metadata: "read" }));
 };
 
 /**
@@ -350,7 +351,7 @@ const matchRole = async (auth: () => Promise<AppAuth>, who: AuthorSet | AuthorSe
     await Promise.all(
       repos.map(async (repo) => {
         try {
-          const token = async () => repoToken(await auth(), repo, { metadata: "read" });
+          const token = async () => sharedRepoToken(await auth(), repo, { metadata: "read" });
           if (PUSH_ROLES.has(await repoRole(token, repo, person.login))) matched.push(repo);
         } catch (error) {
           errors.push(error);

@@ -488,7 +488,7 @@ const tokenFile = (run: Run) => {
  * `clone`, it also asks for a new clone token.
  */
 const refreshTokens = async (run: Run, clone = false) => {
-  const body: TokenRequest = { ticket: run.refresh.ticket, signature: run.refresh.signature, ...(clone && { clone }) };
+  const body: TokenRequest = { ticket: run.refresh.ticket, signature: run.refresh.signature, clone };
   const response = await fetch(run.refresh.url, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -498,7 +498,10 @@ const refreshTokens = async (run: Run, clone = false) => {
   const result = (await response.json()) as Tokens | TokenResult;
   // A router older than the runner ignores `clone` and answers with the policy tokens alone.
   if (Array.isArray(result)) run.tokens = result;
-  else Object.assign(run, { tokens: result.tokens, cloneToken: result.cloneToken });
+  else {
+    run.tokens = result.tokens;
+    run.cloneToken = result.cloneToken;
+  }
   await writeTokens(run.tokens);
 };
 
@@ -999,10 +1002,7 @@ const perform = async (run: Run, notes: string[], progress: Progress, lost: Abor
   const seen = Object.fromEntries(messages.map((m) => [m.id, bodyHash(m.body)]));
   // The router minted the run's tokens when it dispatched the run, and they
   // may have expired while the run waited in the queue.
-  await refreshTokens(run, true).catch((error) => {
-    log({ run: run.id, state: "token refresh failed", error: message(error) });
-    notes.push(`Factory couldn't refresh this run's GitHub tokens before it started, so it used the tokens it was dispatched with: ${message(error)}`);
-  });
+  await refreshTokens(run, true).catch((error) => log({ run: run.id, state: "token refresh failed", error: message(error) }));
   const repo = await fetchRepo(run, await loadCodeHost());
   await checkout(run, repo, worktree, notes);
   let sessionId = session?.id;

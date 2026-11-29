@@ -18,7 +18,7 @@ Each run fetches `code-host.ts` and `runtimes/<id>.ts` from `FACTORY_MODULES_URL
 
 ## Token refresh and environment
 
-A run may wait in the queue for longer than its tokens last, since the router mints them when it dispatches the run. So before the runner updates the repo's clone, it posts `TokenTicket` to `/tokens` with `clone: true`, and the router answers with new policy tokens and a new clone token. If that request fails, the run goes on with the tokens it was dispatched with and its reply says so. A router that predates `clone` answers with the policy tokens alone, and the run keeps its clone token.
+A run may wait in the queue for longer than its tokens last, since the router mints them when it dispatches the run. So before the runner updates the repo's clone, it posts `TokenTicket` to `/tokens` with `clone: true`, and the router answers with new policy tokens and a new clone token. If that request fails, the runner logs the error and the run goes on with the tokens it was dispatched with. A router that predates `clone` answers with the policy tokens alone, and the run keeps its clone token.
 
 Before launching the agent CLI, `writeTokens` atomically writes each policy token to `/data/github/<policy>` with mode 0600 using a temporary file and rename.
 

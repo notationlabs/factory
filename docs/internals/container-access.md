@@ -88,7 +88,7 @@ The outpost Worker takes `POST /instances`, `POST /shell` and `POST /release` fr
 
 Durable Objects can't be listed, so each instance records its name, its Durable Object ID and the time in the storage of the `STATE_INSTANCE` object when it takes a run or a connection. `POST /instances` reads that record, and asks each instance whether its container runs. It deletes the records of instances that no run or connection has used for 30 days.
 
-The deployer sends a renewal to the outpost Worker with `renew: true`. The instance answers `{ lapsed: true }` without starting the container if the container is asleep, or if the runner answers 410. If the runner answers 409 or 422, the instance answers `{ refused, error }` with that status.
+The deployer sends a renewal to the outpost Worker with `renew: true`. The instance answers `{ lapsed: true }` without starting the container if the container is asleep, or if the runner answers 410. A renewal doesn't fetch the credentials again, since the container already has them. If the runner answers 409 or 422, the instance answers `{ refused, error }` with that status.
 
 The instance's `shell` starts the container with the same credentials as a run, and fails with a message if Cloudflare has no instance for it, such as when the container already runs `maxInstances` instances. `onActivityExpired` keeps the container awake while the runner holds a lease, because an SSH connection doesn't count as activity.
 

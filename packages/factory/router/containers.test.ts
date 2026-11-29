@@ -325,6 +325,25 @@ test("a resume's renewal and release go to the instance that the lease was opene
   assert.equal(calls.release[0]!.name, "worktree:issue-1");
 });
 
+test("a resume's renewal doesn't read the session, so it works after the agent is renamed or the record is gone", async () => {
+  const { s, calls } = store();
+  const { leaseToken } = (await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "bob", body: {} })).body;
+  s.outpost = async (repo) => (repo === "acme/api" ? { ...outpost, agents: {} } : undefined);
+  s.sessions = { ...s.sessions!, get: async () => undefined };
+  const renewed = await call(s, "POST", "/admin/sessions/k7m2q9/resume", { bearer: leaseToken, body: { lease: "l1" } });
+  assert.equal(renewed.status, 200);
+  assert.deepEqual([calls.shell[1]!.name, calls.shell[1]!.lease, calls.shell[1]!.session], ["worktree:issue-1", "l1", undefined]);
+});
+
+test("a release takes only the lease token, and doesn't check roles again", async () => {
+  const { s, calls } = store();
+  const body = { repo: "acme/api", container: "dev", name: "worktree:issue-1" };
+  const { leaseToken } = (await call(s, "POST", "/admin/shell", { login: "alice", body })).body;
+  s.config.operators!.roles!.maintainers!.can = [];
+  assert.equal((await call(s, "POST", "/admin/release", { bearer: leaseToken, body: { lease: "l1" } })).status, 200);
+  assert.equal(calls.release.length, 1);
+});
+
 test("a session whose runs haven't reported a runtime session can't be resumed yet", async () => {
   const { s, calls } = store();
   const result = await call(s, "POST", "/admin/sessions/new1/resume", { login: "bob", body: {} });

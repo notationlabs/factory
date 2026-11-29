@@ -1,4 +1,4 @@
-import type { Instance, ReleaseRequest, ShellAccess, ShellRequest } from "../contracts/hub.ts";
+import type { Instance, ReleaseRequest, ShellAccess, ShellRefusal, ShellRequest } from "../contracts/hub.ts";
 import type { OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
 import type { AccessPermission, RepoPattern, RouterConfig } from "../contracts/router.ts";
 import { allowsRepo } from "../lib/repos.ts";
@@ -131,13 +131,14 @@ export type RemoteDeployer = {
   /** The container's instances that have taken a run. */
   instances?(repo: string, container: string): Promise<Instance[]>;
   /**
-   * Wakes the instance, restores its worktree, keeps it awake until
-   * `leaseUntil`, and says how to connect. With `session`, it also restores
+   * Wakes the instance, restores its worktree, keeps it awake for
+   * `leaseMs`, and says how to connect. With `session`, it also restores
    * the session's transcript, and holds the worktree until the lease ends.
    * Resolves to "lapsed" for a renewal of a lease that the instance no
-   * longer has. Throws with a message for the person if it can't.
+   * longer has, and to a `ShellRefusal` when the instance refuses the
+   * connection. Throws with a message for the person if it can't.
    */
-  shell?(request: ShellRequest): Promise<ShellAccess | "lapsed">;
+  shell?(request: ShellRequest): Promise<ShellAccess | ShellRefusal | "lapsed">;
   /** Ends a lease that `shell` gave. A resumed session's worktree and transcript are saved first. */
   release?(request: ReleaseRequest): Promise<void>;
 };
@@ -468,7 +469,11 @@ export const mintTokens = async (store: RouterStore, outpost: OutpostConfig, rep
   return { tokens, cloneToken: await codeHost.channel.token(repo, { contents: "read" }) };
 };
 
-/** The session ID of the agent in the conversation, if the store keeps sessions. A store that fails only costs the run its footer. */
+/**
+ * The session ID of the agent in the conversation, and where the run goes,
+ * if the store keeps sessions. A store that fails only costs the run its
+ * footer.
+ */
 const sessionOf = async (
   store: RouterStore,
   repo: string,
@@ -480,7 +485,7 @@ const sessionOf = async (
   if (!store.sessions) return undefined;
   try {
     const place = { container, instance: instanceName(conversation, worktree) };
-    return (await assignSession(store.sessions, { repo, conversation, agent }, place)).id;
+    return { id: (await assignSession(store.sessions, { repo, conversation, agent }, place)).id, ...place };
   } catch (error) {
     console.error(JSON.stringify({ repo, conversation, agent, state: "session failed", error: message(error) }));
     return undefined;
@@ -542,7 +547,7 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
     thread: conversation.thread,
     delivery: d.id,
     run: runId,
-    ...(session && { session }),
+    ...(session && { session: session.id, container: session.container, instance: session.instance }),
     expires: Date.now() + REPLY_TTL_MS,
   };
   const rootKey = await store.rootKey();
@@ -626,9 +631,11 @@ const answered = (channel: RemoteChannel, delivery: Delivery<unknown>, run: stri
  *    run's progress or the router's waiting message. If the channel can't
  *    delete it, it replaces it with `SILENT_NOTE`.
  * 5. With `done`, for a ticket that names a session, notes the runtime's
- *    session ID that the report has in the session's record. If the relay
- *    has a report, adds the footer to the end of the reply, unless it's
- *    silent. A skipped run's note has no report.
+ *    session ID that the report has in the session's record, if the record
+ *    still has the ticket's container and instance. If the relay has a
+ *    report, it has the channel add the footer to the end of the reply,
+ *    unless it's silent. The footer shows the ticket's container and
+ *    instance. A skipped run's note has no report.
  */
 const relay = async (request: Request, store: RouterStore) => {
   const found = await ticketed<Relay>(request, store);
@@ -648,10 +655,13 @@ const relay = async (request: Request, store: RouterStore) => {
   if (named && isLost(record, run)) {
     return json(409, { error: "the router marked the run lost", lost: true });
   }
-  const session = done === true && typeof ticket.session === "string" ? await sessionRecord(store, ticket.session, body.report) : undefined;
+  const session = done === true ? await sessionRecord(store, ticket, body.report) : undefined;
   const reported = body.report !== null && typeof body.report === "object";
-  const posted = session && reported && silent !== true ? `${text}\n\n${await footerOf(store, session, body.report, record, run, new URL(request.url).origin)}` : text;
-  const id = silent === true ? await removeReply(channel, ticket.thread, message?.id, run) : await channel.reply(ticket.thread, posted, message?.id);
+  const footer = session && reported && silent !== true ? await footerOf(store, session, body.report, record, run, new URL(request.url).origin) : undefined;
+  const id =
+    silent === true
+      ? await removeReply(channel, ticket.thread, message?.id, run)
+      : await channel.reply(ticket.thread, text, message?.id, footer);
   const beat = done === true ? { done: true } : typeof id === "string" ? { message: id, reply: true } : undefined;
   if (named && beat) {
     // The reply is posted, so answer 200 even if the heartbeat or the answered call fails.
@@ -665,12 +675,19 @@ const relay = async (request: Request, store: RouterStore) => {
   return json(200, result);
 };
 
-/** The session's record, with the runtime's session ID from the run's report. A store that fails only costs the reply its footer. */
-const sessionRecord = async (store: RouterStore, id: string, report: RunReport | undefined) => {
-  if (!store.sessions) return undefined;
+/**
+ * The ticket's session, at the container and instance that the run was
+ * dispatched to, for the footer. The record notes the runtime's session ID
+ * from the run's report, unless a later dispatch moved the session to
+ * another instance. A store that fails only costs the reply its footer.
+ */
+const sessionRecord = async (store: RouterStore, ticket: ReplyTicket, report: RunReport | undefined): Promise<SessionRecord | undefined> => {
+  const { session: id, container, instance } = ticket;
+  if (!store.sessions || typeof id !== "string" || typeof container !== "string" || typeof instance !== "string") return undefined;
   const runtimeSession = typeof report?.sessionId === "string" ? report.sessionId : undefined;
   try {
-    return await noteRuntimeSession(store.sessions, id, runtimeSession);
+    const record = await noteRuntimeSession(store.sessions, id, runtimeSession, { container, instance });
+    return record && { ...record, container, instance };
   } catch (error) {
     console.error(JSON.stringify({ session: id, state: "session failed", error: message(error) }));
     return undefined;

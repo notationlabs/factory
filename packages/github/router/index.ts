@@ -481,11 +481,11 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       await unreactEyes(await auth(), delivery.repo, { issue: payload.issue.number, comment: payload.comment?.id });
     },
 
-    async reply(thread, text, message) {
+    async reply(thread, text, message, footer) {
       const { repo, issue, agent } = thread as Thread;
       const body = agent ? `${agentMarker(agent)}\n${text}` : text;
       const replace = message === undefined ? undefined : Number(message);
-      return String(await comment(await auth(), repo, issue, body, Number.isInteger(replace) ? replace : undefined));
+      return String(await comment(await auth(), repo, issue, body, Number.isInteger(replace) ? replace : undefined, footer));
     },
 
     async remove(thread, message) {

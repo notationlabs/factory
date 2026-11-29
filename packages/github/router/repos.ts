@@ -232,14 +232,26 @@ export const issueComments = async (auth: AppAuth, repo: string, issue: number) 
 /** GitHub's limit on a comment's body. */
 const MAX_COMMENT_CHARS = 65536;
 
+const CUT = "\n\n…(cut)";
+
 /**
- * Comments `body` on an issue or a pull request, as the App, or replaces the
- * body of the App's comment `replace` on it. If that comment is gone, it
- * comments anew. Resolves to the comment's id.
+ * `body`, then `footer` after a blank line, in at most `MAX_COMMENT_CHARS`.
+ * A body that is too long is cut, and the footer is kept whole.
  */
-export const comment = async (auth: AppAuth, repo: string, issue: number, body: string, replace?: number) => {
+export const commentText = (body: string, footer?: string) => {
+  const tail = footer ? `\n\n${footer}` : "";
+  const room = MAX_COMMENT_CHARS - tail.length;
+  return `${body.length > room ? `${body.slice(0, Math.max(0, room - CUT.length))}${CUT}` : body}${tail}`;
+};
+
+/**
+ * Comments `body`, then `footer`, on an issue or a pull request, as the
+ * App, or replaces the body of the App's comment `replace` on it. If that
+ * comment is gone, it comments anew. Resolves to the comment's id.
+ */
+export const comment = async (auth: AppAuth, repo: string, issue: number, body: string, replace?: number, footer?: string) => {
   const token = await repoToken(auth, repo, { issues: "write" });
-  const text = body.length > MAX_COMMENT_CHARS ? `${body.slice(0, MAX_COMMENT_CHARS - 20)}\n\n…(cut)` : body;
+  const text = commentText(body, footer);
   if (replace !== undefined) {
     const path = `/repos/${repo}/issues/comments/${replace}`;
     const response = await github("PATCH", path, token, { body: { body: text } });

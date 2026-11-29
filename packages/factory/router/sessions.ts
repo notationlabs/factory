@@ -4,19 +4,25 @@ export type SessionKey = { repo: string; conversation: string; agent: string };
 /**
  * What a session ID resolves to. `container` and `instance` are where the
  * conversation's last run was dispatched, with `instance` as
- * `worktree:<branch>` or `scratch:<conversation>`. `runtimeSession` is the
- * runtime's own session ID, once a run's runner reports it.
+ * `worktree:<branch>` or `scratch:<conversation>`, and `at` is when, in ms
+ * since the epoch. `runtimeSession` is the runtime's own session ID, once a
+ * run's runner reports it.
  */
 export type SessionRecord = SessionKey & {
   id: string;
   container: string;
   instance: string;
+  at?: number;
   runtimeSession?: string;
 };
+
+/** Where a session's run was dispatched. */
+export type SessionPlace = { container: string; instance: string };
 
 /** Where the router keeps session records, by their ID. */
 export type SessionStore = {
   get(id: string): Promise<SessionRecord | undefined>;
+  /** Writes the record. A store may forget a record that no dispatch has written for a while. */
   put(record: SessionRecord): Promise<void>;
   /** The repo's sessions. Without it, the router can't list the sessions that a person may resume. */
   list?(repo: string): Promise<SessionRecord[]>;
@@ -64,33 +70,34 @@ const sameKey = (record: SessionRecord, key: SessionKey) =>
 
 /**
  * Gives the session of `key` its ID on its first dispatch, and records where
- * the dispatch runs. A later dispatch keeps the ID. If the dispatch runs in
- * another instance, the record forgets the runtime's session, since the
- * runner there starts a new one.
+ * and when the dispatch runs. A later dispatch keeps the ID. If the dispatch
+ * runs in another instance, the record forgets the runtime's session, since
+ * the runner there starts a new one.
  */
-export const assignSession = async (
-  store: SessionStore,
-  key: SessionKey,
-  place: { container: string; instance: string },
-): Promise<SessionRecord> => {
+export const assignSession = async (store: SessionStore, key: SessionKey, place: SessionPlace, now = Date.now()): Promise<SessionRecord> => {
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const id = await candidate(key, attempt);
     const existing = await store.get(id);
     if (existing && !sameKey(existing, key)) continue;
-    if (existing && existing.container === place.container && existing.instance === place.instance) return existing;
-    const moved = existing && (existing.container !== place.container || existing.instance !== place.instance);
     const { runtimeSession, ...rest }: SessionRecord = existing ?? { id, ...key, ...place };
-    const record: SessionRecord = { ...rest, ...place, ...(runtimeSession && !moved && { runtimeSession }) };
+    const record: SessionRecord = { ...rest, ...place, at: now, ...(runtimeSession && samePlace(rest, place) && { runtimeSession }) };
     await store.put(record);
     return record;
   }
   throw new Error(`The hub couldn't find a free session ID for ${key.repo}.`);
 };
 
-/** Notes the runtime's session ID that a run's runner reported for the session `id`. Resolves to the record, if the store has it. */
-export const noteRuntimeSession = async (store: SessionStore, id: string, runtimeSession: string | undefined) => {
+const samePlace = (a: SessionPlace, b: SessionPlace) => a.container === b.container && a.instance === b.instance;
+
+/**
+ * Notes the runtime's session ID that a run's runner reported for the
+ * session `id`, if the record still has `place`, where the run was
+ * dispatched. A record that a later dispatch moved to another instance keeps
+ * its own. Resolves to the record, if the store has it.
+ */
+export const noteRuntimeSession = async (store: SessionStore, id: string, runtimeSession: string | undefined, place: SessionPlace) => {
   const record = await store.get(id);
-  if (!record || !runtimeSession || record.runtimeSession === runtimeSession) return record;
+  if (!record || !runtimeSession || record.runtimeSession === runtimeSession || !samePlace(record, place)) return record;
   const updated = { ...record, runtimeSession };
   await store.put(updated);
   return updated;

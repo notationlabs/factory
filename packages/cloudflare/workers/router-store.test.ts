@@ -3,16 +3,21 @@ import { test } from "node:test";
 import { type RouterEnv, routerStore } from "./router-store.ts";
 import type { KVNamespace } from "./types.ts";
 
-const memoryKv = (): KVNamespace & { keys(): string[] } => {
+const memoryKv = (): KVNamespace & { keys(): string[]; ttls: Map<string, number | undefined> } => {
   const values = new Map<string, string>();
+  const ttls = new Map<string, number | undefined>();
   return {
+    ttls,
     keys: () => [...values.keys()].sort(),
     get: (async (key: string, type?: "json") => {
       const value = values.get(key);
       if (value === undefined) return null;
       return type === "json" ? JSON.parse(value) : value;
     }) as KVNamespace["get"],
-    put: async (key, value) => void values.set(key, value),
+    put: async (key, value, options) => {
+      values.set(key, value);
+      ttls.set(key, options?.expirationTtl);
+    },
     delete: async (key) => void values.delete(key),
     list: async ({ prefix }) => ({ keys: [...values.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }),
   };
@@ -47,14 +52,20 @@ test("the deploy log keeps each build under its own key, and lists them with the
   assert.deepEqual(kv.keys(), ["deploys/acme/web"]);
 });
 
-test("the session store keeps each session's record under its ID", async () => {
+test("the session store keeps each session's record under its ID for 30 days, and lists a repo's sessions from the repo's own keys", async () => {
   const kv = memoryKv();
   const store = (await routerStore({ FACTORY_KV: kv } as unknown as RouterEnv)).sessions!;
-  const record = { id: "k7m2q9", repo: "acme/api", conversation: "c1", agent: "coder", container: "dev", instance: "scratch:c1" };
+  const record = { id: "k7m2q9", repo: "Acme/API", conversation: "c1", agent: "coder", container: "dev", instance: "scratch:c1" };
   await store.put(record);
-  assert.deepEqual(kv.keys(), ["sessions/k7m2q9"]);
+  assert.deepEqual(kv.keys(), ["session-repos/acme/api/k7m2q9", "sessions/k7m2q9"]);
+  assert.equal(kv.ttls.get("sessions/k7m2q9"), 30 * 24 * 60 * 60);
+  assert.equal(kv.ttls.get("session-repos/acme/api/k7m2q9"), 30 * 24 * 60 * 60);
   assert.deepEqual(await store.get("k7m2q9"), record);
   assert.equal(await store.get("other"), undefined);
   await store.put({ ...record, id: "p3x8w1", repo: "acme/web" });
-  assert.deepEqual(await store.list!("Acme/API"), [record]);
+  await store.put({ ...record, id: "q4y9z2", repo: "acme/api-two" });
+  assert.deepEqual(await store.list!("acme/api"), [record]);
+  // A list entry whose record has expired lists nothing.
+  await kv.delete("sessions/k7m2q9");
+  assert.deepEqual(await store.list!("acme/api"), []);
 });

@@ -12,7 +12,7 @@ Hub lifecycle commands (`infra up` and `infra down`) require Bun to invoke `bun 
 
 Repository commands (`repo install` and `repo status`) require GitHub CLI (`gh`) and git.
 
-Container commands (`container ssh` and `container resume`) run the command that the hub's deployer answers with. On Cloudflare that needs OpenSSH and `wrangler`.
+Container commands (`container ssh` and `container resume`) run the command that the hub's deployer answers with. On Cloudflare that needs OpenSSH, and the `cf` CLI or `wrangler`. If the connection fails as it starts, with `ssh`'s exit code 255, the CLI tries again for up to 30 seconds, since a woken instance can take a few seconds to accept SSH.
 
 ## `factory infra`
 

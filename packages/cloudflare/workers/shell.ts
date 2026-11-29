@@ -101,8 +101,22 @@ export const remoteCommand = (answer: AttachResult, args: string[] = [], tty = f
 };
 
 /**
- * The command that connects to the container `instance` through `wrangler
- * containers ssh`, as a ProxyCommand for OpenSSH, so that `ssh` exits with
+ * What OpenSSH runs to reach the instance `%h`: `cf containers ssh --stdio`
+ * if the `cf` CLI is on the PATH, or else `wrangler containers ssh`, which
+ * proxies over stdio when its output isn't a terminal. OpenSSH runs it with
+ * the person's shell.
+ */
+const PROXY_COMMAND = [
+  "sh -c '",
+  'if command -v cf >/dev/null 2>&1; then exec cf containers ssh "$0" --stdio; ',
+  'elif command -v wrangler >/dev/null 2>&1; then exec wrangler containers ssh "$0"; ',
+  'else echo "factory: Connecting to a container needs the cf CLI or wrangler on your PATH." >&2; exit 1; fi',
+  "' %h",
+].join("");
+
+/**
+ * The command that connects to the container `instance` through the
+ * Cloudflare CLI, as a ProxyCommand for OpenSSH, so that `ssh` exits with
  * the remote command's exit code. Each container has its own host key, so
  * the command doesn't check or keep it. `tty` asks for a terminal, for an
  * interactive shell or interface.
@@ -110,7 +124,7 @@ export const remoteCommand = (answer: AttachResult, args: string[] = [], tty = f
 export const sshArgv = (instance: string, remote: string, tty: boolean) => [
   "ssh",
   "-o",
-  "ProxyCommand=wrangler containers ssh %h",
+  `ProxyCommand=${PROXY_COMMAND}`,
   "-o",
   "StrictHostKeyChecking=no",
   "-o",

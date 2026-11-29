@@ -69,7 +69,7 @@ factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
 
 ### `factory infra status`
 
-Sign in as an operator and print each repository's last deploy status, container build status, and any deliveries that failed in the last 7 days:
+Sign in and print each repository's last deploy status, container build status, and any deliveries that failed in the last 7 days. The command lists deploys only for the repos where a role grants you `deploys:read`, and failed deliveries only for the repos where a role grants you `deliveries:read`:
 
 ```sh [Terminal]
 factory infra status
@@ -121,7 +121,7 @@ factory repo status [--repo <owner/name>]
 
 Exits with a non-zero code when the repository's last outpost deploy failed.
 
-## Operator authentication
+## Sign-in
 
 `factory infra status` and `factory infra replay` authenticate against the hub's router via GitHub OAuth rather than cloud provider credentials:
 
@@ -136,10 +136,10 @@ sequenceDiagram
   CLI->>GH: Open browser to authorize App
   GH-->>Local: Redirect to /callback with code
   CLI->>Router: POST /admin/session
-  Router->>GH: Exchange code, check OperatorAuth, revoke token
+  Router->>GH: Exchange code, read login and ID, revoke token
   Router-->>CLI: Signed session token (4-hour TTL)
 ```
 
-The CLI binds `http://127.0.0.1:47219/callback` to receive the OAuth callback, so port 47219 must be free during sign-in. Once verified against `github.OperatorAuth`, the router returns a signed session token valid for 4 hours.
+The CLI binds `http://127.0.0.1:47219/callback` to receive the OAuth callback, so port 47219 must be free during sign-in. Anyone with a GitHub account can sign in, and the router returns a signed session token valid for 4 hours. The session doesn't grant anything itself. The router checks each request against the roles that `github.Access` declares, so a command fails with 403 if no role grants its permission.
 
 Sessions are cached by router origin in `~/.config/notation-factory/sessions.json` with `0600` file permissions. The CLI reuses a cached session until 5 minutes before expiry and automatically re-authenticates if the router rejects a token.

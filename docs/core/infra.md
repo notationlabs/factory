@@ -4,7 +4,7 @@ Declare your organization's shared Notation Factory hub in `factory.infra.ts` al
 
 ## Hub components
 
-A hub declares its vault, router, GitHub connection, code host, operator access list, agent accounts, and deployer:
+A hub declares its vault, router, GitHub connection, code host, access roles, agent accounts, and deployer:
 
 ```ts [factory.infra.ts]
 import * as claude from "@notation/factory-claude";
@@ -22,9 +22,14 @@ new github.CodeHost("github", {
   allow: [{ owner: "acme" }],
 });
 
-new github.OperatorAuth("operators", {
+new github.Access("access", {
   connection: gh,
-  users: ["alice"],
+  roles: {
+    admin: {
+      who: github.user("alice"),
+      can: ["deploys:read", "deliveries:read", "deliveries:replay"],
+    },
+  },
 });
 
 const claudeToken = new sources.Env("claude-oauth-token", {
@@ -55,7 +60,7 @@ Each component has a distinct responsibility in the hub:
 | `Connection` | Registers a GitHub App webhook feed and bot identity with the router |
 | `CodeHost` | Defines allowed repositories and mints scoped installation tokens for runs |
 | `Account` | Supplies runtime credentials injected into containers listing that runtime |
-| `OperatorAuth` | Lists GitHub logins or numeric user IDs permitted to run admin commands |
+| `Access` | Declares roles: which GitHub users, teams or collaborators may use which admin commands, on which repos. See [`Access`](../reference/github.md#access) |
 
 Each repository then declares its own triggers, containers, policies, and agents in `.factory/infra.ts`. See [Declaring Outposts](./outposts.md).
 

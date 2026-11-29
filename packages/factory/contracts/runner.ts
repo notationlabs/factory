@@ -28,8 +28,25 @@ export type RunContext = {
 /** A tool that the agent called: the tool's name, and its input as the CLI wrote it. The runner logs the input's main argument, such as a shell command or a file's path. */
 export type ToolCall = { name: string; input?: unknown };
 
+/**
+ * What a runtime's CLI reported about a run, for the footer that the router
+ * adds to the run's reply. A runtime leaves out what its CLI doesn't report.
+ */
+export type RunStats = {
+  /** For example "Opus 5.5". */
+  modelName?: string;
+  /** The runtime CLI's version. */
+  version?: string;
+  /** The tokens in the context window at the end of the run. */
+  contextUsed?: number;
+  /** The model's context window, in tokens. */
+  contextWindow?: number;
+  turns?: number;
+  costUsd?: number;
+};
+
 /** What a runtime's CLI said at the end of a run. */
-export type RuntimeOutput = { result?: string; isError?: boolean; sessionId?: string };
+export type RuntimeOutput = { result?: string; isError?: boolean; sessionId?: string; stats?: RunStats };
 
 /** How the runner runs a runtime's CLI: a runtime's runner module. */
 export type RuntimeRunner = {

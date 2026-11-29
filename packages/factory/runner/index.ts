@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, normalize, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { CodeHostRunner, RuntimeRunner } from "../contracts/runner.ts";
+import type { CodeHostRunner, RunStats, RuntimeRunner } from "../contracts/runner.ts";
 import type { ThreadMessage } from "../router/channel.ts";
 import type {
   Heartbeat,
@@ -17,6 +17,7 @@ import type {
   RelayResult,
   ReplyMessage,
   Run,
+  RunReport,
   TokenRequest,
   TokenResult,
   Tokens,
@@ -750,7 +751,7 @@ const runAgent = async (
   progress: Progress,
   onSession: (id: string) => void,
   signal: AbortSignal,
-): Promise<{ text: string; sessionId?: string; error?: string }> => {
+): Promise<{ text: string; sessionId?: string; stats?: RunStats; error?: string }> => {
   await mkdir(configDir, { recursive: true });
   const context = { cwd, prompt, systemPrompt: await systemPrompt(run, cwd), dataDir: DATA, configDir };
   const args = await adapter.args(run, context);
@@ -800,9 +801,9 @@ const runAgent = async (
     const error = result.timedOut
       ? `${adapter.name} ran for longer than ${RUN_TIMEOUT_MS / (60 * 60 * 1000)} hours, so Factory stopped it: ${detail}`
       : `${adapter.name} exited with code ${result.code}: ${detail}`;
-    return { text: "", sessionId: output?.sessionId, error };
+    return { text: "", sessionId: output?.sessionId, stats: output?.stats, error };
   }
-  return { text: output.result ?? "", sessionId: output.sessionId };
+  return { text: output.result ?? "", sessionId: output.sessionId, stats: output.stats };
 };
 
 /** Throws if `command` isn't on the PATH, since the repo's image installs each runtime's CLI. */
@@ -817,9 +818,9 @@ const assertCommand = async (command: string, name: string) => {
  * Posts `text` to the run's conversation, in place of `message` if it's set.
  * With `done`, it's the run's last reply. Resolves to the message the router
  * names, or to `lost` if the router refused the reply because it marked the
- * run lost.
+ * run lost. `report`, with `done`, is what the runner knows about the run.
  */
-const relay = async (run: Run, text: string, message: ReplyMessage | undefined, done: boolean, silent = false) => {
+const relay = async (run: Run, text: string, message: ReplyMessage | undefined, done: boolean, silent = false, report?: RunReport) => {
   const body: Relay = {
     ticket: run.reply.ticket,
     signature: run.reply.signature,
@@ -827,6 +828,7 @@ const relay = async (run: Run, text: string, message: ReplyMessage | undefined, 
     ...(message && { message }),
     ...(done && { done }),
     ...(silent && { silent }),
+    ...(done && report && { report }),
   };
   const response = await fetch(run.reply.url, {
     method: "POST",
@@ -902,9 +904,9 @@ const replies = (run: Run, lost: AbortController) => {
   let model: string | undefined;
   // Posts go one at a time, so each one knows the message that the last one posted.
   let posting: Promise<void> = Promise.resolve();
-  const post = (text: string, done = false, silent = false) => {
+  const post = (text: string, done = false, silent = false, report?: RunReport) => {
     const next = posting.then(async () => {
-      const result = await relay(run, text, posted, done, silent);
+      const result = await relay(run, text, posted, done, silent, report);
       if (result === "lost") return lose(run, lost);
       posted = result ?? posted;
       sentAt = Date.now();
@@ -950,13 +952,14 @@ const replies = (run: Run, lost: AbortController) => {
         model = name;
       },
     } satisfies Progress,
-    finish(text: string, done = true, silent = false) {
+    /** Posts the final reply. `report` gets the model that the CLI said it runs. */
+    finish(text: string, done = true, silent = false, report?: RunReport) {
       clearTimeout(timer);
       clearTimeout(ticker);
       timer = undefined;
       ticker = undefined;
       pending = undefined;
-      return post(text, done, silent);
+      return post(text, done, silent, report && { ...report, ...(model && { model }) });
     },
   };
 };
@@ -1005,9 +1008,10 @@ const held = new Map<string, Held>();
  *    the agent succeeded. The saves in steps 5 and 7 save the same session
  *    that step 6 writes, so the last save never uploads an older session.
  */
-const perform = async (run: Run, notes: string[], progress: Progress, lost: AbortSignal) => {
+const perform = async (run: Run, notes: string[], report: RunReport, progress: Progress, lost: AbortSignal) => {
   const worktree = worktreeOf(run);
   const adapter = await loadRuntime(run.agent.runtime);
+  report.runtime = adapter.name;
   await assertCommand(adapter.command, adapter.name);
   const configDir = configDirOf(run, adapter);
   const transcripts = join(configDir, adapter.transcripts);
@@ -1060,6 +1064,7 @@ const perform = async (run: Run, notes: string[], progress: Progress, lost: Abor
         lost,
       );
       sessionId = result.sessionId ?? sessionId;
+      if (result.stats) report.stats = result.stats;
       // A lost run's session keeps the messages it had seen before the run, so the restarted run gets them again.
       if (!lost.aborted) sessionSeen = seen;
       const ended = current();
@@ -1069,6 +1074,9 @@ const perform = async (run: Run, notes: string[], progress: Progress, lost: Abor
     } finally {
       clearInterval(refreshing);
       stopSaving();
+      if (sessionId) report.sessionId = sessionId;
+      const commit = await git(["rev-parse", "HEAD"], { cwd: worktree.path }).catch(() => undefined);
+      if (commit) report.commit = commit;
     }
   } finally {
     try {
@@ -1111,14 +1119,17 @@ const execute = async (entry: Held) => {
   log({ run: run.id, repo: run.repo, trigger: run.trigger, worktree: run.worktree?.branch ?? "scratch", state: "started" });
   const notes: string[] = [];
   runningNotes = notes;
+  const report: RunReport = {};
   let text: string;
   let silent = false;
+  let skipped = false;
   try {
-    const result = await perform(run, notes, reply.progress, lost.signal);
+    const result = await perform(run, notes, report, reply.progress, lost.signal);
     if (result === undefined) {
       log({ run: run.id, state: "skipped", reason: "no new messages" });
       if (!run.reply.message) return await heartbeatDone(entry);
       text = SKIPPED_NOTE;
+      skipped = true;
     } else if (isNoReply(result)) {
       log({ run: run.id, state: "finished", reply: false, ms: Date.now() - started, ...(notes.length && { notes }) });
       text = "";
@@ -1136,7 +1147,8 @@ const execute = async (entry: Held) => {
   if (lost.signal.aborted) return log({ run: run.id, state: "stopped", reason: "lost", ms: Date.now() - started });
   try {
     const parts = [...(silent ? [] : [text || "(The agent finished with no message.)"]), ...notes.map((note) => `> ${note}`)];
-    await reply.finish(parts.join("\n\n"), true, parts.length === 0);
+    // A skipped run's note gets no report, so the router adds no footer to it.
+    await reply.finish(parts.join("\n\n"), true, parts.length === 0, skipped ? undefined : { ...report, ms: Date.now() - started });
   } catch (error) {
     log({ run: run.id, state: "relay failed", error: message(error) });
   }

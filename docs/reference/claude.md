@@ -55,3 +55,4 @@ const coder = new claude.Agent("coder", {
 | Tracked home file | `.claude.json` inside `CLAUDE_CONFIG_DIR` |
 | Session resume | `--resume <sessionId>`. `--system-prompt-snapshot off` makes a resumed session use the current system prompt rather than the one from its first run |
 | Transcript persistence | `projects` directory across container sleeps |
+| Reply footer stats | Model name, CLI version, context used and context window, turns, and cost |

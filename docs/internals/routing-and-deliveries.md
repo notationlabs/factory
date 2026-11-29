@@ -40,6 +40,10 @@ stateDiagram-v2
 | `GET /admin/repos` | Lists the last deploy and container builds of each repository where a role grants `deploys:read` |
 | `GET /admin/deliveries` | Lists the failed deliveries retained in the inbox, of the repositories where a role grants `deliveries:read` |
 | `POST /admin/replay` | Re-queues failed deliveries with fresh run IDs, of the repositories where a role grants `deliveries:replay` |
+| `GET /admin/serves` | Answers whether the hub has an outpost for a repository, for any signed-in person |
+| `GET /admin/instances`, `POST /admin/shell`, `POST /admin/release` | Lists container instances, and opens and ends shells in them, where a role grants `containers:ssh`. See [Container Access](./container-access.md) |
+| `GET /admin/sessions`, `GET /admin/sessions/<id>`, `POST /admin/sessions/<id>/resume`, `POST /admin/sessions/<id>/release` | Lists, resolves, resumes and releases sessions, where a role grants `sessions:resume` |
+| `GET /s/<id>` | A page that says how to resume the session |
 
 ## Webhook ingestion and deduplication
 

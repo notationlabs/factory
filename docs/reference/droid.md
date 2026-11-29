@@ -58,5 +58,6 @@ When `autonomy` is omitted, Factory passes `--skip-permissions-unsafe` so unatte
 | Config directory | `FACTORY_HOME_OVERRIDE` set to `/data/agents/<agent>` |
 | Agent settings | Enables `showThinkingInMainView` in `settings.json` |
 | Session resume | `--session-id <sessionId>` |
+| Interactive resume | `droid --resume <sessionId>`, which `factory container resume` runs in the session's worktree |
 | Transcript persistence | `sessions` directory across container sleeps |
 | Reply footer stats | Turns. Droid's output has no version, cost or context window |

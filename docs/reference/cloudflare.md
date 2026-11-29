@@ -53,6 +53,7 @@ new cloudflare.Deployer("deployer", {
   regions: ["WEUR"],
   sleepAfter: "10m",
   maxInstances: 5,
+  authorizedKeys: [{ name: "alice", publicKey: "ssh-ed25519 AAAAC3Nza... alice@laptop" }],
 });
 ```
 
@@ -66,6 +67,18 @@ new cloudflare.Deployer("deployer", {
 | `regions` | Optional array from `ENAM`, `WNAM`, `EEUR`, `WEUR`, `APAC`, `SAM`, `ME`, `OC`, `AFR` |
 | `sleepAfter` | Optional idle container duration matching `/^[1-9]\d*[smh]$/`, defaults to `"10m"` |
 | `maxInstances` | Optional whole number, at least 1, defaults to `5`. Sets `max_instances` on each outpost container |
+| `authorizedKeys` | Optional `{ name, publicKey }[]`. The SSH keys that may connect to outpost containers. Only `ssh-ed25519` keys are accepted. Written to each outpost container's `authorized_keys` in its `wrangler.json`, with `ssh.enabled`. Without keys, SSH is off |
+
+### Container access
+
+The deployer implements `instances`, `shell` and `release`, which `factory container ssh` and `factory container resume` use.
+
+- The deployer lists the instances that have taken a run from a record that each instance writes, since Durable Objects can't be listed.
+- A shell or resume wakes the instance with the same credentials as a run, and restores its worktree. A lease keeps it awake for 5 minutes, and the CLI renews it while it is connected. An SSH connection alone doesn't keep a container awake.
+- If the container already runs `maxInstances` instances, the command fails and says so.
+- The CLI connects with `ssh -o "ProxyCommand=wrangler containers ssh %h" cloudchamber@<Durable Object ID>`. It needs OpenSSH, `wrangler login` with write access to the account's containers, and the person's public key in `authorizedKeys`.
+
+A role lets someone wake an instance and get the command. To connect, they also need access to the Cloudflare account. Changing `authorizedKeys` rebuilds every outpost container.
 
 ## `OperatorAuth` status
 

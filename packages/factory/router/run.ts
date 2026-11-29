@@ -255,6 +255,7 @@ export const isBranchName = (name: string) =>
  * if it no longer has the lease, rather than attach again.
  */
 export type Attach = {
+  /** Letters, digits, `-` and `_`, at most 100 of them. */
   lease: string;
   renew?: boolean;
   /** How long the lease lasts from now. */
@@ -270,12 +271,13 @@ export type Attach = {
 };
 
 /**
- * What the runner answers to an `Attach`. A connection runs as `factory`,
- * sources `envFile`, and starts in `cwd`. `command` is the runtime's
- * interactive interface, for a session. `notes` say what couldn't be
- * restored.
+ * What the runner answers to an `Attach`. A connection runs `script` with
+ * `sh` as `factory`, with the command to run as its arguments, or none. The
+ * script reads the credentials, starts in the worktree, and runs the
+ * arguments, or else the runtime's interactive interface for a session, or
+ * else a shell. `notes` say what couldn't be restored.
  */
-export type AttachResult = { cwd: string; envFile: string; command?: string[]; notes?: string[] };
+export type AttachResult = { script: string; notes?: string[] };
 
 /** What the provider posts to the runner's `POST /release`, when a connection ends. */
 export type Release = { lease: string };

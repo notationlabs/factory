@@ -18,7 +18,7 @@ sequenceDiagram
   Outpost->>DO: shell(request)
   DO->>DO: startAndWaitForPorts(credentials)
   DO->>Runner: POST /attach
-  Runner-->>DO: cwd, envFile, command
+  Runner-->>DO: the lease's script
   DO-->>Deployer: Durable Object ID, runner's answer
   Deployer-->>CLI: argv, env, lease, leaseMs
   CLI->>CLI: run argv (ssh through wrangler)
@@ -73,12 +73,15 @@ The runner's `POST /attach` gets the container ready for a connection under a le
 An attach does the following:
 
 1. Writes the tokens, updates the repo's clone, and checks out the worktree. If the worktree isn't checked out, it is restored from its last snapshot.
-2. Writes the container's files, and writes the credentials to `/data/shell/env` as `export` lines, with `PATH` and `FACTORY_TOKEN_FILE`. Only `factory` can read the file.
-3. For a session, restores the transcript and writes the session file, so the next run resumes the same session. It answers with the runtime's `interactive` command, with the agent's config directory in the environment. The runner passes `interactive` the agent's config and the agent's own system prompt, but not the runner's, which is for headless runs.
+2. Writes the container's files, and writes the credentials to `/data/shell/env` as `export` lines, with `PATH`, `FACTORY_TOKEN_FILE`, the runner's `HOME`, and `USER` and `LOGNAME` set to `factory`. `setpriv`, and some versions of `runuser` and `su`, keep root's values of those three, so the file sets them. Only `factory` can read the file.
+3. For a session, restores the transcript and writes the session file, so the next run resumes the same session. It gets the runtime's `interactive` command, with the agent's config directory in the environment. The runner passes `interactive` the agent's config and the agent's own system prompt, but not the runner's, which is for headless runs.
+4. Writes the lease's script to `/data/shell/leases/<lease>`, which only `factory` can read, and answers with its path. The script exports `FACTORY_LEASE=<lease>`, sources `/data/shell/env`, and changes to the worktree. Then it runs its arguments if it has any, or else the session's `interactive` command, or else `bash` or `sh`. The command is in the script so that the SSH command stays short. A system prompt and a settings file in the command could pass Linux's limit of 128 KiB on one argument.
 
 A second attach with the same lease renews it, and writes the new tokens. A lease ends when it lapses, after `LEASE_MS` (5 minutes) without a renewal, or on release. A renewal has `renew: true`. If the runner no longer has the lease, it answers 410 and doesn't attach again, so a lapsed session doesn't take its worktree back while runs use it.
 
 A session's lease holds its worktree. It takes the worktree's turn in the worktree lock, so new runs in the worktree wait, and each one posts a notice once that someone has the session open. An attach for a session fails with 409 if a run is in progress in the worktree, or another session is open in it. While the lease lasts, the runner saves the worktree and the session every `SAVE_INTERVAL_MS`. When the lease ends, it saves them again and frees the worktree. A shell's lease holds nothing and saves nothing.
+
+When a lease ends, by lapse, release or `SIGTERM`, the runner first stops the processes that the connection started. It finds them by `FACTORY_LEASE=<lease>` in `/proc/<pid>/environ`, sends them `SIGTERM`, and sends `SIGKILL` to those still running 10 seconds later. For a session, this happens before the final save, so a run that waits for the worktree doesn't resume the session while the old interface still writes to it. Then the runner deletes the lease's script.
 
 When the container gets `SIGTERM`, the runner ends each lease, which saves each resumed session. It waits up to `STOP_SAVE_TIMEOUT_MS` (2 minutes) for those saves. Cloudflare documents no time between `SIGTERM` and `SIGKILL` for containers that Durable Objects manage, so the wait is short. If `SIGKILL` comes first, the session loses only what changed since its last save, which was at most `SAVE_INTERVAL_MS` (1 minute) before.
 
@@ -101,6 +104,6 @@ ssh -o "ProxyCommand=wrangler containers ssh %h" -o StrictHostKeyChecking=no \
 ```
 
 - `-t` is there for an interactive shell or a resume, and left out when the person gives a command, so its output can be piped.
-- If the session runs as root, the remote command becomes `factory` with `runuser`, `setpriv` or `su`, whichever the image has. Without any of them, it exits with a message. It then sources `/data/shell/env`, changes to the worktree, and runs the command, the runtime's interactive command, or `bash`. If it can't read `/data/shell/env`, because the session runs as another user, it exits with a message and runs nothing.
+- If the session runs as root, the remote command becomes `factory` with `runuser`, `setpriv` or `su`, whichever the image has. Without any of them, it exits with a message. It then runs the lease's script with `sh`, with the person's command as its arguments. If it can't read the script, because the session runs as another user, it exits with a message and runs nothing.
 - `env` has `CLOUDFLARE_ACCOUNT_ID`, so that wrangler doesn't ask which account to use.
 - `argv` goes through `ssh` rather than `wrangler containers ssh` alone, because wrangler drops the remote command's exit code.

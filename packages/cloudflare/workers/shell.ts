@@ -71,29 +71,23 @@ const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 /**
  * What the SSH session runs in the container: it becomes `factory` if it
  * runs as root, with `runuser`, `setpriv` or `su`, whichever the image has.
- * Then it reads the credentials in `envFile`, changes to the worktree, and
- * runs `args`, or else an interactive shell. It exits with a message, and
+ * Then it runs the runner's script for the lease with `args`, which reads
+ * the credentials, changes to the worktree, and runs `args`, or else the
+ * session's interface or an interactive shell. It exits with a message, and
  * doesn't run anything, if it can't become `factory` or can't read the
- * credentials, which only `factory` may read.
+ * script, which only `factory` may read. The command names the script once
+ * and holds `args` once, so it stays short.
  */
 export const remoteCommand = (answer: AttachResult, args: string[] = []) => {
-  const env = shellQuote(answer.envFile);
-  const script = [
-    `if [ ! -r ${env} ]; then echo "factory: The SSH session runs as $(id -un), which can't read the instance's credentials in "${env}". It needs to run as root or as factory." >&2; exit 1; fi`,
-    `set -a; . ${env}; set +a`,
-    `cd ${shellQuote(answer.cwd)} || exit 1`,
-    `if [ $# -gt 0 ]; then exec "$@"; fi`,
-    `if command -v bash >/dev/null 2>&1; then exec bash; fi`,
-    `exec sh`,
-  ].join("; ");
-  const inner = ["sh", "-c", script, "factory-shell", ...args].map(shellQuote).join(" ");
   const has = (tool: string) => `command -v ${tool} >/dev/null 2>&1`;
   return [
-    `if [ "$(id -u)" != 0 ]; then exec ${inner}`,
-    `elif ${has("runuser")}; then exec runuser -u factory -- ${inner}`,
-    `elif ${has("setpriv")}; then exec setpriv --reuid="$(id -u factory)" --regid="$(id -g factory)" --init-groups -- ${inner}`,
+    `set -- ${args.map(shellQuote).join(" ")}`,
+    `s=${shellQuote(answer.script)}`,
+    `if [ "$(id -u)" != 0 ]; then if [ ! -r "$s" ]; then echo "factory: The SSH session runs as $(id -un), which can't read the instance's credentials. It needs to run as root or as factory." >&2; exit 1; fi; exec sh "$s" "$@"`,
+    `elif ${has("runuser")}; then exec runuser -u factory -- sh "$s" "$@"`,
+    `elif ${has("setpriv")}; then exec setpriv --reuid="$(id -u factory)" --regid="$(id -g factory)" --init-groups -- sh "$s" "$@"`,
     // su passes the arguments after the user to the shell, which runs them as `$@`.
-    `elif ${has("su")}; then exec su factory -s /bin/sh -c 'exec "$@"' factory-su ${inner}`,
+    `elif ${has("su")}; then exec su factory -s /bin/sh -c 'exec "$@"' factory-su sh "$s" "$@"`,
     `else echo "factory: The SSH session runs as root, and the container has no runuser, setpriv or su to become factory." >&2; exit 1; fi`,
   ].join("; ");
 };
@@ -148,7 +142,7 @@ export const openShell = async (access: OutpostAccess, request: ShellRequest): P
   if ("lapsed" in result) return "lapsed";
   if ("refused" in result) return result;
   const { id, answer } = result;
-  const remote = remoteCommand(answer, request.command ?? answer.command);
+  const remote = remoteCommand(answer, request.command);
   return {
     argv: sshArgv(id, remote, request.command === undefined),
     // wrangler asks which account to use when the login has more than one.

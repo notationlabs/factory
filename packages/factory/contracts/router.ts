@@ -32,8 +32,33 @@ export type CodeHostEntry = {
   allow: RepoPattern[];
 };
 
-/** In the router's config: how it checks who an operator is. The rest is the provider's. */
-export type OperatorsEntry = { provider: string } & Record<string, unknown>;
+/** What a role can let a person do. */
+export const ACCESS_PERMISSIONS = [
+  "deploys:read",
+  "deliveries:read",
+  "deliveries:replay",
+  "containers:ssh",
+  "sessions:resume",
+] as const;
+export type AccessPermission = (typeof ACCESS_PERMISSIONS)[number];
+
+/**
+ * In the router's config: one role. `who` is the sign-in provider's own
+ * data, such as GitHub's author sets, which only its channel reads. Without
+ * `repos`, the role covers every repo.
+ */
+export type RoleEntry = { who: unknown; can: AccessPermission[]; repos?: RepoPattern[] };
+
+/**
+ * In the router's config: how it signs people in, and what they may do.
+ * A provider that signs people in through a connection's channel names the
+ * connection, and has `roles`, by name. The rest is the provider's.
+ */
+export type OperatorsEntry = {
+  provider: string;
+  connection?: string;
+  roles?: Record<string, RoleEntry>;
+} & Record<string, unknown>;
 
 /** The router's config. Connections are keyed by provider and name. An infra has one code host and one operator auth. */
 export type RouterConfig = {

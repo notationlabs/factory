@@ -10,6 +10,7 @@ export type {
   FactoryStatus,
   Operator,
   RemoteChannel,
+  RoleMatch,
   SourceChange,
   SourceFiles,
   ThreadMessage,
@@ -41,6 +42,8 @@ export {
 } from "./deliveries.ts";
 export {
   advance,
+  authorize,
+  grantsAnywhere,
   handle,
   outpostKey,
   redeployRepo,
@@ -51,6 +54,7 @@ export {
   watch,
   webhookPath,
 } from "./handle.ts";
+export { type Grant, grantOf, granted } from "./access.ts";
 export { deriveKey, hmacHex, timingSafeEqual } from "./keys.ts";
 export { allowsRepo } from "../lib/repos.ts";
 export {

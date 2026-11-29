@@ -92,8 +92,7 @@ export type SourceFiles = {
 
 /**
  * Whether a selector's `from` lets the delivery start a run. `check` holds
- * the author sets that need a call to the platform, which the router doesn't
- * make yet.
+ * the author sets that the channel couldn't check, which start no run.
  */
 export type AuthorCheck =
   | { result: "allowed" }
@@ -102,6 +101,13 @@ export type AuthorCheck =
 
 /** Who signed in: for GitHub, the user's login and numeric account id. */
 export type Operator = { login: string; id: string };
+
+/**
+ * Whom a role's `who` matches. `all` means the person matches whatever the
+ * repo, such as a listed user. `repos` are the repos that were asked about
+ * where the person matches because of the repo, such as a collaborator.
+ */
+export type RoleMatch = { all: boolean; repos: string[] };
 
 interface ChannelBase<E> {
   /** Checks the delivery's signature and parses it. */
@@ -112,7 +118,11 @@ interface ChannelBase<E> {
    * the provider's connections for the delivery's scope, including
    * `selector`.
    */
-  match(selector: unknown, delivery: Delivery<E>, selectors: unknown[]): AuthorCheck | undefined;
+  match(
+    selector: unknown,
+    delivery: Delivery<E>,
+    selectors: unknown[],
+  ): AuthorCheck | undefined | Promise<AuthorCheck | undefined>;
   /** Sets up the platform side of the connection, such as a webhook, to deliver to `url`. Throws if it fails. */
   sync(url: string): Promise<void>;
   /** For a code host's channel: the files under `dir` in `repo` at `ref`, or at the default branch's head. */
@@ -160,6 +170,13 @@ interface ChannelBase<E> {
    * start a run for the delivery. The restart link of a lost run checks it.
    */
   canTrigger?(selector: unknown, delivery: Delivery<E>, person: Operator): Promise<boolean>;
+  /**
+   * For roles: whether `person`, who signed in with `signIn`, matches `who`,
+   * a role's `who` as the hub declared it. `repos` are the repos to check a
+   * repo-dependent match on, such as write access. Throws if the platform
+   * can't answer.
+   */
+  matchRole?(who: unknown, person: Operator, repos: string[]): Promise<RoleMatch>;
 }
 
 /** A channel that starts runs has both `conversation` and `messages`. A channel without them can't start runs. */

@@ -12,7 +12,7 @@ export interface CodeHost extends ResourceGroup {
   readonly runner?: string;
 }
 
-/** Who may run the CLI against the running hub. Declared, not managed: it contributes to the router's config. */
+/** Who may sign in to the running hub, and what each person may do there. Declared, not managed: it contributes to the router's config. */
 export interface OperatorAuth extends ResourceGroup {
   readonly provider: string;
 }

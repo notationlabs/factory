@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import droid from "./runner.ts";
 
@@ -10,6 +13,14 @@ test("parse reads the run's turns from the completion event", () => {
   assert.deepEqual(droid.parse(lines({ type: "completion", finalText: "done" }))?.stats, {});
 });
 
-test("interactive opens the CLI's interface on the session", () => {
-  assert.deepEqual(droid.interactive?.("s1"), { argv: ["droid", "--resume", "s1"] });
+test("interactive opens the CLI's interface on the session, with the agent's autonomy, settings and own system prompt", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "droid-"));
+  const context = { cwd: "/w", dataDir, configDir: join(dataDir, "c") };
+  assert.deepEqual(await droid.interactive?.("s1", { id: "coder", runtime: "droid" }, context), { argv: ["droid", "--resume", "s1"] });
+  const agent = { id: "coder", runtime: "droid", model: "m", autonomy: "high", settings: { a: 1 } };
+  const settings = join(dataDir, "agents", "coder", "settings.json");
+  assert.deepEqual(await droid.interactive?.("s1", agent, { ...context, systemPrompt: "Be brief." }), {
+    argv: ["droid", "--resume", "s1", "--auto", "high", "--append-system-prompt", "Be brief.", "--settings", settings],
+  });
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), { a: 1 });
 });

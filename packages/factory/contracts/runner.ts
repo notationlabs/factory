@@ -48,6 +48,14 @@ export type RunStats = {
 /** The command that opens a runtime's interactive interface. `env` is added to the runner's environment for the CLI. */
 export type Interactive = { argv: string[]; env?: Record<string, string> };
 
+/**
+ * What the runner gives a runtime to open its interactive interface.
+ * `systemPrompt` is the agent's own `systemPrompt` from `.factory/`, if it
+ * has one. It leaves out the runner's system prompt, which is for headless
+ * runs.
+ */
+export type InteractiveContext = Pick<RunContext, "cwd" | "dataDir" | "configDir"> & { systemPrompt?: string };
+
 /** What a runtime's CLI said at the end of a run. */
 export type RuntimeOutput = { result?: string; isError?: boolean; sessionId?: string; stats?: RunStats };
 
@@ -81,11 +89,12 @@ export type RuntimeRunner = {
   resume(sessionId: string): string[];
   /**
    * The command that opens the CLI's interactive interface on `sessionId`,
-   * for `factory container resume`. The runner runs it in the session's
-   * worktree, with the agent's config directory. Without it, the runtime's
-   * sessions can't be resumed.
+   * for `factory container resume`. It passes the agent's model, effort and
+   * settings as `args` does, where the interactive CLI takes them. The
+   * runner runs it in the session's worktree, with the agent's config
+   * directory. Without it, the runtime's sessions can't be resumed.
    */
-  interactive?(sessionId: string): Interactive;
+  interactive?(sessionId: string, agent: Run["agent"], context: InteractiveContext): Interactive | Promise<Interactive>;
   /**
    * Reads the CLI's output, and returns its final result. Returns undefined
    * if the output has no final result. The runner also calls it with each

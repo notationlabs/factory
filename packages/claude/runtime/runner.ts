@@ -115,7 +115,17 @@ const claude: RuntimeRunner = {
     return args;
   },
   resume: (sessionId) => ["--resume", sessionId],
-  interactive: (sessionId) => ({ argv: ["claude", "--resume", sessionId] }),
+  // The interactive session drops the runner's headless system prompt, and
+  // keeps the agent's own.
+  interactive: (sessionId, agent, { systemPrompt }) => {
+    const argv = ["claude", "--resume", sessionId];
+    if (typeof agent.model === "string") argv.push("--model", agent.model);
+    if (typeof agent.effort === "string") argv.push("--effort", agent.effort);
+    argv.push("--system-prompt-snapshot", "off");
+    if (systemPrompt) argv.push("--append-system-prompt", systemPrompt);
+    if (agent.settings) argv.push("--settings", JSON.stringify(agent.settings));
+    return { argv };
+  },
   parse: (stdout) => {
     const lines = stdout.split("\n");
     for (let i = lines.length - 1; i >= 0; i--) {

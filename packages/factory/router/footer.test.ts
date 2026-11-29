@@ -11,7 +11,7 @@ const session = {
   instance: "worktree:feature/login",
 };
 
-test("the footer has a summary line, and a table of everything the router and the run report", () => {
+test("the footer is a collapsed table of everything the router and the run report", () => {
   const footer = replyFooter({
     session,
     agent: { runtime: "claude", model: "opus", effort: "high" },
@@ -24,49 +24,64 @@ test("the footer has a summary line, and a table of everything the router and th
       stats: { modelName: "Opus 5.5", version: "2.1.332", contextUsed: 76_000, contextWindow: 200_000, turns: 18, costUsd: 0.84 },
     },
     resume: "https://router.test/s/k7m2q9",
+    ssh: { container: false },
   });
   assert.equal(
     footer,
     `<details>
-<summary><sub>Opus 5.5 • <code>feature/login</code> • 62% context left</sub></summary>
+<summary>•••</summary>
+<br />
 
-| | |
+| Agent | \`@factory\` |
 | --- | --- |
-| Agent | \`@factory\`, on Claude Code 2.1.332 |
-| Model | \`claude-opus-5-5\`, effort high |
-| Worktree | \`feature/login\` at \`3f9c2ab\` |
+| Harness | Claude Code 2.1.332 |
+| Model | claude-opus-5-5 |
+| Effort | High |
+| Worktree | feature/login |
+| Commit | 3f9c2ab |
 | Context | 76k of 200k tokens used, 62% left |
 | Run | 4m 12s, 18 turns, $0.84 |
-| Container | \`dev\`, instance \`worktree:feature/login\` |
-| Session ID | \`k7m2q9\` |
+| Container | dev |
+| Instance | worktree:feature/login |
+| Session ID | k7m2q9 |
 | Resume | \`factory container resume https://router.test/s/k7m2q9\` |
+| SSH | \`factory container ssh --repo acme/api --branch feature/login\` |
 
 </details>`,
   );
 });
 
-test("the footer leaves out the rows and summary parts that nothing reports", () => {
+test("the footer leaves out the rows that nothing reports", () => {
   const footer = replyFooter({ session: { ...session, instance: "scratch:c1" } });
   assert.equal(
     footer,
     `<details>
-<summary><sub><code>scratch</code></sub></summary>
+<summary>•••</summary>
+<br />
 
-| | |
-| --- | --- |
 | Agent | \`coder\` |
-| Worktree | \`scratch\` |
-| Container | \`dev\`, instance \`scratch:c1\` |
-| Session ID | \`k7m2q9\` |
+| --- | --- |
+| Worktree | scratch |
+| Container | dev |
+| Instance | scratch:c1 |
+| Session ID | k7m2q9 |
 
 </details>`,
   );
 });
 
+test("the SSH command names a scratch worktree's conversation, quoted, and the container when the outpost has several", () => {
+  const footer = replyFooter({
+    session: { ...session, conversation: "github:acme/api#42", instance: "scratch:github:acme/api#42" },
+    ssh: { container: true },
+  });
+  assert.match(footer, /\| SSH \| `factory container ssh --repo acme\/api --container dev --conversation 'github:acme\/api#42'` \|/);
+});
+
 test("the footer keeps the runner's text from closing its code spans or cells", () => {
   const footer = replyFooter({ session, report: { runtime: "Evil | </details>", model: "m`x", stats: { turns: 1 } } });
-  assert.match(footer, /\| Agent \| `coder`, on Evil \/details \|/);
-  assert.match(footer, /\| Model \| `mx` \|/);
+  assert.match(footer, /\| Harness \| Evil \/details \|/);
+  assert.match(footer, /\| Model \| mx \|/);
   assert.match(footer, /\| Run \| 1 turn \|/);
 });
 
@@ -75,7 +90,6 @@ test("the footer's text outside code spans can't mention anyone or make a link",
     session,
     report: { runtime: "@team [x](https://evil.test)", model: "@m", stats: { modelName: "[Opus](https://evil.test) @alice", version: "@v1" } },
   });
-  assert.match(footer, /<summary><sub>Opus\(https:\/\/evil\.test\) alice • /);
-  assert.match(footer, /\| Agent \| `coder`, on team x\(https:\/\/evil\.test\) v1 \|/);
-  assert.match(footer, /\| Model \| `@m` \|/);
+  assert.match(footer, /\| Harness \| team x\(https:\/\/evil\.test\) v1 \|/);
+  assert.match(footer, /\| Model \| m \|/);
 });

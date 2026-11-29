@@ -12,6 +12,12 @@ export type FooterFacts = {
   report?: RunReport;
   /** The session's URL, when a role grants `sessions:resume` on the repo. */
   resume?: string;
+  /**
+   * Set when a role grants `containers:ssh` on the repo. `container` says
+   * whether the command needs `--container`, because the outpost has more
+   * than one container.
+   */
+  ssh?: { container: boolean };
 };
 
 // The runner writes the report, so its text can't close a code span, a table cell or the HTML around it.
@@ -43,53 +49,59 @@ const text = (value: unknown) => (typeof value === "string" ? clean(value) || un
 // Text outside a code span, from the runner's report, can't mention anyone or make a link.
 const plain = (value: unknown) => text(typeof value === "string" ? value.replace(/[@[\]]/g, "") : value);
 
+// A value in a command, quoted for a shell unless it needs no quotes.
+const arg = (value: string) => (/^[\w./:@-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
+
+const capitalized = (value: string | undefined) => value && value.charAt(0).toUpperCase() + value.slice(1);
+
 /**
  * The footer that the router adds to the end of a run's last reply: a
- * summary line that expands to a table. It leaves out each row, and each
- * part of the summary, that the router and the run's report don't know.
+ * collapsed `•••` that expands to a table. It leaves out each row that the
+ * router and the run's report don't know.
  */
-export const replyFooter = ({ session, agent, mention, report = {}, resume }: FooterFacts) => {
+export const replyFooter = ({ session, agent, mention, report = {}, resume, ssh }: FooterFacts) => {
   const stats = report.stats ?? {};
   const place = parseInstanceName(session.instance);
-  const worktree = place && "branch" in place ? place.branch : "scratch";
-  const model = text(report.model) ?? text(agent?.model);
-  const effort = text(agent?.effort);
+  const branch = place && "branch" in place ? place.branch : undefined;
   const used = positive(stats.contextUsed) ? stats.contextUsed : undefined;
   const window = positive(stats.contextWindow) ? stats.contextWindow : undefined;
   const left = used !== undefined && window ? Math.max(0, Math.min(100, Math.round(100 * (1 - used / window)))) : undefined;
   const runtime = plain(report.runtime);
   const version = plain(stats.version);
-  const commit = text(report.commit);
-
-  const name = plain(stats.modelName) ?? plain(model);
-  const summary = [name, `<code>${clean(worktree)}</code>`, left !== undefined && `${left}% context left`].filter(Boolean);
-
+  const commit = plain(report.commit);
   const run = [
     positive(report.ms) && duration(report.ms),
     positive(stats.turns) && `${stats.turns} ${stats.turns === 1 ? "turn" : "turns"}`,
     positive(stats.costUsd) && `$${stats.costUsd.toFixed(2)}`,
   ].filter(Boolean);
+  const target = branch !== undefined ? `--branch ${arg(branch)}` : `--conversation ${arg(session.conversation)}`;
+  const sshCommand = ssh && `factory container ssh --repo ${arg(session.repo)}${ssh.container ? ` --container ${arg(session.container)}` : ""} ${target}`;
+
   const rows: [string, string | undefined][] = [
-    ["Agent", `${code(mention ?? session.agent)}${runtime ? `, on ${runtime}${version ? ` ${version}` : ""}` : ""}`],
-    ["Model", model && `${code(model)}${effort ? `, effort ${effort}` : ""}`],
-    ["Worktree", `${code(worktree)}${commit ? ` at ${code(commit.slice(0, 7))}` : ""}`],
+    ["Harness", runtime && `${runtime}${version ? ` ${version}` : ""}`],
+    ["Model", plain(report.model) ?? plain(agent?.model)],
+    ["Effort", capitalized(plain(agent?.effort))],
+    ["Worktree", branch !== undefined ? plain(branch) : "scratch"],
+    ["Commit", commit?.slice(0, 7)],
     [
       "Context",
       used !== undefined ? (window ? `${tokens(used)} of ${tokens(window)} tokens used, ${left}% left` : `${tokens(used)} tokens used`) : undefined,
     ],
     ["Run", run.length ? run.join(", ") : undefined],
-    ["Container", `${code(session.container)}, instance ${code(session.instance)}`],
-    ["Session ID", code(session.id)],
+    ["Container", plain(session.container)],
+    ["Instance", plain(session.instance)],
+    ["Session ID", plain(session.id)],
     ["Resume", resume && code(`factory container resume ${resume}`)],
+    ["SSH", sshCommand && code(sshCommand)],
   ];
-  const table = rows.flatMap(([label, value]) => (value ? [`| ${label} | ${value} |`] : []));
   return [
     "<details>",
-    `<summary><sub>${summary.join(" • ")}</sub></summary>`,
+    "<summary>•••</summary>",
+    "<br />",
     "",
-    "| | |",
+    `| Agent | ${code(mention ?? session.agent)} |`,
     "| --- | --- |",
-    ...table,
+    ...rows.flatMap(([label, value]) => (value ? [`| ${label} | ${value} |`] : [])),
     "",
     "</details>",
   ].join("\n");

@@ -53,7 +53,7 @@ The runner writes `prompt`, or the return value of `input`, to `stdin` rather th
 
 ### Run stats
 
-`parse` can return `stats`, a `RunStats` object, for the footer that the router adds to the run's final reply. Every field is optional. Leave out what the CLI doesn't report, and the footer leaves out the matching row or summary part:
+`parse` can return `stats`, a `RunStats` object, for the footer that the router adds to the run's final reply. Every field is optional. Leave out what the CLI doesn't report, and the footer leaves out the matching row:
 
 ```ts
 type RunStats = {

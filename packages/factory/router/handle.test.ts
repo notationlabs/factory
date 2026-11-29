@@ -1083,16 +1083,19 @@ test("a run's last reply gets the footer, and its report's session ID goes in th
     `done
 
 <details>
-<summary><sub>Opus 5.5 • <code>scratch</code></sub></summary>
+<summary>•••</summary>
+<br />
 
-| | |
+| Agent | \`@factory\` |
 | --- | --- |
-| Agent | \`@factory\`, on Claude Code |
-| Model | \`m\`, effort high |
-| Worktree | \`scratch\` |
+| Harness | Claude Code |
+| Model | m |
+| Effort | High |
+| Worktree | scratch |
 | Run | 5s, 2 turns |
-| Container | \`dev\`, instance \`scratch:fake:acme/api\` |
-| Session ID | \`${id}\` |
+| Container | dev |
+| Instance | scratch:fake:acme/api |
+| Session ID | ${id} |
 
 </details>`,
   );
@@ -1112,7 +1115,7 @@ test("a run whose session moved to another instance since its dispatch shows its
   await sessions.put(moved);
   const report = { sessionId: "runtime-old" };
   assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "done", done: true, report })).status, 200);
-  assert.match(replies[0]!, /\| Container \| `dev`, instance `scratch:fake:acme\/api` \|/);
+  assert.match(replies[0]!, /\| Instance \| scratch:fake:acme\/api \|/);
   assert.equal(sessions.records.get(id)?.runtimeSession, "runtime-new");
   assert.equal(sessions.records.get(id)?.instance, "worktree:issue-2");
 });

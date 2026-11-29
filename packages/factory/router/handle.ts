@@ -712,12 +712,14 @@ const footerOf = async (
   const selector = trigger ? outpost?.triggers?.[trigger]?.match : undefined;
   const mention = (selector as { mention?: unknown } | undefined)?.mention;
   const resume = granted(store.config.operators, "sessions:resume", session.repo);
+  const ssh = granted(store.config.operators, "containers:ssh", session.repo);
   return replyFooter({
     session,
     agent: outpost?.agents?.[session.agent],
     ...(typeof mention === "string" && { mention }),
     ...(report && typeof report === "object" && { report }),
     ...(resume && { resume: sessionUrl(origin, session.id) }),
+    ...(ssh && { ssh: { container: Object.keys(outpost?.containers ?? {}).length > 1 } }),
   });
 };
 

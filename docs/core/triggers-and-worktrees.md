@@ -116,34 +116,41 @@ Before dispatching to a container, the router reacts with 👀 (`eyes`) on the t
 
 ### Reply footer
 
-The router adds a footer to the end of each run's final reply. The footer is one line, and it expands to a table:
+The router adds a footer to the end of each run's final reply. The footer is a collapsed `•••` that expands to a table:
 
 ```markdown
 <details>
-<summary><sub>Opus 5.5 • <code>feature/login</code> • 62% context left</sub></summary>
+<summary>•••</summary>
+<br />
 
-| | |
+| Agent | `@factory` |
 | --- | --- |
-| Agent | `@factory`, on Claude Code 2.1.332 |
-| Model | `claude-opus-5-5`, effort high |
-| Worktree | `feature/login` at `3f9c2ab` |
+| Harness | Claude Code 2.1.332 |
+| Model | claude-opus-5-5 |
+| Effort | High |
+| Worktree | feature/login |
+| Commit | 3f9c2ab |
 | Context | 76k of 200k tokens used, 62% left |
 | Run | 4m 12s, 18 turns, $0.84 |
-| Container | `dev`, instance `worktree:feature/login` |
-| Session ID | `k7m2q9` |
+| Container | dev |
+| Instance | worktree:feature/login |
+| Session ID | k7m2q9 |
+| Resume | `factory container resume https://<router>/s/k7m2q9` |
+| SSH | `factory container ssh --repo acme/web --branch feature/login` |
 
 </details>
 ```
 
-- The summary has the model, the worktree, and how much of the context window is left. A scratch worktree shows as `scratch`.
-- **Agent** is the trigger's mention, or the agent's ID, and the runtime's name and version.
-- **Model** is the model that the CLI reported, or the agent's `model`, and the agent's `effort`.
-- **Worktree** is the branch and the commit that the worktree is at when the run ends.
-- **Context**, **Run** and the model's name come from the runtime's CLI. The footer leaves out a row, or a part of the summary, that the runtime doesn't report. See each runtime's reference page for what it reports.
-- **Container** is the container and the instance, as `worktree:<branch>` or `scratch:<conversation>`.
+- **Agent** is the trigger's mention, or the agent's ID.
+- **Harness** is the runtime's name and version.
+- **Model** is the model that the CLI reported, or the agent's `model`. **Effort** is the agent's `effort`.
+- **Worktree** is the branch, or `scratch`. **Commit** is the commit that the worktree is at when the run ends.
+- **Context** and **Run** come from the runtime's CLI. The footer leaves out a row that the runtime doesn't report. See each runtime's reference page for what it reports.
+- **Container** and **Instance** name the container and its instance, as `worktree:<branch>` or `scratch:<conversation>`.
 - **Session ID** is the session's short ID. See [Session IDs](#session-ids).
+- **Resume** appears when a role grants `sessions:resume` on the repo, and **SSH** when a role grants `containers:ssh`. SSH names the conversation instead of the branch for a scratch worktree, and adds `--container` when the outpost has more than one container.
 
-The router adds the footer, not the agent. It removes `@`, `[` and `]` from the model's name and the runtime's name and version, so they can't mention anyone or make a link. If the reply is longer than GitHub allows, the reply is cut and the footer is kept whole. A silent run, and a run that was skipped because an earlier run read its messages, get no footer.
+The router adds the footer, not the agent. It removes `@`, `[` and `]` from the text that the runner reports, so they can't mention anyone or make a link. If the reply is longer than GitHub allows, the reply is cut and the footer is kept whole. A silent run, and a run that was skipped because an earlier run read its messages, get no footer.
 
 ### Session IDs
 

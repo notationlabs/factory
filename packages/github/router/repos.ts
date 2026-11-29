@@ -273,6 +273,14 @@ export const addLabels = async (auth: AppAuth, repo: string, issue: number, labe
   await ok(await github("POST", path, token, { body: { labels } }), `POST ${path}`);
 };
 
+/** Removes a label from an issue or a pull request. A label that the issue doesn't have is no error. */
+export const removeLabel = async (auth: AppAuth, repo: string, issue: number, label: string) => {
+  const token = await repoToken(auth, repo, { issues: "write" });
+  const path = `/repos/${repo}/issues/${issue}/labels/${encodeURIComponent(label)}`;
+  const response = await github("DELETE", path, token);
+  if (response.status !== 404) await ok(response, `DELETE ${path}`);
+};
+
 const fullNames = (repos: { full_name: string }[] | undefined) => (repos ?? []).map((r) => r.full_name);
 
 /**

@@ -51,7 +51,7 @@ Both selectors accept four optional filters alongside the required `from` field:
 
 Mention matching follows GitHub handle boundaries, so `@claude` matches `@Claude` without matching longer usernames or email addresses. When watching `"edited"` events, Factory compares the previous body and fires only if the edit introduced the mention.
 
-When a mention starts a run, the router adds the trigger's `listen` label to the issue or pull request. While the label is there, each new comment matches the trigger without the mention. These don't match:
+When a mention starts a run, the router adds the trigger's `listen` label to the issue or pull request. It also removes the listen labels of the outpost's other agents, so listening moves to the agent that was mentioned. While the label is there, each new comment matches the trigger without the mention. These don't match:
 
 - A comment that mentions another agent in the repo's outpost, such as `@droid`. That agent runs instead, if it has a trigger for the comment.
 - An edit, unless it adds the mention.

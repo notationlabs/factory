@@ -68,7 +68,11 @@ The main argument is the first string field among `command`, `file_path`, `path`
 
 At startup, the runner runs `earlyoom -r 60 -s 100,100` and logs its output. `-s 100,100` makes earlyoom ignore swap. If earlyoom isn't installed, the runner logs `earlyoom missing` and carries on.
 
-The runner runs as `factory`, so it can't lower its own OOM score. Instead, it starts the agent's CLI through `sh`, which sets `oom_score_adj` to 500 and then runs the CLI. Every process the agent starts inherits that score, so earlyoom kills them before the runner. Debian 12 ships earlyoom 1.7, which has no `--ignore` option, so the runner relies on the score alone.
+Only root can lower an OOM score. The container's entrypoint starts as root, sets its `oom_score_adj` to -900, and becomes `factory` before it runs the runner in the same process. The processes the runner starts, such as earlyoom and git, inherit -900.
+
+The runner starts the agent's CLI through `sh`, which raises `oom_score_adj` to 0 and then runs the CLI. Every process the agent starts inherits 0. So do the processes that other users start, such as Docker's containers. earlyoom then kills whichever of them uses the most memory.
+
+If the kernel refuses -900, the runner keeps 0, and `sh` raises the agent's CLI to 500 instead, so that earlyoom kills the agent's processes before the runner. The runner logs both scores when it starts listening. Debian 12 ships earlyoom 1.7, which has no `--ignore` option, so the runner relies on the score alone.
 
 When earlyoom kills a process, the runner adds a note to the reply of the active run. Each container serves one worktree and runs one run at a time, so the note always belongs to that run.
 

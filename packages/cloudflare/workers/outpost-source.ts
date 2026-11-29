@@ -7,7 +7,8 @@ export type RuntimeAccount = { setup?: string };
  * The layers the deployer adds to the end of every container's Dockerfile:
  * bun, which runs the runner, git, earlyoom if the image has apt-get, the
  * container's runtimes' setups as root, and a user other than root who owns
- * `/data`. The runner runs without earlyoom if the image doesn't have it.
+ * `/data`, whom the entrypoint becomes. The runner runs without earlyoom if
+ * the image doesn't have it.
  */
 const factoryLayers = (runtimes: number) => `
 
@@ -27,11 +28,12 @@ ${
 RUN for setup in /tmp/factory-runtimes/*.sh; do sh "$setup"; done \\
  && rm -rf /tmp/factory-runtimes`
 }
-# Claude Code refuses --dangerously-skip-permissions as root.
+# Claude Code refuses --dangerously-skip-permissions as root, so the
+# entrypoint starts as root, lowers its OOM score and becomes factory.
 RUN { id -u factory >/dev/null 2>&1 || useradd --create-home --home-dir /data/home --shell /bin/bash factory; } \\
  && mkdir -p /data/home \\
  && chown -R factory:factory /data
-USER factory
+USER root
 ENV HOME=/data/home
 WORKDIR /data/home
 EXPOSE 8080

@@ -64,8 +64,10 @@ const STOP_REPLY_TIMEOUT_MS = 5000;
 /**
  * The longest the runner waits, once it's told to stop, for the final saves
  * of the resumed sessions that it holds. A save uploads the worktree and the
- * transcript, which takes longer than a reply. Cloudflare sends SIGKILL 15
- * minutes after SIGTERM, so this stays well within that.
+ * transcript, which takes longer than a reply. Cloudflare documents no time
+ * between SIGTERM and SIGKILL for containers that Durable Objects manage, so
+ * this is short, and the saves every `SAVE_INTERVAL_MS` bound what's lost
+ * if SIGKILL comes first.
  */
 const STOP_SAVE_TIMEOUT_MS = Number(process.env.FACTORY_STOP_SAVE_TIMEOUT_MS ?? 2 * 60 * 1000);
 

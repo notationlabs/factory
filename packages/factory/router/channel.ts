@@ -90,14 +90,8 @@ export type SourceFiles = {
   executables?: string[];
 };
 
-/**
- * Whether a selector's `from` lets the delivery start a run. `check` holds
- * the author sets that the channel couldn't check, which start no run.
- */
-export type AuthorCheck =
-  | { result: "allowed" }
-  | { result: "denied" }
-  | { result: "check"; sets: unknown[] };
+/** Whether a selector's `from` lets the delivery start a run. */
+export type AuthorCheck = { result: "allowed" } | { result: "denied" };
 
 /** Who signed in: for GitHub, the user's login and numeric account id. */
 export type Operator = { login: string; id: string };

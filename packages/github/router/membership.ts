@@ -1,4 +1,4 @@
-import { type AppAuth, isTeamMember, roles } from "./repos.ts";
+import { type AppAuth, isTeamMember, role } from "./repos.ts";
 
 /** How long the router keeps GitHub's answer about a person's role on a repo, or their membership of a team. */
 export const MEMBERSHIP_TTL_MS = 60_000;
@@ -24,11 +24,11 @@ const cached = <T>(key: string, load: () => Promise<T>, now = Date.now()): Promi
 /** Empties the cache. For tests. */
 export const forgetMemberships = () => cache.clear();
 
-/** `login`'s role on `repo`, as `roles` names it. `token` is minted only if the cache has no answer. */
+/** `login`'s role on `repo`, as `role` names it. `token` is minted only if the cache has no answer. */
 export const repoRole = (token: () => Promise<string>, repo: string, login: string, now?: number) =>
   cached(
     `role:${repo.toLowerCase()}:${login.toLowerCase()}`,
-    async () => (await roles(await token(), repo, [login])).get(login) ?? "none",
+    async () => role(await token(), repo, login),
     now,
   );
 

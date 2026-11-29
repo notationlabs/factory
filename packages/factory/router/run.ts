@@ -1,13 +1,16 @@
 import type { AgentEntry, ContainerEntry } from "../contracts/outpost.ts";
+import type { RunStats } from "../contracts/runner.ts";
 import type { ThreadMessage } from "./channel.ts";
 import { deriveKey, hmacHex, timingSafeEqual } from "./keys.ts";
 
 /**
  * Where a run's reply goes: the connection whose channel posts it, and the
  * channel's thread. `delivery` and `run` name the run's dispatch in the
- * inbox, for its heartbeats. `expires` is in ms since the epoch.
+ * inbox, for its heartbeats. `session` is the session ID that the router
+ * gave the run's agent in its conversation. `expires` is in ms since the
+ * epoch.
  */
-export type ReplyTicket = { connection: string; thread: unknown; delivery?: string; run?: string; expires: number };
+export type ReplyTicket = { connection: string; thread: unknown; delivery?: string; run?: string; session?: string; expires: number };
 
 /**
  * A message that a run's reply posted, which a later reply of the run
@@ -21,7 +24,9 @@ export type ReplyMessage = { id: string; signature: string };
  * replaces that message. `done` says that this is the run's last reply, so
  * the router stops watching the run once it posts it. `silent`, with `done`,
  * says that the agent chose not to reply, so the router posts nothing and
- * deletes `message`, and `text` is ignored.
+ * deletes `message`, and `text` is ignored. `report`, with `done`, is what
+ * the runner knows about the run, for the session's record and the reply's
+ * footer.
  */
 export type Relay = {
   ticket: ReplyTicket;
@@ -30,6 +35,23 @@ export type Relay = {
   message?: ReplyMessage;
   done?: boolean;
   silent?: boolean;
+  report?: RunReport;
+};
+
+/**
+ * What the runner reports about a run with its last reply. `runtime` is the
+ * CLI's name, such as "Claude Code". `sessionId` is the runtime's own
+ * session ID. `model` is the model that the CLI said it runs. `commit` is
+ * the commit that the worktree is at when the run ends. `ms` is how long the
+ * run took.
+ */
+export type RunReport = {
+  runtime?: string;
+  sessionId?: string;
+  model?: string;
+  commit?: string;
+  ms?: number;
+  stats?: RunStats;
 };
 
 /**

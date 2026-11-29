@@ -54,9 +54,11 @@ import {
   type MessagesResult,
   type Relay,
   type RelayResult,
+  type ReplyTicket,
   REPLY_TTL_MS,
   type RestartTicket,
   type Run,
+  type RunReport,
   type RunResult,
   signMessage,
   signRestart,
@@ -71,6 +73,8 @@ import {
   verifyTicket,
   verifyTokenTicket,
 } from "./run.ts";
+import { replyFooter } from "./footer.ts";
+import { assignSession, canResume, instanceName, noteRuntimeSession, type SessionRecord, type SessionStore, sessionUrl } from "./sessions.ts";
 import { SYNC_HEADER, verifySync } from "./sync.ts";
 
 /** The KV key that the deployer stores a repo's outpost config under. `repo` is `owner/name`. */
@@ -93,6 +97,8 @@ export type RouterStore = {
   inbox: Inbox;
   /** Where the router keeps each repo's last deploy. Without it, operators can't list deploys. */
   deploys?: DeployLog;
+  /** Where the router keeps each session's record, by its session ID. Without it, runs get no session ID, and replies no footer. */
+  sessions?: SessionStore;
   /**
    * Deploys each change with `redeployRepo`, one at a time, until all are
    * done, without the time limit of a request. A new call replaces the
@@ -441,19 +447,41 @@ const mintTokens = async (store: RouterStore, outpost: OutpostConfig, repo: stri
   return { tokens, cloneToken: await codeHost.channel.token(repo, { contents: "read" }) };
 };
 
+/** The session ID of the agent in the conversation, if the store keeps sessions. A store that fails only costs the run its footer. */
+const sessionOf = async (
+  store: RouterStore,
+  repo: string,
+  conversation: string,
+  agent: string,
+  container: string,
+  worktree: Run["worktree"],
+) => {
+  if (!store.sessions) return undefined;
+  try {
+    const place = { container, instance: instanceName(conversation, worktree) };
+    return (await assignSession(store.sessions, { repo, conversation, agent }, place)).id;
+  } catch (error) {
+    console.error(JSON.stringify({ repo, conversation, agent, state: "session failed", error: message(error) }));
+    return undefined;
+  }
+};
+
 /**
  * Starts one run of a matched trigger, and resolves to the run's container
  * if its first image build hasn't finished. Throws if the run can't start.
  * 1. Checks that the outpost still has the trigger, and that it still
  *    matches the delivery and its author. Has the delivery's channel name
- *    the conversation, and signs a ticket for reading and replying to its
- *    thread, and for the run's heartbeats. The run's first reply replaces
- *    the thread's waiting message, if there is one.
+ *    the conversation.
  * 2. Has the deployer call the trigger's worktree function, if it has one.
- * 3. Has the code host's channel mint a read-only token for the clone, and a
+ * 3. Gives the agent's session in the conversation its session ID, or
+ *    keeps the one it has, and records the run's container and instance.
+ *    Signs a ticket for reading and replying to the thread, and for the
+ *    run's heartbeats, which names the session. The run's first reply
+ *    replaces the thread's waiting message, if there is one.
+ * 4. Has the code host's channel mint a read-only token for the clone, and a
  *    token for each of the container's code host policies. Signs a ticket
  *    for new tokens.
- * 4. Hands the run to the deployer.
+ * 5. Hands the run to the deployer.
  */
 const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undefined> => {
   const { delivery, outpost } = d;
@@ -469,11 +497,6 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
   }
   const conversation = await d.channel.conversation(delivery, { selector: trigger.match, agent: trigger.agent });
   d.dispatch.thread = conversation.thread;
-  const ticket = { connection: d.key, thread: conversation.thread, delivery: d.id, run: runId, expires: Date.now() + REPLY_TTL_MS };
-  const rootKey = await store.rootKey();
-  const signature = await signTicket(rootKey, ticket);
-  const reply: Run["reply"] = { url: `${d.origin}/relay`, ticket, signature, heartbeat: `${d.origin}/heartbeat` };
-  if (waiting) reply.message = { id: waiting, signature: await signMessage(rootKey, signature, waiting) };
   const { deployer } = store;
   if (!deployer) throw new Error("The hub has no deployer.");
   const container = outpost.containers[trigger.container];
@@ -491,6 +514,20 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
       worktree = { branch, ...(trigger.worktree.base && { base: trigger.worktree.base }) };
     }
   }
+
+  const session = await sessionOf(store, repo, conversation.id, trigger.agent, trigger.container, worktree);
+  const ticket: ReplyTicket = {
+    connection: d.key,
+    thread: conversation.thread,
+    delivery: d.id,
+    run: runId,
+    ...(session && { session }),
+    expires: Date.now() + REPLY_TTL_MS,
+  };
+  const rootKey = await store.rootKey();
+  const signature = await signTicket(rootKey, ticket);
+  const reply: Run["reply"] = { url: `${d.origin}/relay`, ticket, signature, heartbeat: `${d.origin}/heartbeat` };
+  if (waiting) reply.message = { id: waiting, signature: await signMessage(rootKey, signature, waiting) };
 
   const { tokens, cloneToken } = await mintTokens(store, outpost, repo, trigger.container);
   const tokenTicket = { repo, container: trigger.container, expires: Date.now() + REPLY_TTL_MS };
@@ -567,6 +604,9 @@ const answered = (channel: RemoteChannel, delivery: Delivery<unknown>, run: stri
  * 4. With `silent`, posts nothing and deletes `message`, which holds the
  *    run's progress or the router's waiting message. If the channel can't
  *    delete it, it replaces it with `SILENT_NOTE`.
+ * 5. With `done`, for a ticket that names a session, notes the runtime's
+ *    session ID that the report has in the session's record, and adds the
+ *    footer to the end of the reply, unless it's silent.
  */
 const relay = async (request: Request, store: RouterStore) => {
   const found = await ticketed<Relay>(request, store);
@@ -586,7 +626,9 @@ const relay = async (request: Request, store: RouterStore) => {
   if (named && isLost(record, run)) {
     return json(409, { error: "the router marked the run lost", lost: true });
   }
-  const id = silent === true ? await removeReply(channel, ticket.thread, message?.id, run) : await channel.reply(ticket.thread, text, message?.id);
+  const session = done === true && typeof ticket.session === "string" ? await sessionRecord(store, ticket.session, body.report) : undefined;
+  const posted = session && silent !== true ? `${text}\n\n${await footerOf(store, session, body.report, record, run, new URL(request.url).origin)}` : text;
+  const id = silent === true ? await removeReply(channel, ticket.thread, message?.id, run) : await channel.reply(ticket.thread, posted, message?.id);
   const beat = done === true ? { done: true } : typeof id === "string" ? { message: id, reply: true } : undefined;
   if (named && beat) {
     // The reply is posted, so answer 200 even if the heartbeat or the answered call fails.
@@ -598,6 +640,45 @@ const relay = async (request: Request, store: RouterStore) => {
   const result: RelayResult = { ok: true };
   if (typeof id === "string") result.message = { id, signature: await signMessage(rootKey, signature, id) };
   return json(200, result);
+};
+
+/** The session's record, with the runtime's session ID from the run's report. A store that fails only costs the reply its footer. */
+const sessionRecord = async (store: RouterStore, id: string, report: RunReport | undefined) => {
+  if (!store.sessions) return undefined;
+  const runtimeSession = typeof report?.sessionId === "string" ? report.sessionId : undefined;
+  try {
+    return await noteRuntimeSession(store.sessions, id, runtimeSession);
+  } catch (error) {
+    console.error(JSON.stringify({ session: id, state: "session failed", error: message(error) }));
+    return undefined;
+  }
+};
+
+/**
+ * The footer of a run's last reply. The agent's model and effort come from
+ * the outpost config as it is now, and its mention from the selector of the
+ * run's trigger.
+ */
+const footerOf = async (
+  store: RouterStore,
+  session: SessionRecord,
+  report: RunReport | undefined,
+  record: DeliveryRecord | undefined,
+  run: string | undefined,
+  origin: string,
+) => {
+  const outpost = await store.outpost(session.repo).catch(() => undefined);
+  const trigger = record?.dispatches.find((d) => d.run === run)?.trigger;
+  const selector = trigger ? outpost?.triggers?.[trigger]?.match : undefined;
+  const mention = (selector as { mention?: unknown } | undefined)?.mention;
+  const resume = await canResume(store, session.repo).catch(() => false);
+  return replyFooter({
+    session,
+    agent: outpost?.agents?.[session.agent],
+    ...(typeof mention === "string" && { mention }),
+    ...(report && typeof report === "object" && { report }),
+    ...(resume && { resume: sessionUrl(origin, session.id) }),
+  });
 };
 
 /** What replaces a silent run's message on a channel that can't delete it. */

@@ -46,3 +46,13 @@ test("the deploy log keeps each build under its own key, and lists them with the
   await log.remove("acme/api");
   assert.deepEqual(kv.keys(), ["deploys/acme/web"]);
 });
+
+test("the session store keeps each session's record under its ID", async () => {
+  const kv = memoryKv();
+  const store = (await routerStore({ FACTORY_KV: kv } as unknown as RouterEnv)).sessions!;
+  const record = { id: "k7m2q9", repo: "acme/api", conversation: "c1", agent: "coder", container: "dev", instance: "scratch:c1" };
+  await store.put(record);
+  assert.deepEqual(kv.keys(), ["sessions/k7m2q9"]);
+  assert.deepEqual(await store.get("k7m2q9"), record);
+  assert.equal(await store.get("other"), undefined);
+});

@@ -21,6 +21,7 @@ import {
 import { type RepoDeploy, signSession, verifySession } from "./admin.ts";
 import { advance, handle, type RemoteDeployer, type RouterStore, watch } from "./handle.ts";
 import { LOST_AFTER_MS, type Run, signBuildReport, signMessage, signRestart, signTicket, signTokenTicket } from "./run.ts";
+import { resolveSession, type SessionRecord, type SessionStore } from "./sessions.ts";
 import { SYNC_HEADER, signSync } from "./sync.ts";
 
 const ROOT_KEY = "root";
@@ -1015,6 +1016,94 @@ test("a run's last reply tells the channel that the post is answered, and a repl
   assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "working" })).status, 200);
   assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "done", done: true })).status, 200);
   assert.deepEqual(events, ["working", "done", "answered d1"]);
+});
+
+const memorySessions = (): SessionStore & { records: Map<string, SessionRecord> } => {
+  const records = new Map<string, SessionRecord>();
+  return { records, get: async (id) => records.get(id), put: async (record) => void records.set(record.id, record) };
+};
+
+test("a run's ticket names its session, which keeps its ID for the conversation's later runs and resolves to where they run", async () => {
+  const runs: Run[] = [];
+  const sessions = memorySessions();
+  const s: RouterStore = { ...runStore(accepted(), { worktree: async () => "issue-1", run: async (run) => (runs.push(run), "queued" as const) }), sessions };
+  await call(s);
+  await call(s);
+  const [first, second] = runs;
+  const id = first!.reply.ticket.session!;
+  assert.match(id, /^[0-9a-z]{6}$/);
+  assert.equal(second!.reply.ticket.session, id);
+  assert.deepEqual(await resolveSession(s, id), {
+    id,
+    repo: "acme/api",
+    conversation: "fake:acme/api",
+    agent: "coder",
+    container: "dev",
+    instance: "worktree:issue-1",
+  });
+  assert.equal(await resolveSession(s, "nope00"), undefined);
+});
+
+test("a run's last reply gets the footer, and its report's session ID goes in the session's record", async () => {
+  const replies: string[] = [];
+  const runs: Run[] = [];
+  const sessions = memorySessions();
+  const channel = { ...accepted(), reply: async (_thread: unknown, text: string) => (replies.push(text), "n1") };
+  const base = runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) });
+  const mentioned: OutpostConfig = {
+    ...runOutpost,
+    agents: { coder: { runtime: "claude", model: "m", effort: "high" } },
+    triggers: { mention: { ...runOutpost.triggers!.mention!, match: { pick: true, mention: "@factory" } } },
+  };
+  const { record, store } = await savedRecord({ ...base, outpost: async () => mentioned, sessions });
+  await advance(record, store, 0);
+  const { reply } = runs[0]!;
+  const id = reply.ticket.session!;
+  const report = { runtime: "Claude Code", sessionId: "runtime-1", ms: 5_000, stats: { modelName: "Opus 5.5", turns: 2 } };
+  assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "working", report })).status, 200);
+  assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "done", done: true, report })).status, 200);
+  assert.equal(replies[0], "working");
+  assert.equal(
+    replies[1],
+    `done
+
+<details>
+<summary><sub>Opus 5.5 • <code>scratch</code></sub></summary>
+
+| | |
+| --- | --- |
+| Agent | \`@factory\`, on Claude Code |
+| Model | \`m\`, effort high |
+| Worktree | \`scratch\` |
+| Run | 5s, 2 turns |
+| Container | \`dev\`, instance \`scratch:fake:acme/api\` |
+| Session ID | \`${id}\` |
+
+</details>`,
+  );
+  assert.equal(sessions.records.get(id)?.runtimeSession, "runtime-1");
+});
+
+test("a reply whose ticket names no session gets no footer", async () => {
+  const replies: string[] = [];
+  const s: RouterStore = { ...runStore({ ...accepted(), reply: async (_thread, text) => void replies.push(text) }, {}), sessions: memorySessions() };
+  const ticket = { connection: "fake/main", thread: { repo: "acme/api" }, expires: Date.now() + 60_000 };
+  await relay(s, { ticket, signature: await signTicket(ROOT_KEY, ticket), text: "done", done: true });
+  assert.deepEqual(replies, ["done"]);
+});
+
+test("a silent last reply still notes its session ID, and posts no footer", async () => {
+  const runs: Run[] = [];
+  const replies: string[] = [];
+  const sessions = memorySessions();
+  const channel = { ...accepted(), reply: async (_thread: unknown, text: string) => (replies.push(text), "n1") };
+  const { record, store } = await savedRecord({ ...runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }), sessions });
+  await advance(record, store, 0);
+  const { reply } = runs[0]!;
+  const body = { ticket: reply.ticket, signature: reply.signature, text: "", done: true, silent: true, report: { sessionId: "runtime-9" } };
+  assert.equal((await relay(store, body)).status, 200);
+  assert.deepEqual(replies, []);
+  assert.equal(sessions.records.get(reply.ticket.session!)?.runtimeSession, "runtime-9");
 });
 
 test("a silent last reply deletes the run's message, posts nothing, and tells the channel that the post is answered", async () => {

@@ -1277,6 +1277,10 @@ test("a resumed session holds its worktree: runs wait and post a notice once, an
     "claude",
     "--resume",
     "s-issue-82",
+    "--model",
+    "claude-opus-5-5",
+    "--system-prompt-snapshot",
+    "off",
   ]);
   const transcript = join(configDir, "projects", "-p-issue-82", "s-issue-82.jsonl");
   assert.match(readFileSync(transcript, "utf8"), /go/);

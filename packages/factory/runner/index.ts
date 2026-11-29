@@ -61,6 +61,14 @@ const DONE_ATTEMPTS = 3;
 /** The longest the runner waits, once it's told to stop, for the replies that say its runs were lost. */
 const STOP_REPLY_TIMEOUT_MS = 5000;
 
+/**
+ * The longest the runner waits, once it's told to stop, for the final saves
+ * of the resumed sessions that it holds. A save uploads the worktree and the
+ * transcript, which takes longer than a reply. Cloudflare sends SIGKILL 15
+ * minutes after SIGTERM, so this stays well within that.
+ */
+const STOP_SAVE_TIMEOUT_MS = Number(process.env.FACTORY_STOP_SAVE_TIMEOUT_MS ?? 2 * 60 * 1000);
+
 /** How often the runner saves a run's worktree and session to the state store while the agent runs. */
 const SAVE_INTERVAL_MS = Number(process.env.FACTORY_SAVE_INTERVAL_MS ?? 60 * 1000);
 
@@ -127,13 +135,17 @@ Some messages aren't meant for you, such as one person answering another. If the
 
 When you change code, commit it to a branch, push the branch, and open a pull request as a draft, unless the messages ask for something else. Link the pull request in your reply.`;
 
+/** The agent's own `systemPrompt` from `.factory/` in `cwd`, if it has one. */
+const agentPrompt = async (agent: Run["agent"], cwd: string) => {
+  const { systemPrompt: own } = agent;
+  return typeof own === "string" ? await readFile(inside(join(cwd, ".factory"), own), "utf8") : undefined;
+};
+
 /** The runner's system prompt, the conversation's context, then the agent's `systemPrompt` from `.factory/` if it has one. */
 const systemPrompt = async (run: Run, cwd: string) => {
   const { channel = "conversation", context } = run.conversation;
-  const parts = [runnerPrompt(channel), ...(context ? [context] : [])];
-  const { systemPrompt: own } = run.agent;
-  if (typeof own === "string") parts.push(await readFile(inside(join(cwd, ".factory"), own), "utf8"));
-  return parts.join("\n\n");
+  const own = await agentPrompt(run.agent, cwd);
+  return [runnerPrompt(channel), ...(context ? [context] : []), ...(own !== undefined ? [own] : [])].join("\n\n");
 };
 
 /** The most bytes of an agent's output kept. The runner keeps the end, which has the final reply. */
@@ -1418,7 +1430,16 @@ const attach = async (body: Attach): Promise<AttachResult> => {
       const saved = await readSession(owner);
       current = { id: session.runtimeSession, cwd: worktree.path, seen: saved?.cwd === worktree.path ? saved.seen : {} };
       await writeSession(owner, current);
-      const interactive = adapter.interactive!(session.runtimeSession);
+      const own = await agentPrompt(session.agent, worktree.path).catch((error: unknown) => {
+        notes.push(`Factory couldn't read the agent's system prompt: ${message(error)}`);
+        return undefined;
+      });
+      const interactive = await adapter.interactive!(session.runtimeSession, session.agent, {
+        cwd: worktree.path,
+        dataDir: DATA,
+        configDir,
+        ...(own !== undefined && { systemPrompt: own }),
+      });
       const env = { ...adapter.env, ...adapter.configEnv?.(configDir), ...interactive.env };
       command = ["env", ...Object.entries(env).map(([name, value]) => `${name}=${value}`), ...interactive.argv];
     }
@@ -1500,13 +1521,12 @@ const server = createServer(async (request, response) => {
 // it posts the notice once the runs miss their heartbeats.
 process.on("SIGTERM", async () => {
   log({ state: "stopping", runs: held.size, leases: leases.size });
-  const lost = [
-    ...[...held.values()].map(({ run, reply }) => postHeartbeat(run, reply.message(), "stopped")),
-    // A resumed session is saved before the container stops.
-    ...[...leases.keys()].map((id) => release(id, "stopping")),
-  ];
-  const timeout = new Promise((resolve) => setTimeout(resolve, STOP_REPLY_TIMEOUT_MS));
-  await Promise.race([Promise.allSettled(lost), timeout]);
+  const within = (tasks: Promise<unknown>[], ms: number) =>
+    Promise.race([Promise.allSettled(tasks), new Promise((resolve) => setTimeout(resolve, ms))]);
+  const lost = [...held.values()].map(({ run, reply }) => postHeartbeat(run, reply.message(), "stopped"));
+  // A resumed session is saved before the container stops, which may take longer than the replies.
+  const saved = [...leases.keys()].map((id) => release(id, "stopping"));
+  await Promise.all([within(lost, STOP_REPLY_TIMEOUT_MS), within(saved, STOP_SAVE_TIMEOUT_MS)]);
   process.exit(0);
 });
 

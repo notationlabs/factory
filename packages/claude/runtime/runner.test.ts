@@ -41,6 +41,28 @@ test("parse leaves out the stats that the output doesn't have", () => {
   assert.deepEqual(other?.stats, {});
 });
 
-test("interactive opens the CLI's interface on the session", () => {
-  assert.deepEqual(claude.interactive?.("s1"), { argv: ["claude", "--resume", "s1"] });
+const context = { cwd: "/w", dataDir: "/data", configDir: "/c" };
+
+test("interactive opens the CLI's interface on the session, with the agent's model, effort, settings and own system prompt", async () => {
+  assert.deepEqual(await claude.interactive?.("s1", { id: "coder", runtime: "claude" }, context), {
+    argv: ["claude", "--resume", "s1", "--system-prompt-snapshot", "off"],
+  });
+  const agent = { id: "coder", runtime: "claude", model: "opus", effort: "high", settings: { theme: "dark" } };
+  assert.deepEqual(await claude.interactive?.("s1", agent, { ...context, systemPrompt: "Be brief." }), {
+    argv: [
+      "claude",
+      "--resume",
+      "s1",
+      "--model",
+      "opus",
+      "--effort",
+      "high",
+      "--system-prompt-snapshot",
+      "off",
+      "--append-system-prompt",
+      "Be brief.",
+      "--settings",
+      '{"theme":"dark"}',
+    ],
+  });
 });

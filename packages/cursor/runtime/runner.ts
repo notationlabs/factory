@@ -81,6 +81,7 @@ const cursor: RuntimeRunner = {
   // then the agent's, come before the conversation's messages.
   input: ({ prompt, systemPrompt }) => `${systemPrompt}\n\n${prompt}`,
   resume: (sessionId) => ["--resume", sessionId],
+  interactive: (sessionId) => ({ argv: ["agent", "--resume", sessionId] }),
   // A run that succeeds ends with a result event. A run that fails writes
   // the error to stderr and exits non-zero, with no result event.
   parse: (stdout) => {

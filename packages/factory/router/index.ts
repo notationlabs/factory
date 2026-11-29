@@ -55,6 +55,14 @@ export {
   webhookPath,
 } from "./handle.ts";
 export { type Grant, grantOf, granted } from "./access.ts";
+export type {
+  InstancesResult,
+  ReleaseRouteRequest,
+  ServesResult,
+  SessionInfo,
+  SessionsResult,
+  ShellRouteRequest,
+} from "./containers.ts";
 export { deriveKey, hmacHex, timingSafeEqual } from "./keys.ts";
 export { allowsRepo } from "../lib/repos.ts";
 export {
@@ -70,6 +78,8 @@ export {
   signBuildReport,
 } from "./run.ts";
 export {
+  instanceName,
+  parseInstanceName,
   resolveSession,
   SESSION_PATH,
   type SessionKey,

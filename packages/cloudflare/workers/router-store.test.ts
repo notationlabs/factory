@@ -55,4 +55,6 @@ test("the session store keeps each session's record under its ID", async () => {
   assert.deepEqual(kv.keys(), ["sessions/k7m2q9"]);
   assert.deepEqual(await store.get("k7m2q9"), record);
   assert.equal(await store.get("other"), undefined);
+  await store.put({ ...record, id: "p3x8w1", repo: "acme/web" });
+  assert.deepEqual(await store.list!("Acme/API"), [record]);
 });

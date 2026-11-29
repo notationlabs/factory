@@ -7,7 +7,17 @@ export {
   type Selector,
 } from "./channel.ts";
 export type { Connection, ConnectionRef } from "./connection.ts";
-export type { Account, CodeHost, Deployer, OperatorAuth } from "./hub.ts";
+export type {
+  Account,
+  CodeHost,
+  Deployer,
+  Instance,
+  OperatorAuth,
+  ReleaseRequest,
+  ShellAccess,
+  ShellGrant,
+  ShellRequest,
+} from "./hub.ts";
 export type {
   Agent,
   AgentEntry,
@@ -18,7 +28,7 @@ export type {
   Runtime,
   TriggerEntry,
 } from "./outpost.ts";
-export type { CodeHostRunner, RunContext, RunStats, RuntimeOutput, RuntimeRunner, ToolCall } from "./runner.ts";
+export type { CodeHostRunner, Interactive, RunContext, RunStats, RuntimeOutput, RuntimeRunner, ToolCall } from "./runner.ts";
 export {
   ACCESS_PERMISSIONS,
   type AccessPermission,

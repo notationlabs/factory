@@ -115,6 +115,7 @@ const claude: RuntimeRunner = {
     return args;
   },
   resume: (sessionId) => ["--resume", sessionId],
+  interactive: (sessionId) => ({ argv: ["claude", "--resume", sessionId] }),
   parse: (stdout) => {
     const lines = stdout.split("\n");
     for (let i = lines.length - 1; i >= 0; i--) {

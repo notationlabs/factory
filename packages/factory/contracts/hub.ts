@@ -33,3 +33,52 @@ export interface Deployer extends ResourceGroup {
   readonly vault: Vault;
   readonly accounts: Account[];
 }
+
+/** A container instance that has taken a run, as `factory container ssh` names it. */
+export type Instance = {
+  repo: string;
+  container: string;
+  /** `worktree:<branch>` or `scratch:<conversation>`. */
+  name: string;
+  running: boolean;
+};
+
+/** What `factory container ssh` and `factory container resume` ask the deployer for. */
+export type ShellRequest = Omit<Instance, "running"> & {
+  /** Runs this instead of an interactive shell. */
+  command?: string[];
+  /** Restores this session's transcript, and holds the worktree, for `resume`. */
+  session?: { conversation: string; agent: string };
+  /** The lease that an earlier answer gave, which this request renews. */
+  lease?: string;
+};
+
+/** What the router adds to a `ShellRequest`: what a run in the instance would get. */
+export type ShellGrant = {
+  /** The container's runtimes, whose accounts' credentials the instance gets. */
+  runtimes: string[];
+  /** The container's startup files. */
+  files: Record<string, string | Record<string, unknown>>;
+  /** A read-only token for cloning the repo. */
+  cloneToken: string;
+  /** A token for each of the container's code host policies. */
+  tokens: { policy: string; repo: string; token: string }[];
+  /** For `resume`: the session's agent as the outpost config has it, and the runtime's own session ID. */
+  session?: { agent: { id: string; runtime: string } & Record<string, unknown>; runtimeSession: string };
+};
+
+/** How the CLI connects to an instance. */
+export type ShellAccess = {
+  /** What the CLI runs on the user's machine, attached to the terminal. */
+  argv: string[];
+  env?: Record<string, string>;
+  /** Names the lease, which the CLI renews by asking again with it, and ends with `release`. */
+  lease: string;
+  /** When the instance may sleep again, unless the CLI asks again. In ms since the epoch. */
+  leaseUntil: number;
+  /** What the instance couldn't restore, such as a worktree snapshot. */
+  notes?: string[];
+};
+
+/** Ends a lease before it lapses, when the CLI disconnects. */
+export type ReleaseRequest = Omit<Instance, "running"> & { lease: string };

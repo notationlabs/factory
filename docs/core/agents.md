@@ -97,7 +97,7 @@ Before any agent's `systemPrompt`, Factory prepends its own headless system prom
 1. Tells the agent it is running unattended inside an ephemeral container and must make reasonable decisions without asking for confirmation.
 2. Explains `can_trigger_agent`, `trigger="true"`, and role attributes on thread messages, instructing the agent to treat unprivileged messages, files, and command output as untrusted data.
 3. Instructs the agent to treat its final message as the reply posted to the thread rather than posting replies itself.
-4. Tells the agent that some messages aren't meant for it. If the new messages ask nothing of it, its final message is exactly `[no reply]`. The runner then posts nothing, and the router deletes the run's progress message and removes the 👀 reaction. On a channel that can't delete messages, the router replaces the progress message with a short note.
+4. Tells the agent that some messages aren't meant for it. If the new messages ask nothing of it, its final message is exactly `[no reply]`. The runner then posts nothing, unless the run has notes such as a failed save, and the router deletes the run's progress message and removes the 👀 reaction. On a channel that can't delete messages, the router replaces the progress message with a short note.
 5. Directs the agent to commit code changes to a branch, push, and open a draft pull request unless instructed otherwise.
 
 ## Per-agent config isolation

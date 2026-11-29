@@ -93,7 +93,8 @@ const STOP_GRACE_MS = 10 * 1000;
 /** The final message with which an agent chooses not to reply. */
 const NO_REPLY = "[no reply]";
 
-const isNoReply = (text: string) => text.trim() === NO_REPLY;
+// Models often wrap the marker in markdown or add a full stop, so case and the characters around it don't count.
+const isNoReply = (text: string) => /^\W*\[no reply\]\W*$/i.test(text);
 
 /**
  * The system prompt every agent gets, before its own `systemPrompt`.
@@ -1060,7 +1061,8 @@ const SKIPPED_NOTE = "> An earlier run already read these messages, so this run 
  * run posts nothing, and posts its done heartbeat instead, unless the router
  * posted a message while the run waited for its container, which the run
  * replaces with `SKIPPED_NOTE`. A run whose agent ends with `NO_REPLY` posts
- * nothing, and the router deletes its message. Its notes are only logged. A
+ * nothing, and the router deletes its message, unless the run has notes,
+ * which it then posts alone. A
  * run that the router marks lost is over: if
  * it's queued, it doesn't start, and if it's running, the runner stops its
  * agent, saves its worktree and session, and posts nothing.
@@ -1097,9 +1099,8 @@ const execute = async (entry: Held) => {
   }
   if (lost.signal.aborted) return log({ run: run.id, state: "stopped", reason: "lost", ms: Date.now() - started });
   try {
-    if (silent) return await reply.finish("", true, true);
-    const parts = [text || "(The agent finished with no message.)", ...notes.map((note) => `> ${note}`)];
-    await reply.finish(parts.join("\n\n"));
+    const parts = [...(silent ? [] : [text || "(The agent finished with no message.)"]), ...notes.map((note) => `> ${note}`)];
+    await reply.finish(parts.join("\n\n"), true, parts.length === 0);
   } catch (error) {
     log({ run: run.id, state: "relay failed", error: message(error) });
   }

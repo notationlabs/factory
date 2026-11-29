@@ -63,6 +63,7 @@ import {
   signTicket,
   signTokenTicket,
   type TokenRequest,
+  type TokenResult,
   type Tokens,
   verifyBuildReport,
   verifyMessage,
@@ -421,8 +422,8 @@ const codeHostChannel = (store: RouterStore) => {
   return { provider: codeHost.provider, channel: channels(store).find((c) => c.key === key)?.channel };
 };
 
-/** Has the code host's channel mint a token for each of the container's code host policies. */
-const mintTokens = async (store: RouterStore, outpost: OutpostConfig, repo: string, container: string) => {
+/** Has the code host's channel mint a token for each of the container's code host policies, and a read-only token for the clone. */
+const mintTokens = async (store: RouterStore, outpost: OutpostConfig, repo: string, container: string): Promise<TokenResult> => {
   const codeHost = codeHostChannel(store);
   if (!codeHost?.channel) throw new Error("The hub has no code host whose channel mints tokens.");
   const entry = outpost.containers[container];
@@ -437,7 +438,7 @@ const mintTokens = async (store: RouterStore, outpost: OutpostConfig, repo: stri
     const permissions = policyEntry.permissions as Record<string, "read" | "write">;
     tokens.push({ policy, repo: target, token: await codeHost.channel.token(target, permissions) });
   }
-  return tokens;
+  return { tokens, cloneToken: await codeHost.channel.token(repo, { contents: "read" }) };
 };
 
 /**
@@ -479,8 +480,6 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
   const agent = outpost.agents[trigger.agent];
   if (!container) throw new Error(`The outpost has no container ${trigger.container}.`);
   if (!agent) throw new Error(`The outpost has no agent ${trigger.agent}.`);
-  const codeHost = codeHostChannel(store);
-  if (!codeHost?.channel) throw new Error("The hub has no code host whose channel mints tokens.");
 
   let worktree: Run["worktree"];
   if (trigger.worktree) {
@@ -493,7 +492,7 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
     }
   }
 
-  const tokens = await mintTokens(store, outpost, repo, trigger.container);
+  const { tokens, cloneToken } = await mintTokens(store, outpost, repo, trigger.container);
   const tokenTicket = { repo, container: trigger.container, expires: Date.now() + REPLY_TTL_MS };
   const refresh = { url: `${d.origin}/tokens`, ticket: tokenTicket, signature: await signTokenTicket(rootKey, tokenTicket) };
 
@@ -513,7 +512,7 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
       ...(conversation.context && { context: conversation.context }),
     },
     ...(worktree && { worktree }),
-    cloneToken: await codeHost.channel.token(repo, { contents: "read" }),
+    cloneToken,
     tokens,
     refresh,
     reply,
@@ -665,7 +664,8 @@ const heartbeat = async (request: Request, store: RouterStore) => {
 
 /**
  * Mints a container's policy tokens again, if the router signed the
- * ticket. The tokens follow the outpost config that the repo has now.
+ * ticket. The tokens follow the outpost config that the repo has now. If
+ * the request sets `clone`, it also mints a read-only token for the clone.
  */
 const tokens = async (request: Request, store: RouterStore) => {
   let body: TokenRequest;
@@ -683,7 +683,8 @@ const tokens = async (request: Request, store: RouterStore) => {
   if (!outpost) return json(404, { error: `${ticket.repo} has no outpost` });
   if (!outpost.containers[ticket.container]) return json(404, { error: `the outpost has no container ${ticket.container}` });
   try {
-    return json(200, await mintTokens(store, outpost, ticket.repo, ticket.container));
+    const minted = await mintTokens(store, outpost, ticket.repo, ticket.container);
+    return json(200, body.clone ? minted : minted.tokens);
   } catch (error) {
     return json(502, { error: message(error) });
   }

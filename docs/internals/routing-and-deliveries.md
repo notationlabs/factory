@@ -29,7 +29,7 @@ stateDiagram-v2
 | `POST /relay` | Verifies `ReplyTicket` and optional message signature, then posts or edits the reply. With `silent`, posts nothing and deletes the run's message instead. Refuses replies from lost runs with 409 |
 | `POST /messages` | Verifies `ReplyTicket` and fetches ordered thread messages |
 | `POST /heartbeat` | Verifies `ReplyTicket` and records the run's heartbeat |
-| `POST /tokens` | Verifies `TokenTicket` and refreshes container policy tokens |
+| `POST /tokens` | Verifies `TokenTicket` and refreshes container policy tokens, and the clone token if the request sets `clone` |
 | `POST /builds` | Verifies `BuildReport`, logs latest build, updates commit check |
 | `POST /sync` | Syncs connection webhooks and queues allowed repositories |
 | `GET /restart` | Checks a restart link and redirects to sign-in |

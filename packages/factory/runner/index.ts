@@ -18,6 +18,7 @@ import type {
   ReplyMessage,
   Run,
   TokenRequest,
+  TokenResult,
   Tokens,
 } from "../router/run.ts";
 
@@ -148,7 +149,8 @@ const toolArgument = (input: unknown) => {
   return line.length > MAX_TOOL_ARGUMENT ? `${line.slice(0, MAX_TOOL_ARGUMENT)}…` : line;
 };
 
-type Result = { code: number | null; stdout: string; stderr: string };
+/** `timedOut` is whether the command was stopped because `timeout` passed. */
+type Result = { code: number | null; stdout: string; stderr: string; timedOut: boolean };
 
 const tail = (text: string) => (text.length > MAX_OUTPUT_BYTES ? text.slice(-MAX_OUTPUT_BYTES) : text);
 
@@ -214,7 +216,13 @@ const exec = (
       signalGroup("SIGTERM");
       killer = setTimeout(() => signalGroup("SIGKILL"), STOP_GRACE_MS);
     };
-    const timer = timeout ? setTimeout(stop, timeout) : undefined;
+    let timedOut = false;
+    const timer = timeout
+      ? setTimeout(() => {
+          timedOut = true;
+          stop();
+        }, timeout)
+      : undefined;
     if (signal?.aborted) stop();
     else signal?.addEventListener("abort", stop, { once: true });
     child.on("error", reject);
@@ -222,7 +230,7 @@ const exec = (
       clearTimeout(timer);
       signal?.removeEventListener("abort", stop);
       if (line && onLine) onLine(line);
-      resolve({ code, stdout: tail(stdout), stderr: tail(stderr) });
+      resolve({ code, stdout: tail(stdout), stderr: tail(stderr), timedOut });
     });
   });
 
@@ -483,16 +491,26 @@ const tokenFile = (run: Run) => {
   return found && join(TOKENS, slug(found.policy));
 };
 
-/** Asks the router for new tokens, and writes them. */
-const refreshTokens = async (run: Run) => {
-  const body: TokenRequest = { ticket: run.refresh.ticket, signature: run.refresh.signature };
+/**
+ * Asks the router for new tokens, puts them in `run`, and writes them. With
+ * `clone`, it also asks for a new clone token.
+ */
+const refreshTokens = async (run: Run, clone = false) => {
+  const body: TokenRequest = { ticket: run.refresh.ticket, signature: run.refresh.signature, clone };
   const response = await fetch(run.refresh.url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!response.ok) throw new Error(`The router refused new tokens with status ${response.status}: ${await response.text()}`);
-  await writeTokens((await response.json()) as Tokens);
+  const result = (await response.json()) as Tokens | TokenResult;
+  // A router older than the runner ignores `clone` and answers with the policy tokens alone.
+  if (Array.isArray(result)) run.tokens = result;
+  else {
+    run.tokens = result.tokens;
+    run.cloneToken = result.cloneToken;
+  }
+  await writeTokens(run.tokens);
 };
 
 /** The thread's messages that a session has seen: a hash of each one's body, by its id. */
@@ -769,7 +787,10 @@ const runAgent = async (
   const output = adapter.parse(result.stdout);
   if (!output || output.isError) {
     const detail = output?.result ?? (result.stderr.trim() || result.stdout.trim()).slice(-4000);
-    return { text: "", sessionId: output?.sessionId, error: `${adapter.name} exited with code ${result.code}: ${detail}` };
+    const error = result.timedOut
+      ? `${adapter.name} ran for longer than ${RUN_TIMEOUT_MS / (60 * 60 * 1000)} hours, so Factory stopped it: ${detail}`
+      : `${adapter.name} exited with code ${result.code}: ${detail}`;
+    return { text: "", sessionId: output?.sessionId, error };
   }
   return { text: output.result ?? "", sessionId: output.sessionId };
 };
@@ -955,8 +976,10 @@ const held = new Map<string, Held>();
  *    the session has seen every message, such as when an earlier run in the
  *    queue read them, the run ends here, unless an event without a message
  *    started it.
- * 3. Imports the code host's runner module, updates the repo's clone, and
- *    checks out the run's worktree.
+ * 3. Has the router mint the run's tokens and clone token again, since
+ *    they may have expired while the run was queued. Imports the code
+ *    host's runner module, updates the repo's clone, and checks out the
+ *    run's worktree.
  * 4. Writes the container's files, the agent's files, and the policies'
  *    tokens.
  * 5. Runs the agent in the worktree, and has the router mint new tokens
@@ -987,6 +1010,9 @@ const perform = async (run: Run, notes: string[], progress: Progress, lost: Abor
   const prompt = buildPrompt(run, messages, session?.seen);
   if (prompt === undefined) return undefined;
   const seen = Object.fromEntries(messages.map((m) => [m.id, bodyHash(m.body)]));
+  // The router minted the run's tokens when it dispatched the run, and they
+  // may have expired while the run waited in the queue.
+  await refreshTokens(run, true).catch((error) => log({ run: run.id, state: "token refresh failed", error: message(error) }));
   const repo = await fetchRepo(run, await loadCodeHost());
   await checkout(run, repo, worktree, notes);
   let sessionId = session?.id;

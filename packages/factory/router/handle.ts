@@ -239,7 +239,8 @@ const selectorsOf = (outpost: OutpostConfig, provider: string, delivery: Deliver
  * 1. Reads the repo's outpost config as it is now.
  * 2. Has the channel show on the delivery's post that a run is starting,
  *    once. It passes the channel the selectors of the delivery's triggers,
- *    as the outpost has them now.
+ *    and of all the outpost's triggers on the provider, as the outpost has
+ *    them now.
  *    Then it dispatches each due trigger with new tokens.
  * 3. A dispatch whose container's first image build hasn't finished waits
  *    for it. See `waitForBuild`. It isn't tried again while the deploy log
@@ -262,7 +263,8 @@ export const advance = async (record: DeliveryRecord, store: RouterStore, now = 
         const trigger = outpost?.triggers?.[d.trigger];
         return trigger ? [trigger.match] : [];
       });
-      await channel.acknowledge(record.delivery, selectors).catch((error) =>
+      const all = outpost ? selectorsOf(outpost, entry.provider, record.delivery) : [];
+      await channel.acknowledge(record.delivery, selectors, all).catch((error) =>
         console.error(JSON.stringify({ delivery: record.id, state: "acknowledge failed", error: message(error) })),
       );
       record.acknowledged = true;
@@ -563,12 +565,16 @@ const answered = (channel: RemoteChannel, delivery: Delivery<unknown>, run: stri
  *    message, if a heartbeat started watching the run. A run that stops
  *    before its next heartbeat then still has its last reply replaced by
  *    the lost notice.
+ * 4. With `silent`, posts nothing and deletes `message`, which holds the
+ *    run's progress or the router's waiting message. If the channel can't
+ *    delete it, it replaces it with `SILENT_NOTE`. Then it goes on as for
+ *    `done`.
  */
 const relay = async (request: Request, store: RouterStore) => {
   const found = await ticketed<Relay>(request, store);
   if (found instanceof Response) return found;
   const { body, rootKey, channel } = found;
-  const { ticket, signature, text, message, done } = body;
+  const { ticket, signature, text, message, done, silent } = body;
   const { delivery, run } = ticket;
   if (typeof text !== "string") return json(400, { error: "the body needs text" });
   if (message !== undefined && (typeof message?.id !== "string" || typeof message.signature !== "string")) {
@@ -582,18 +588,36 @@ const relay = async (request: Request, store: RouterStore) => {
   if (named && isLost(record, run)) {
     return json(409, { error: "the router marked the run lost", lost: true });
   }
-  const id = await channel.reply(ticket.thread, text, message?.id);
-  const beat = done === true ? { done: true } : typeof id === "string" ? { message: id, reply: true } : undefined;
+  const id = silent === true ? await removeReply(channel, ticket.thread, message?.id, run) : await channel.reply(ticket.thread, text, message?.id);
+  const beat = done === true || silent === true ? { done: true } : typeof id === "string" ? { message: id, reply: true } : undefined;
   if (named && beat) {
     // The reply is posted, so answer 200 even if the heartbeat or the answered call fails.
     await store.inbox.heartbeat(ticket.connection, delivery, run, beat).catch((error) => {
       console.error(JSON.stringify({ run, relay: "heartbeat failed", error: String(error) }));
     });
-    if (done === true && record) await answered(channel, record.delivery, run);
+    if ((done === true || silent === true) && record) await answered(channel, record.delivery, run);
   }
   const result: RelayResult = { ok: true };
   if (typeof id === "string") result.message = { id, signature: await signMessage(rootKey, signature, id) };
   return json(200, result);
+};
+
+/** What replaces a silent run's message on a channel that can't delete it. */
+const SILENT_NOTE = "> The agent read these messages and had nothing to add.";
+
+/**
+ * Deletes a silent run's message, if it has one. If the channel can't, it
+ * replaces it with `SILENT_NOTE` and resolves to its id.
+ */
+const removeReply = async (channel: RemoteChannel, thread: unknown, posted: string | undefined, run: unknown) => {
+  if (posted === undefined) return undefined;
+  try {
+    await channel.remove(thread, posted);
+    return undefined;
+  } catch (error) {
+    console.error(JSON.stringify({ run, state: "remove failed", error: message(error) }));
+    return channel.reply(thread, SILENT_NOTE, posted);
+  }
 };
 
 /**

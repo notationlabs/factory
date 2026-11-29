@@ -72,6 +72,13 @@ case "$prompt" in
     echo '{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/src/a.ts"}}]}}'
     echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Found it."}]}}'
     sleep 0.3 ;;
+  *"stay quiet"*)
+    echo '{"type":"system","subtype":"init","model":"claude-opus-5-5"}'
+    echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Looking."}]}}'
+    sleep 0.3
+    echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"[no reply]"}]}}'
+    echo "{\\"type\\":\\"result\\",\\"result\\":\\" [no reply] \\",\\"session_id\\":\\"$session\\"}"
+    exit 0 ;;
   *"use memory"*)
     echo "sending SIGTERM to process $$ uid 1000 \\"tsc\\": badness 900, VmRSS 3174 MiB" > "${calls}.oom.new"
     echo "sending SIGKILL to process $$ uid 1000 \\"tsc\\": badness 900, VmRSS 3174 MiB" >> "${calls}.oom.new"
@@ -881,6 +888,27 @@ test("the agent's messages during a run share one comment, which its final reply
     { run: body.id, worktree: "issue-5", tool: "Bash", argument: "npm test -- --watch=false" },
     { run: body.id, worktree: "issue-5", tool: "Read", argument: "/src/a.ts" },
   ]);
+});
+
+test("an agent that ends with the no-reply marker posts nothing, and has the router delete its message", async () => {
+  const id = `m${relays + 1}`;
+  const conversation = "github:acme/api#6";
+  await post(run({ id: conversation, message: say(conversation, "stay quiet") }, { worktree: { branch: "issue-6" } }));
+  const progress = await nextReply();
+  assert.match(progress.text, /^> Looking\./);
+  const last = await nextReply();
+  assert.equal(last.silent, true);
+  assert.equal(last.done, true);
+  assert.deepEqual(last.message, { id, signature: "msig" });
+  assert.ok(!replies.some((r) => r.text.includes("[no reply]")));
+});
+
+test("the system prompt tells the agent how not to reply", async () => {
+  const id = "github:acme/api#7";
+  await post(run({ id, message: say(id, "fix it") }));
+  await nextReply();
+  const [, , args] = lastCall();
+  assert.match(args!, /make your final message exactly \[no reply\] and nothing else/);
 });
 
 test("a run of a runtime that the hub has no runner module for replies with the error", async () => {

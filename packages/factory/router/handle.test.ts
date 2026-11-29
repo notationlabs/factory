@@ -47,6 +47,7 @@ const fake = (
   acknowledge: async () => {},
   answered: async () => {},
   reply: async () => undefined,
+  remove: async () => {},
   token: async (repo, permissions) => `token:${repo}:${JSON.stringify(permissions)}`,
   repos: async () => [],
   signInUrl: async (state, redirect) => `https://sign-in.test/?state=${encodeURIComponent(state)}${redirect ? `&redirect=${redirect}` : ""}`,
@@ -464,11 +465,19 @@ test("a delivery that starts a run is acknowledged once, before the run is hande
   assert.deepEqual(events, ["acknowledge d1", "run"]);
 });
 
-test("acknowledge gets the selectors of the triggers that start runs", async () => {
+test("acknowledge gets the selectors of the triggers that start runs, and of all the outpost's triggers on the provider", async () => {
   const selectors: unknown[] = [];
-  const channel = { ...accepted(), acknowledge: async (_: Delivery<FakeEvent>, s: unknown[]) => void selectors.push(s) };
-  await call(runStore(channel, {}));
-  assert.deepEqual(selectors, [[{ pick: true }]]);
+  const channel = {
+    ...accepted(),
+    acknowledge: async (_: Delivery<FakeEvent>, s: unknown[], all: unknown[]) => void selectors.push(s, all),
+  };
+  const s = runStore(channel, {});
+  const outpost: OutpostConfig = {
+    ...runOutpost,
+    triggers: { ...runOutpost.triggers, other: { ...runOutpost.triggers!.mention!, match: { pick: false } } },
+  };
+  await call({ ...s, outpost: async () => outpost });
+  assert.deepEqual(selectors, [[{ pick: true }], [{ pick: true }, { pick: false }]]);
 });
 
 test("a run starts even if the channel can't acknowledge its delivery", async () => {
@@ -992,6 +1001,62 @@ test("a run's last reply tells the channel that the post is answered, and a repl
   assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "working" })).status, 200);
   assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "done", done: true })).status, 200);
   assert.deepEqual(events, ["working", "done", "answered d1"]);
+});
+
+test("a silent last reply deletes the run's message, posts nothing, and tells the channel that the post is answered", async () => {
+  const events: string[] = [];
+  const runs: Run[] = [];
+  const channel = {
+    ...accepted(),
+    reply: async (_thread: unknown, text: string) => (events.push(text), "n1"),
+    remove: async (_thread: unknown, message: string) => void events.push(`remove ${message}`),
+    answered: async (d: Delivery<FakeEvent>) => void events.push(`answered ${d.id}`),
+  };
+  const { record, store } = await savedRecord(runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }));
+  await advance(record, store, 0);
+  const { reply } = runs[0]!;
+  const posted = await (await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "working" })).json();
+  const silent = await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "", message: posted.message, done: true, silent: true });
+  assert.equal(silent.status, 200);
+  assert.deepEqual(await silent.json(), { ok: true });
+  assert.deepEqual(events, ["working", "remove n1", "answered d1"]);
+});
+
+test("a silent last reply with no message to delete only tells the channel that the post is answered", async () => {
+  const events: string[] = [];
+  const runs: Run[] = [];
+  const channel = {
+    ...accepted(),
+    reply: async (_thread: unknown, text: string) => (events.push(text), "n1"),
+    remove: async (_thread: unknown, message: string) => void events.push(`remove ${message}`),
+    answered: async (d: Delivery<FakeEvent>) => void events.push(`answered ${d.id}`),
+  };
+  const { record, store } = await savedRecord(runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }));
+  await advance(record, store, 0);
+  const { reply } = runs[0]!;
+  assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "", done: true, silent: true })).status, 200);
+  assert.deepEqual(events, ["answered d1"]);
+});
+
+test("a silent last reply on a channel that can't delete replaces the run's message with a note", async () => {
+  const replies: unknown[] = [];
+  const runs: Run[] = [];
+  const channel = {
+    ...accepted(),
+    reply: async (_thread: unknown, text: string, message?: string) => (replies.push([text, message]), "n1"),
+    remove: async () => {
+      throw new Error("This connection's channel can't delete messages.");
+    },
+  };
+  const { record, store } = await savedRecord(runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }));
+  await advance(record, store, 0);
+  const { reply } = runs[0]!;
+  const posted = await (await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "working" })).json();
+  await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "", message: posted.message, done: true, silent: true });
+  assert.deepEqual(replies, [
+    ["working", undefined],
+    ["> The agent read these messages and had nothing to add.", "n1"],
+  ]);
 });
 
 test("the lost notice replaces a run's last reply, even if the run stopped before its next heartbeat", async () => {

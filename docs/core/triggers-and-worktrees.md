@@ -51,10 +51,12 @@ Both selectors accept four optional filters alongside the required `from` field:
 
 Mention matching follows GitHub handle boundaries, so `@claude` matches `@Claude` without matching longer usernames or email addresses. When watching `"edited"` events, Factory compares the previous body and fires only if the edit introduced the mention.
 
-When a mention starts a run, the router adds the trigger's `listen` label to the issue or pull request. While the label is there, each new comment matches the trigger without the mention. These don't match:
+When a mention starts a run, the router adds the trigger's `listen` label to the issue or pull request. It also removes the listen labels of the outpost's other agents, so listening moves to the agent that was mentioned. While the label is there, each new comment matches the trigger without the mention. These don't match:
 
-- A comment that mentions another agent in the repo's outpost, a collaborator on the repo, or the issue's author, such as `@droid` or `@bob`. It's addressed to them. Mentions of anyone else don't count, and neither do team handles or package names such as `@scope/pkg`.
+- A comment that mentions another agent in the repo's outpost, such as `@droid`. That agent runs instead, if it has a trigger for the comment.
 - An edit, unless it adds the mention.
+
+A comment from one person to another, such as `@bob what do you think?`, still starts a run. The agent reads it and decides whether to reply. If the comment asks nothing of it, the agent ends its turn with no reply, and the router deletes the run's progress message. See [Agents](./agents.md#built-in-runner-prompt).
 
 Only a `gh.issueComment` trigger listens. On a `gh.issue` trigger, `listen` only names the label to add, so give the issue trigger and the comment trigger for an agent the same label. The default does this.
 

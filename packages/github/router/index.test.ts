@@ -169,36 +169,24 @@ test("on an issue with the listen label, a new comment matches without the menti
   assert.ok(channel.match(selector(), delivery({ labels: ["claude:listening"] }), []));
 });
 
-test("on an issue with the listen label, a comment addressed to someone else doesn't match", () => {
+test("on an issue with the listen label, a comment that mentions another agent doesn't match", () => {
   const comment = (body: string) => delivery({ body, before: body, labels: ["claude:listening"] });
-  assert.equal(channel.match(selector(), comment("@droid do it"), []), undefined);
-  assert.equal(channel.match(selector(), comment("what do you think, @bob?"), []), undefined);
-  assert.ok(channel.match(selector(), comment("ping @acme/core"), []));
-  assert.ok(channel.match(selector(), comment("mail me@example.com"), []));
-  assert.ok(channel.match(selector(), comment("@Claude and @claude again"), []));
-  assert.ok(channel.match(selector(), comment("fix the `@types/node` import"), []));
-  assert.ok(channel.match(selector(), comment("migrate to @djgrant/classy-core/react"), []));
-  assert.ok(channel.match(selector(), comment("pin @types/node@22"), []));
-  assert.equal(channel.match(selector(), comment("thanks @bob."), []), undefined);
-  assert.ok(channel.match(selector(), comment("```ts\n@Injectable()\n```\nlike this"), []));
-  assert.ok(channel.match(selector(), comment("> @bob said x\n\nplease do it"), []));
-});
-
-test("on an issue with the listen label, only a collaborator or another agent counts as someone else", () => {
-  const comment = (body: string) => delivery({ body, before: body, labels: ["claude:listening"], addressed: ["bob"] });
   const both = [selector(), selector({ mention: "@droid" })];
-  assert.equal(channel.match(selector(), comment("what do you think, @bob?"), both), undefined);
-  assert.ok(channel.match(selector(), comment("@renovate rebase"), both));
   assert.equal(channel.match(selector(), comment("@droid do it"), both), undefined);
+  assert.equal(channel.match(selector(), comment("ask @Droid to do it"), both), undefined);
   assert.ok(channel.match(selector(), comment("@droid do it"), [selector()]));
-  assert.ok(channel.match(selector(), comment("as @carol said"), both));
-  assert.ok(channel.match(selector(), comment("migrate to @djgrant/classy-core"), both));
+  assert.ok(channel.match(selector(), comment("what do you think, @bob?"), both));
+  assert.ok(channel.match(selector(), comment("@bob can change it"), both));
+  assert.ok(channel.match(selector(), comment("@Claude and @claude again"), both));
+  assert.ok(channel.match(selector(), comment("fix the `@droid` docs"), both));
+  assert.ok(channel.match(selector(), comment("> @droid said x\n\nplease do it"), both));
+  assert.ok(channel.match(selector(), comment("ping @droid/core"), both));
 });
 
 test("the default listen label is cut to GitHub's 50 characters", async () => {
   await withGithub({}, async (_, writes) => {
     const d = await accepted("issue_comment", commentPayload);
-    await keyed.acknowledge!(d, [selector({ mention: "@some-org/a-very-long-team-name-that-goes-on-and-on" })]);
+    await keyed.acknowledge!(d, [selector({ mention: "@some-org/a-very-long-team-name-that-goes-on-and-on" })], []);
     const [, , body] = writes.find(([, path]) => path.endsWith("/labels"))!;
     const [label] = (body as { labels: string[] }).labels;
     assert.equal(label!.length, 50);
@@ -238,13 +226,11 @@ const withGithub = async (
     issue = {},
     comments = [],
     deleted = [],
-    collaborators = [],
   }: {
     roles?: Record<string, string>;
     issue?: object;
     comments?: object[];
     deleted?: number[];
-    collaborators?: string[];
   },
   body: (posted: string[], writes: [string, string, unknown][], checks: string[]) => Promise<void>,
 ) => {
@@ -263,11 +249,6 @@ const withGithub = async (
     if (role) {
       const name = roles[decodeURIComponent(role[1]!)];
       return name ? Response.json({ permission: name, role_name: name }) : new Response("Not Found", { status: 404 });
-    }
-    const collaborator = url.pathname.match(/\/collaborators\/([^/]+)$/);
-    if (collaborator) {
-      checks.push(url.pathname);
-      return new Response(null, { status: collaborators.includes(decodeURIComponent(collaborator[1]!)) ? 204 : 404 });
     }
     if (init?.method === "DELETE") {
       writes.push(["DELETE", url.pathname, undefined]);
@@ -308,44 +289,6 @@ test("receive asks GitHub for the author's role, since an org member may not be 
   await withGithub({ roles: { alice: "maintain" } }, async () => {
     const { data } = await accepted("issue_comment", commentPayload);
     assert.equal(data.author.write, true);
-  });
-});
-
-test("receive notes which mentions on a labelled issue are collaborators, and keeps each answer", async () => {
-  const payload = (body: string, labels = [{ name: "bug" }]) => ({
-    ...commentPayload,
-    repository: { full_name: "acme/web", default_branch: "main" },
-    issue: { ...commentPayload.issue, user: { login: "zed" }, labels },
-    comment: { ...commentPayload.comment, body },
-  });
-  await withGithub({ collaborators: ["bob"] }, async (_, __, checks) => {
-    const first = await accepted("issue_comment", payload("@claude ask @bob, @renovate and @nobody about @acme/core"));
-    assert.deepEqual(first.data.addressed, ["bob"]);
-    const second = await accepted("issue_comment", payload("and @bob or @carol"));
-    assert.deepEqual(second.data.addressed, ["bob"]);
-    const asked = () => checks.filter((c) => c !== "token");
-    const expected = ["claude", "bob", "renovate", "nobody", "carol"].map((login) => `/repos/acme/web/collaborators/${login}`);
-    assert.deepEqual(asked(), expected);
-    const unlabelled = await accepted("issue_comment", payload("@bob", []));
-    assert.equal(unlabelled.data.addressed, undefined);
-    const many = Array.from({ length: 21 }, (_, i) => `@user${i}`).join(" ");
-    const log = await accepted("issue_comment", payload(many));
-    assert.equal(log.data.addressed, undefined);
-    assert.equal(asked().length, expected.length);
-  });
-});
-
-test("receive counts the issue's author as addressed without asking GitHub, and mints one token for both checks", async () => {
-  const payload = {
-    ...commentPayload,
-    repository: { full_name: "acme/site", default_branch: "main" },
-    issue: { ...commentPayload.issue, user: { login: "Dana" } },
-    comment: { ...commentPayload.comment, body: "@dana can you share logs? cc @erin" },
-  };
-  await withGithub({}, async (_, __, checks) => {
-    const { data } = await accepted("issue_comment", payload);
-    assert.deepEqual(data.addressed, ["dana"]);
-    assert.deepEqual(checks, ["token", "/repos/acme/site/collaborators/erin"]);
   });
 });
 
@@ -463,11 +406,18 @@ test("a reply to a comment that's gone posts a new comment", async () => {
   });
 });
 
+test("remove deletes a comment", async () => {
+  await withGithub({}, async (_, writes) => {
+    await keyed.remove!({ repo: "acme/api", issue: 7 }, "501");
+    assert.deepEqual(writes, [["DELETE", "/repos/acme/api/issues/comments/501", undefined]]);
+  });
+});
+
 test("acknowledge reacts with 👀 to the comment that matched, or to the issue for an issue event", async () => {
   await withGithub({}, async (_, writes) => {
-    await keyed.acknowledge!(await accepted("issue_comment", commentPayload), []);
+    await keyed.acknowledge!(await accepted("issue_comment", commentPayload), [], []);
     const opened = { action: "opened", repository: commentPayload.repository, issue: commentPayload.issue };
-    await keyed.acknowledge!(await accepted("issues", opened), []);
+    await keyed.acknowledge!(await accepted("issues", opened), [], []);
     assert.deepEqual(writes, [
       ["POST", "/repos/acme/api/issues/comments/99/reactions", { content: "eyes" }],
       ["POST", "/repos/acme/api/issues/7/reactions", { content: "eyes" }],
@@ -492,7 +442,7 @@ test("answered removes the App's 👀 from the comment that matched, or from the
 test("acknowledge adds the listen label of each selector that listens", async () => {
   await withGithub({}, async (_, writes) => {
     const d = await accepted("issue_comment", commentPayload);
-    await keyed.acknowledge!(d, [selector(), selector({ mention: "@cursor", listen: false })]);
+    await keyed.acknowledge!(d, [selector(), selector({ mention: "@cursor", listen: false })], []);
     const labelled = writes.filter(([, path]) => path.endsWith("/labels"));
     assert.deepEqual(labelled, [["POST", "/repos/acme/api/issues/7/labels", { labels: ["claude:listening"] }]]);
   });
@@ -501,8 +451,30 @@ test("acknowledge adds the listen label of each selector that listens", async ()
 test("acknowledge adds no label that the issue has", async () => {
   await withGithub({}, async (_, writes) => {
     const d = await accepted("issue_comment", commentPayload);
-    await keyed.acknowledge!({ ...d, data: { ...d.data, labels: ["Claude:Listening"] } }, [selector()]);
-    assert.equal(writes.filter(([, path]) => path.endsWith("/labels")).length, 0);
+    await keyed.acknowledge!({ ...d, data: { ...d.data, labels: ["Claude:Listening"] } }, [selector()], []);
+    assert.equal(writes.filter(([, path]) => path.includes("/labels")).length, 0);
+  });
+});
+
+test("acknowledge moves listening to the agents that a mention starts", async () => {
+  const all = [selector(), selector({ mention: "@droid" }), selector({ mention: "@cursor" })];
+  const labelWrites = (writes: [string, string, unknown][]) =>
+    writes.filter(([, path]) => path.includes("/labels")).sort(([, a], [, b]) => a.localeCompare(b));
+  await withGithub({}, async (_, writes) => {
+    const d = await accepted("issue_comment", commentPayload);
+    const data = { ...d.data, body: "@droid take this over", labels: ["claude:listening", "cursor:listening", "bug"] };
+    await keyed.acknowledge!({ ...d, data }, [selector({ mention: "@droid" })], all);
+    assert.deepEqual(labelWrites(writes), [
+      ["POST", "/repos/acme/api/issues/7/labels", { labels: ["droid:listening"] }],
+      ["DELETE", "/repos/acme/api/issues/7/labels/claude%3Alistening", undefined],
+      ["DELETE", "/repos/acme/api/issues/7/labels/cursor%3Alistening", undefined],
+    ]);
+  });
+  await withGithub({}, async (_, writes) => {
+    const d = await accepted("issue_comment", commentPayload);
+    const data = { ...d.data, body: "and the tests", labels: ["claude:listening", "droid:listening"] };
+    await keyed.acknowledge!({ ...d, data }, [selector()], all);
+    assert.deepEqual(labelWrites(writes), []);
   });
 });
 

@@ -26,7 +26,7 @@ stateDiagram-v2
 | Route | Caller and action |
 | :--- | :--- |
 | `POST /webhook/<key>` | Verifies delivery via channel Worker and enqueues runs or redeploys |
-| `POST /relay` | Verifies `ReplyTicket` and optional message signature, then posts or edits the reply. Refuses replies from lost runs with 409 |
+| `POST /relay` | Verifies `ReplyTicket` and optional message signature, then posts or edits the reply. With `silent`, posts nothing and deletes the run's message instead. Refuses replies from lost runs with 409 |
 | `POST /messages` | Verifies `ReplyTicket` and fetches ordered thread messages |
 | `POST /heartbeat` | Verifies `ReplyTicket` and records the run's heartbeat |
 | `POST /tokens` | Verifies `TokenTicket` and refreshes container policy tokens |
@@ -77,7 +77,7 @@ Factory sends a heartbeat for each run to `POST /heartbeat` every minute:
 
 The router starts watching a run at its first heartbeat. An outpost Worker built before heartbeats existed sends none, so its runs are never marked lost.
 
-A reply posted with `done` ends the watch. The router records `done` only after the channel has posted the reply, so a failed final reply leaves the run watched. Heartbeats that arrive after `done` are ignored.
+A reply posted with `done` ends the watch. So does a `silent` reply, once the router has deleted the run's message. The router records `done` only after the channel has posted the reply, so a failed final reply leaves the run watched. Heartbeats that arrive after `done` are ignored.
 
 Once a heartbeat has started the watch, a reply without `done` counts as a heartbeat too. The router records the ID of the message that the reply posted, so the lost notice replaces that message even if the run stops before its next heartbeat. A heartbeat that names no message keeps the recorded ID.
 

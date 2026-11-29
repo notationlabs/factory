@@ -78,8 +78,8 @@ export default class ChannelWorker extends WorkerEntrypoint<Env> {
     return messages(thread);
   }
 
-  async acknowledge(delivery: Delivery<unknown>, selectors: unknown[]) {
-    await channel(context(this.env)).acknowledge?.(delivery, selectors);
+  async acknowledge(delivery: Delivery<unknown>, selectors: unknown[], all: unknown[] = []) {
+    await channel(context(this.env)).acknowledge?.(delivery, selectors, all);
   }
 
   async answered(delivery: Delivery<unknown>) {
@@ -90,6 +90,12 @@ export default class ChannelWorker extends WorkerEntrypoint<Env> {
     const { reply } = channel(context(this.env));
     if (!reply) throw new Error("This connection's channel can't reply.");
     return reply(thread, text, message);
+  }
+
+  async remove(thread: unknown, message: string) {
+    const { remove } = channel(context(this.env));
+    if (!remove) throw new Error("This connection's channel can't delete messages.");
+    await remove(thread, message);
   }
 
   token(repo: string, permissions: Record<string, "read" | "write">) {

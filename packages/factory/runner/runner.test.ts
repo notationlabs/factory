@@ -995,6 +995,10 @@ test("the runner starts earlyoom, logs its output, and says in a run's reply whe
   assert.match(output, /\{"at":"[^"]+","earlyoom":"sending SIGTERM to process \d+ uid 1000 \\"tsc\\": badness 900, VmRSS 3174 MiB"\}/);
 });
 
+test("a runner at the default OOM score raises its agents' processes above it, and logs both scores", () => {
+  assert.match(output, /"state":"listening","port":\d+,"oomScoreAdj":\{"runner":0,"agents":500\}/);
+});
+
 /** A run whose reply ticket names it, with the router's heartbeat route. */
 const watched = (conversation: Run["conversation"], over: Partial<Run> = {}): Run => {
   const body = run(conversation, over);

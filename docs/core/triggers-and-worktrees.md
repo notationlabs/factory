@@ -113,6 +113,43 @@ Before dispatching to a container, the router reacts with 👀 (`eyes`) on the t
 - **Elapsed clock** – Each progress edit appends a `<sub>` footer with the model name and duration, refreshing every 60 seconds when the agent is quiet.
 - **Final replacement** – On completion or failure, the runner edits that same comment with the final result or error. If the container stops first, the router edits it with the lost notice. Runs time out after 2 hours, and the error says so.
 
+### Reply footer
+
+The router adds a footer to the end of each run's final reply. The footer is one line, and it expands to a table:
+
+```markdown
+<details>
+<summary><sub>Opus 5.5 • <code>feature/login</code> • 62% context left</sub></summary>
+
+| | |
+| --- | --- |
+| Agent | `@factory`, on Claude Code 2.1.332 |
+| Model | `claude-opus-5-5`, effort high |
+| Worktree | `feature/login` at `3f9c2ab` |
+| Context | 76k of 200k tokens used, 62% left |
+| Run | 4m 12s, 18 turns, $0.84 |
+| Container | `dev`, instance `worktree:feature/login` |
+| Session ID | `k7m2q9` |
+
+</details>
+```
+
+- The summary has the model, the worktree, and how much of the context window is left. A scratch worktree shows as `scratch`.
+- **Agent** is the trigger's mention, or the agent's ID, and the runtime's name and version.
+- **Model** is the model that the CLI reported, or the agent's `model`, and the agent's `effort`.
+- **Worktree** is the branch and the commit that the worktree is at when the run ends.
+- **Context**, **Run** and the model's name come from the runtime's CLI. The footer leaves out a row, or a part of the summary, that the runtime doesn't report. See each runtime's reference page for what it reports.
+- **Container** is the container and the instance, as `worktree:<branch>` or `scratch:<conversation>`.
+- **Session ID** is the session's short ID. See [Session IDs](#session-ids).
+
+The router adds the footer, not the agent. A silent run, and a run that was skipped because an earlier run read its messages, get no footer.
+
+### Session IDs
+
+The router gives each agent's session a short ID, such as `k7m2q9`, when it first dispatches a run for that repo, conversation and agent. Later runs in the conversation keep the ID. IDs are unique within a hub.
+
+The router keeps a record of what each ID names: the repo, the conversation, the agent, and the container and instance of the conversation's last run. When a run ends, the runner reports the runtime's own session ID, and the router adds it to the record. If a run moves to another instance, the record drops the old runtime session ID until the new run reports its own.
+
 When the final reply is posted, the router removes the 👀. It also removes it when it posts a failure notice for a run that couldn't be dispatched. If several triggers start runs for one comment, the first run to finish removes it.
 
 Each posted comment begins with a hidden `<!-- factory:agent=<id> -->` marker so thread history attributes each reply to the agent that wrote it.

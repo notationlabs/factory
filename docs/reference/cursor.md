@@ -53,3 +53,4 @@ const coder = new cursor.Agent("cursor-coder", {
 | Config directory | `CURSOR_CONFIG_DIR` set to `/data/agents/<agent>/.cursor` |
 | Session resume | `--resume <sessionId>` |
 | Transcript persistence | `chats` directory across container sleeps |
+| Reply footer stats | Model name. The CLI's output has no version, turns, cost or context |

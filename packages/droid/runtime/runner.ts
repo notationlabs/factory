@@ -81,6 +81,7 @@ const droid: RuntimeRunner = {
     return args;
   },
   resume: (sessionId) => ["--session-id", sessionId],
+  interactive: (sessionId) => ({ argv: ["droid", "--resume", sessionId] }),
   // A run that succeeds ends with a completion event. A run that fails ends
   // with an error event instead, and exits with code 1.
   parse: (stdout) => {

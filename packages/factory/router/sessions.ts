@@ -20,6 +20,8 @@ export type SessionRecord = SessionKey & {
 export type SessionStore = {
   get(id: string): Promise<SessionRecord | undefined>;
   put(record: SessionRecord): Promise<void>;
+  /** The repo's sessions. Without it, the router can't list the sessions that a person may resume. */
+  list?(repo: string): Promise<SessionRecord[]>;
 };
 
 /** The router's page for a session, which `factory container resume` takes in place of the ID. */
@@ -30,6 +32,13 @@ export const sessionUrl = (origin: string, id: string) => `${origin}${SESSION_PA
 /** The instance name of a run's worktree, as `factory container ssh` takes it. */
 export const instanceName = (conversation: string, worktree?: { branch: string }) =>
   worktree ? `worktree:${worktree.branch}` : `scratch:${conversation}`;
+
+/** The worktree of an instance name: a branch's, or a conversation's scratch worktree. Undefined if it isn't an instance name. */
+export const parseInstanceName = (name: string): { branch: string } | { conversation: string } | undefined => {
+  if (name.startsWith("worktree:") && name.length > "worktree:".length) return { branch: name.slice("worktree:".length) };
+  if (name.startsWith("scratch:") && name.length > "scratch:".length) return { conversation: name.slice("scratch:".length) };
+  return undefined;
+};
 
 // Lowercase letters and digits, without i, l, o and u, which read as other characters.
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";

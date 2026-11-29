@@ -11,3 +11,7 @@ test("parse reads the model's name from the init event", () => {
   assert.deepEqual(output, { result: "done", isError: undefined, sessionId: "s1", stats: { modelName: "Composer 2.5" } });
   assert.deepEqual(cursor.parse(lines({ type: "result", result: "done" }))?.stats, {});
 });
+
+test("interactive opens the CLI's interface on the session", () => {
+  assert.deepEqual(cursor.interactive?.("s1"), { argv: ["agent", "--resume", "s1"] });
+});

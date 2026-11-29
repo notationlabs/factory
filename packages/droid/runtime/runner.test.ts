@@ -9,3 +9,7 @@ test("parse reads the run's turns from the completion event", () => {
   assert.deepEqual(output, { result: "done", sessionId: "s1", stats: { turns: 4 } });
   assert.deepEqual(droid.parse(lines({ type: "completion", finalText: "done" }))?.stats, {});
 });
+
+test("interactive opens the CLI's interface on the session", () => {
+  assert.deepEqual(droid.interactive?.("s1"), { argv: ["droid", "--resume", "s1"] });
+});

@@ -117,6 +117,11 @@ export const SESSIONS_PREFIX = "sessions/";
 const sessions = (env: RouterEnv): SessionStore => ({
   get: async (id) => ((await env.FACTORY_KV.get(`${SESSIONS_PREFIX}${id}`, "json")) ?? undefined) as SessionRecord | undefined,
   put: (record) => env.FACTORY_KV.put(`${SESSIONS_PREFIX}${record.id}`, JSON.stringify(record)),
+  // KV can't list by repo, so this reads every session of the hub.
+  list: async (repo) =>
+    (await listJson<SessionRecord>(env.FACTORY_KV, SESSIONS_PREFIX))
+      .map(({ value }) => value)
+      .filter((record) => record.repo.toLowerCase() === repo.toLowerCase()),
 });
 
 /** The router's store, which the router Worker and the inbox's objects share. */

@@ -45,6 +45,9 @@ export type RunStats = {
   costUsd?: number;
 };
 
+/** The command that opens a runtime's interactive interface. `env` is added to the runner's environment for the CLI. */
+export type Interactive = { argv: string[]; env?: Record<string, string> };
+
 /** What a runtime's CLI said at the end of a run. */
 export type RuntimeOutput = { result?: string; isError?: boolean; sessionId?: string; stats?: RunStats };
 
@@ -76,6 +79,13 @@ export type RuntimeRunner = {
   input?(context: RunContext): string;
   /** The arguments that resume a session. */
   resume(sessionId: string): string[];
+  /**
+   * The command that opens the CLI's interactive interface on `sessionId`,
+   * for `factory container resume`. The runner runs it in the session's
+   * worktree, with the agent's config directory. Without it, the runtime's
+   * sessions can't be resumed.
+   */
+  interactive?(sessionId: string): Interactive;
   /**
    * Reads the CLI's output, and returns its final result. Returns undefined
    * if the output has no final result. The runner also calls it with each

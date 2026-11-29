@@ -1,3 +1,4 @@
+import type { Instance, ReleaseRequest, ShellAccess, ShellGrant, ShellRequest } from "../contracts/hub.ts";
 import type { OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
 import type { AccessPermission, RepoPattern, RouterConfig } from "../contracts/router.ts";
 import { allowsRepo } from "../lib/repos.ts";
@@ -73,8 +74,17 @@ import {
   verifyTicket,
   verifyTokenTicket,
 } from "./run.ts";
+import { containerRoutes, sessionPage } from "./containers.ts";
 import { replyFooter } from "./footer.ts";
-import { assignSession, instanceName, noteRuntimeSession, type SessionRecord, type SessionStore, sessionUrl } from "./sessions.ts";
+import {
+  assignSession,
+  instanceName,
+  noteRuntimeSession,
+  SESSION_PATH,
+  type SessionRecord,
+  type SessionStore,
+  sessionUrl,
+} from "./sessions.ts";
 import { SYNC_HEADER, verifySync } from "./sync.ts";
 
 /** The KV key that the deployer stores a repo's outpost config under. `repo` is `owner/name`. */
@@ -118,6 +128,17 @@ export type RemoteDeployer = {
   worktree(repo: string, trigger: string, payload: unknown): Promise<string | undefined>;
   /** Hands `run` to its container, which queues it. Throws if the container refuses it or doesn't answer. */
   run(run: Run): Promise<RunResult>;
+  /** The container's instances that have taken a run. */
+  instances?(repo: string, container: string): Promise<Instance[]>;
+  /**
+   * Wakes the instance, restores its worktree, keeps it awake until
+   * `leaseUntil`, and says how to connect. With `session`, it also restores
+   * the session's transcript, and holds the worktree until the lease ends.
+   * Throws with a message for the person if it can't.
+   */
+  shell?(request: ShellRequest, grant: ShellGrant): Promise<ShellAccess>;
+  /** Ends a lease that `shell` gave. A resumed session's worktree and transcript are saved first. */
+  release?(request: ReleaseRequest): Promise<void>;
 };
 
 /** The name of the check that shows the build of a container's image, such as `factory/build dev`. */
@@ -428,7 +449,7 @@ const codeHostChannel = (store: RouterStore) => {
 };
 
 /** Has the code host's channel mint a token for each of the container's code host policies, and a read-only token for the clone. */
-const mintTokens = async (store: RouterStore, outpost: OutpostConfig, repo: string, container: string): Promise<TokenResult> => {
+export const mintTokens = async (store: RouterStore, outpost: OutpostConfig, repo: string, container: string): Promise<TokenResult> => {
   const codeHost = codeHostChannel(store);
   if (!codeHost?.channel) throw new Error("The hub has no code host whose channel mints tokens.");
   const entry = outpost.containers[container];
@@ -979,11 +1000,11 @@ const sync = async (request: Request, store: RouterStore) => {
   return json(failed ? 502 : 200, { connections: results });
 };
 
-const escapeHtml = (text: string) =>
+export const escapeHtml = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
 /** A page for a person's browser, with one paragraph of text. */
-const page = (status: number, text: string) =>
+export const page = (status: number, text: string) =>
   new Response(`<!doctype html><meta charset="utf-8"><title>Notation Factory</title><p>${escapeHtml(text)}</p>`, {
     status,
     headers: { "content-type": "text/html; charset=utf-8" },
@@ -1138,7 +1159,7 @@ const session = async (request: Request, store: RouterStore) => {
 };
 
 /** The person of the request's admin session, and the channel that checks their roles, or a 401. */
-const signedIn = async (request: Request, store: RouterStore) => {
+export const signedIn = async (request: Request, store: RouterStore) => {
   const header = request.headers.get("authorization") ?? "";
   const token = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
   const found = token ? await verifySession(await store.rootKey(), token) : undefined;
@@ -1245,11 +1266,17 @@ const replay = async (request: Request, store: RouterStore, found: SignedIn) => 
   return json(200, result);
 };
 
-/** The routes under `/admin/`. Signing in needs no session. The others need an admin session, and check its person's roles. */
+/**
+ * The routes under `/admin/`. Signing in needs no session. The others need
+ * an admin session, and check its person's roles. `containerRoutes` has the
+ * routes for containers and sessions.
+ */
 const admin = async (request: Request, route: string, store: RouterStore) => {
   const { method } = request;
   if (method === "POST" && route === "sign-in") return signIn(request, store);
   if (method === "POST" && route === "session") return session(request, store);
+  const routed = containerRoutes(request, route, store);
+  if (routed) return routed;
   const found = await signedIn(request, store);
   if (found instanceof Response) return found;
   if (method === "GET" && route === "repos") return listRepos(store, found);
@@ -1265,7 +1292,8 @@ const admin = async (request: Request, route: string, store: RouterStore) => {
  * run. `POST /builds` takes reports that the deployer signed. The routes
  * under `/admin/` check the signed-in person against the roles. `GET /restart`, `GET
  * /restart/callback` and `GET /restart/started` are the pages of a lost
- * run's restart link, which the router signed.
+ * run's restart link, which the router signed. `GET /s/<id>` is a session's
+ * page, which says how to resume it.
  */
 export const handle = (request: Request, store: RouterStore) => {
   const { pathname } = new URL(request.url);
@@ -1301,6 +1329,9 @@ export const handle = (request: Request, store: RouterStore) => {
   }
   if (pathname.startsWith("/admin/")) {
     return admin(request, pathname.slice("/admin/".length), store);
+  }
+  if (request.method === "GET" && pathname.startsWith(SESSION_PATH)) {
+    return sessionPage(request, store);
   }
   return Promise.resolve(json(404, { error: "not found" }));
 };

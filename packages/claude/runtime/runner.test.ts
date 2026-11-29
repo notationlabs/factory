@@ -40,3 +40,7 @@ test("parse leaves out the stats that the output doesn't have", () => {
   const other = claude.parse(lines({ type: "system", subtype: "init", model: "opusplan" }, { type: "result", result: "x" }));
   assert.deepEqual(other?.stats, {});
 });
+
+test("interactive opens the CLI's interface on the session", () => {
+  assert.deepEqual(claude.interactive?.("s1"), { argv: ["claude", "--resume", "s1"] });
+});

@@ -91,8 +91,14 @@ const store = (over: Partial<RouterStore> = {}) => {
   return { s, calls };
 };
 
-const call = async (s: RouterStore, method: string, path: string, { login, body }: { login?: string; body?: unknown } = {}) => {
-  const session = login && (await signSession(ROOT_KEY, { login, id: "1", expires: Date.now() + 60_000 }));
+/** Calls the router with an admin session for `login`, or else with `bearer`, such as a lease token. */
+const call = async (
+  s: RouterStore,
+  method: string,
+  path: string,
+  { login, bearer, body }: { login?: string; bearer?: string; body?: unknown } = {},
+) => {
+  const session = login ? await signSession(ROOT_KEY, { login, id: "1", expires: Date.now() + 60_000 }) : bearer;
   const response = await handle(
     new Request(`https://router.test${path}`, {
       method,
@@ -116,6 +122,14 @@ test("a person with containers:ssh or sessions:resume can ask whether the hub se
   }
   assert.equal((await call(s, "GET", "/admin/serves?repo=acme/web", { login: "alice" })).body.serves, false);
   assert.equal((await call(s, "GET", "/admin/serves?repo=acme/api")).status, 401);
+});
+
+test("serves asks the platform once about a role that grants both containers:ssh and sessions:resume", async () => {
+  let asked = 0;
+  const { s } = store({ channel: () => ({ ...channel, matchRole: async (...args: Parameters<RemoteChannel["matchRole"]>) => (asked++, channel.matchRole(...args)) }) as RemoteChannel });
+  s.config.operators!.roles = { maintainers: { who: { logins: ["bob"] }, can: ["containers:ssh", "sessions:resume"] } };
+  assert.equal((await call(s, "GET", "/admin/serves?repo=acme/api", { login: "alice" })).body.serves, false);
+  assert.equal(asked, 1);
 });
 
 test("the hub doesn't say it serves a repo to a person whom no role lets connect", async () => {
@@ -169,7 +183,9 @@ test("a shell needs containers:ssh, and the deployer gets the container's runtim
   const body = { repo: "acme/api", container: "dev", name: "worktree:issue-1", command: ["ls", "-la"] };
   assert.equal((await call(s, "POST", "/admin/shell", { login: "bob", body })).status, 403);
   const opened = await call(s, "POST", "/admin/shell", { login: "alice", body });
-  assert.deepEqual(opened.body, { argv: ["ssh", "instance"], lease: "l1", leaseMs: 1000 });
+  const { leaseToken, ...access } = opened.body;
+  assert.deepEqual(access, { argv: ["ssh", "instance"], lease: "l1", leaseMs: 1000 });
+  assert.equal(typeof leaseToken, "string");
   assert.deepEqual(calls.shell, [
     {
       ...body,
@@ -179,13 +195,43 @@ test("a shell needs containers:ssh, and the deployer gets the container's runtim
       cloneToken: 'token:acme/api:{"contents":"read"}',
     },
   ]);
-  await call(s, "POST", "/admin/shell", { login: "alice", body: { ...body, lease: "l1" } });
-  assert.equal((calls.shell[1] as ShellRequest).lease, "l1");
-  assert.equal((await call(s, "POST", "/admin/shell", { login: "alice", body: { ...body, lease: "gone" } })).status, 410);
+  // A renewal and the release take the lease token, without an admin session.
+  const renewed = await call(s, "POST", "/admin/shell", { bearer: leaseToken, body: { lease: "l1" } });
+  assert.deepEqual(renewed.body, { argv: ["ssh", "instance"], lease: "l1", leaseMs: 1000 });
+  const renewal = calls.shell[1] as ShellRequest;
+  assert.deepEqual([renewal.repo, renewal.container, renewal.name, renewal.lease], ["acme/api", "dev", "worktree:issue-1", "l1"]);
+  assert.equal((await call(s, "POST", "/admin/shell", { login: "alice", body: { lease: "l1" } })).status, 401);
 
-  const released = await call(s, "POST", "/admin/release", { login: "alice", body: { ...body, lease: "l1" } });
+  const released = await call(s, "POST", "/admin/release", { bearer: leaseToken, body: { lease: "l1" } });
   assert.deepEqual(released.body, { ok: true });
   assert.deepEqual(calls.release, [{ repo: "acme/api", container: "dev", name: "worktree:issue-1", lease: "l1" }]);
+});
+
+test("a lease token renews only its own lease, while a role still allows it, and until it expires", async (t) => {
+  const { s, calls } = store();
+  const body = { repo: "acme/api", container: "dev", name: "worktree:issue-1" };
+  const { leaseToken } = (await call(s, "POST", "/admin/shell", { login: "alice", body })).body;
+  assert.equal((await call(s, "POST", "/admin/shell", { bearer: leaseToken, body: { lease: "l2" } })).status, 401);
+  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/resume", { bearer: leaseToken, body: { lease: "l1" } })).status, 401);
+  assert.equal((await call(s, "POST", "/admin/shell", { bearer: `${leaseToken}0`, body: { lease: "l1" } })).status, 401);
+  const resumed = (await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "alice", body: {} })).body;
+  assert.equal((await call(s, "POST", "/admin/shell", { bearer: resumed.leaseToken, body: { lease: "l1" } })).status, 401);
+  assert.equal((await call(s, "POST", "/admin/sessions/new1/release", { bearer: resumed.leaseToken, body: { lease: "l1" } })).status, 401);
+
+  s.config.operators!.roles!.maintainers!.can = ["sessions:resume"];
+  assert.equal((await call(s, "POST", "/admin/shell", { bearer: leaseToken, body: { lease: "l1" } })).status, 403);
+  s.config.operators!.roles!.maintainers!.can = ["containers:ssh"];
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 24 * 60 * 60 * 1000 + 1 });
+  assert.equal((await call(s, "POST", "/admin/shell", { bearer: leaseToken, body: { lease: "l1" } })).status, 401);
+  assert.equal(calls.shell.length, 2);
+});
+
+test("a renewal of a lease that the instance no longer has is a 410", async () => {
+  const { s } = store();
+  const body = { repo: "acme/api", container: "dev", name: "worktree:issue-1" };
+  const { leaseToken } = (await call(s, "POST", "/admin/shell", { login: "alice", body })).body;
+  s.deployer = { ...s.deployer!, shell: async () => "lapsed" };
+  assert.equal((await call(s, "POST", "/admin/shell", { bearer: leaseToken, body: { lease: "l1" } })).status, 410);
 });
 
 test("a shell request with a bad instance name, command or container is refused before the deployer is called", async () => {
@@ -244,7 +290,8 @@ test("resuming a session hands the deployer the session's instance, agent and ru
   const { s, calls } = store();
   const opened = await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "bob", body: {} });
   assert.equal(opened.status, 200);
-  assert.deepEqual(opened.body, { argv: ["ssh", "instance"], lease: "l1", leaseMs: 1000, container: "dev", instance: "worktree:issue-1" });
+  const { leaseToken, ...access } = opened.body;
+  assert.deepEqual(access, { argv: ["ssh", "instance"], lease: "l1", leaseMs: 1000 });
   const { repo, container, name, session } = calls.shell[0]!;
   assert.deepEqual(
     { repo, container, name, session },
@@ -260,22 +307,21 @@ test("resuming a session hands the deployer the session's instance, agent and ru
     },
   );
 
-  const held = { lease: "l1", container: "dev", instance: "worktree:issue-1" };
-  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/release", { login: "bob", body: held })).status, 200);
+  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/release", { bearer: leaseToken, body: { lease: "l1" } })).status, 200);
   assert.deepEqual(calls.release, [{ repo: "acme/api", container: "dev", name: "worktree:issue-1", lease: "l1" }]);
-  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/release", { login: "bob", body: { lease: "l1" } })).status, 400);
+  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/release", { bearer: leaseToken, body: {} })).status, 400);
   assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "mallory", body: {} })).status, 404);
 });
 
 test("a resume's renewal and release go to the instance that the lease was opened on, after the session moves", async () => {
   const { s, calls } = store();
-  await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "bob", body: {} });
+  const { leaseToken } = (await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "bob", body: {} })).body;
   await s.sessions!.put({ ...session, instance: "worktree:issue-2" });
-  const held = { lease: "l1", container: "dev", instance: "worktree:issue-1" };
-  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "bob", body: held })).status, 200);
+  const held = { bearer: leaseToken, body: { lease: "l1" } };
+  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/resume", held)).status, 200);
   assert.equal(calls.shell[1]!.name, "worktree:issue-1");
   assert.equal(calls.shell[1]!.lease, "l1");
-  await call(s, "POST", "/admin/sessions/k7m2q9/release", { login: "bob", body: held });
+  await call(s, "POST", "/admin/sessions/k7m2q9/release", held);
   assert.equal(calls.release[0]!.name, "worktree:issue-1");
 });
 

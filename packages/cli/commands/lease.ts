@@ -19,13 +19,14 @@ export type LeaseKeeper = {
  * answer's `leaseMs` counts from when the answer arrived, so the hub's clock
  * doesn't matter. A
  * failed renewal is retried, and each failure is reported with `warn`. If
- * the hub answers 410, the instance no longer has the lease, so it stops
- * renewing and calls `lapsed`.
+ * the hub answers 410, the instance no longer has the lease. If it answers
+ * 401 or 403, the lease token expired or no role allows the lease any more.
+ * Either way it stops renewing and calls `lapsed` with the status.
  */
 export const keepLease = (
   access: Pick<ShellAccess, "lease" | "leaseMs">,
   renew: (lease: string) => Promise<Pick<ShellAccess, "leaseMs">>,
-  lapsed: () => void,
+  lapsed: (status: number) => void,
   warn: (message: string) => void = (message) => console.error(`factory: ${message}`),
 ): LeaseKeeper => {
   const { lease } = access;
@@ -42,9 +43,9 @@ export const keepLease = (
         until = Date.now() + renewed.leaseMs;
       },
       (error) => {
-        if (error instanceof HubError && error.status === 410) {
+        if (error instanceof HubError && [401, 403, 410].includes(error.status)) {
           stopped = true;
-          lapsed();
+          lapsed(error.status);
           return;
         }
         const late = Date.now() >= until ? " The lease has lapsed, so the instance may sleep." : "";
@@ -105,6 +106,12 @@ export const runAttached = (argv: string[], env: Record<string, string> = {}, en
     });
   });
 
+/** How the CLI renews and releases a connection's lease. */
+export type LeaseCalls = {
+  renew: (lease: string) => Promise<ShellAccess>;
+  release: (lease: string) => Promise<unknown>;
+};
+
 /**
  * Connects to an instance with `access`, and resolves with the command's exit
  * code:
@@ -114,15 +121,15 @@ export const runAttached = (argv: string[], env: Record<string, string> = {}, en
  *    that the session was detached.
  * 3. Releases the lease when the command exits, unless it had lapsed.
  */
-export const connect = async (
-  access: ShellAccess,
-  renew: (lease: string) => Promise<ShellAccess>,
-  release: (lease: string) => Promise<unknown>,
-) => {
+export const connect = async (access: ShellAccess, { renew, release }: LeaseCalls) => {
   for (const note of access.notes ?? []) console.error(`Note: ${note}`);
   const detach = new AbortController();
-  const keeper = keepLease(access, renew, () => {
-    console.error("\nfactory: The instance no longer has this connection's lease, because it lapsed. Factory detached the session. Run the command again to connect again.");
+  const keeper = keepLease(access, renew, (status) => {
+    const why =
+      status === 410
+        ? "The instance no longer has this connection's lease, because it lapsed."
+        : "The hub no longer renews this connection's lease, because its lease token expired or a role no longer allows it.";
+    console.error(`\nfactory: ${why} Factory detached the session. Run the command again to connect again.`);
     detach.abort();
   });
   let code: number;

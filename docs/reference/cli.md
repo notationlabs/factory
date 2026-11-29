@@ -105,8 +105,6 @@ factory container resume [<session>] [--repo <owner/name>] [--hub <url>]
 
 `<session>` is a session ID or a URL of the form `https://<router>/s/<id>`, whose origin is the hub. The CLI uses that origin only if it is the origin of `--hub` or of `hub` in `.factory/config.ts`, or has an entry in `~/.config/notation-factory/sessions.json`, expired or not. Otherwise it fails before it calls the hub, and says to run `factory infra sign-in <origin>` if you trust it. Without `<session>`, the CLI lists the sessions from `GET /admin/sessions` that are `resumable`, newest first, with the age of each one's last run, and asks for a number.
 
-The CLI sends each renewal and the release with the `container` and `instance` of the first `ResumeAccess` answer.
-
 Needs `sessions:resume` on the session's repository.
 
 ### Hub discovery
@@ -115,7 +113,7 @@ The container commands use the first of `--hub`, then `hub` in `.factory/config.
 
 ### Leases
 
-The CLI runs `argv` with `env` added and inherited stdio. It counts each answer's `leaseMs` from when the answer arrives, and renews the lease at half the time left, with at least 10 seconds between attempts, and keeps retrying after a failed renewal. If a renewal answers 410, the instance no longer has the lease: the CLI stops renewing, sends SIGTERM to the command, says that the session was detached, and doesn't release the lease. It ignores SIGINT while the command runs, since the terminal sends it to the command, and passes SIGTERM and SIGHUP to the command. When the command exits, it waits for a renewal in flight, releases the lease, and exits with the command's exit code, or 128 plus the signal number.
+The CLI runs `argv` with `env` added and inherited stdio. It counts each answer's `leaseMs` from when the answer arrives, and renews the lease at half the time left, with at least 10 seconds between attempts, and keeps retrying after a failed renewal. Renewals and the release send the lease token from the first answer in place of the admin session, so they never open the browser to sign in. If a renewal answers 410, the instance no longer has the lease. If it answers 401 or 403, the lease token expired after 24 hours or no role allows the connection any more. In each case the CLI stops renewing, sends SIGTERM to the command, says that the session was detached and why, and doesn't release the lease. It ignores SIGINT while the command runs, since the terminal sends it to the command, and passes SIGTERM and SIGHUP to the command. When the command exits, it waits for a renewal in flight, releases the lease, and exits with the command's exit code, or 128 plus the signal number.
 
 ## Config files and sessions
 

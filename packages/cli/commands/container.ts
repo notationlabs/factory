@@ -1,17 +1,17 @@
 import { createInterface } from "node:readline/promises";
-import type { Instance, ReleaseRequest, ShellAccess, ShellRequest } from "@notation/factory";
+import type { Instance, ShellRequest } from "@notation/factory";
 import {
   type InstancesResult,
   instanceName,
-  type ResumeAccess,
-  type ResumeLease,
+  type LeaseAccess,
+  type LeaseRequest,
   type ServesResult,
   type SessionInfo,
   type SessionsResult,
 } from "@notation/factory/router";
 import { chosenHub, findHub, parseSession } from "./hub.ts";
 import { connect } from "./lease.ts";
-import { admin, adminIfSignedIn, knownHubs, signedInHubs } from "./operator.ts";
+import { admin, adminIfSignedIn, knownHubs, signedInHubs, withLeaseToken } from "./operator.ts";
 import { outpostConfig, outpostDir, outpostRepo } from "./repo.ts";
 import type { OutpostCliConfig } from "./shell.ts";
 
@@ -160,19 +160,28 @@ export const containerSsh = async (args: SshArgs) => {
     );
     name = picked.name;
   }
-  const request: Pick<ShellRequest, "repo" | "container" | "name" | "command" | "lease"> = {
+  const request: Pick<ShellRequest, "repo" | "container" | "name" | "command"> = {
     repo,
     container,
     name,
     ...(args.command && { command: args.command }),
   };
   console.error(`Connecting to ${name} in ${container}…`);
-  const access = await admin<ShellAccess>(hub, "POST", "/admin/shell", request);
-  process.exitCode = await connect(
-    access,
-    (lease) => admin<ShellAccess>(hub, "POST", "/admin/shell", { ...request, lease }),
-    (lease) => admin(hub, "POST", "/admin/release", { repo, container, name, lease } satisfies ReleaseRequest),
-  );
+  const access = await admin<LeaseAccess>(hub, "POST", "/admin/shell", request);
+  process.exitCode = await connect(access, leaseCalls(hub, "/admin/shell", "/admin/release", access));
+};
+
+/**
+ * The renewal and the release of `access`'s lease, which send its lease
+ * token, so that neither needs the admin session or a sign-in.
+ */
+const leaseCalls = (hub: string, renewPath: string, releasePath: string, access: LeaseAccess) => {
+  const { leaseToken } = access;
+  if (!leaseToken) throw new Error("The hub answered without a lease token. It may need a newer version of Factory.");
+  return {
+    renew: (lease: string) => withLeaseToken<LeaseAccess>(hub, "POST", renewPath, leaseToken, { lease } satisfies LeaseRequest),
+    release: (lease: string) => withLeaseToken(hub, "POST", releasePath, leaseToken, { lease } satisfies LeaseRequest),
+  };
 };
 
 /** How long ago `at` was, such as `3h ago`. */
@@ -216,12 +225,6 @@ export const containerResume = async (args: ResumeArgs) => {
   if (!session.resumable) throw new Error(`The session ${session.id} can't be resumed yet, because its runs haven't reported the agent's session.`);
   const path = `/admin/sessions/${encodeURIComponent(session.id)}`;
   console.error(`Resuming ${session.id}, ${session.agent} in ${session.container}, ${session.instance}…`);
-  const access = await admin<ResumeAccess>(hub, "POST", `${path}/resume`, {});
-  // Renewals and the release go to the instance that the lease was opened on, even if the session's runs move.
-  const held = (lease: string): ResumeLease => ({ lease, container: access.container, instance: access.instance });
-  process.exitCode = await connect(
-    access,
-    (lease) => admin<ShellAccess>(hub, "POST", `${path}/resume`, held(lease)),
-    (lease) => admin(hub, "POST", `${path}/release`, held(lease)),
-  );
+  const access = await admin<LeaseAccess>(hub, "POST", `${path}/resume`, {});
+  process.exitCode = await connect(access, leaseCalls(hub, `${path}/resume`, `${path}/release`, access));
 };

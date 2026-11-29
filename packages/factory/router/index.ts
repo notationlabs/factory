@@ -52,7 +52,7 @@ export {
   watch,
   webhookPath,
 } from "./handle.ts";
-export type { InstancesResult, ResumeAccess, ResumeLease, ServesResult, SessionInfo, SessionsResult } from "./containers.ts";
+export type { InstancesResult, LeaseAccess, LeaseRequest, ServesResult, SessionInfo, SessionsResult } from "./containers.ts";
 export { deriveKey, hmacHex, timingSafeEqual } from "./keys.ts";
 export { allowsRepo } from "../lib/repos.ts";
 export {

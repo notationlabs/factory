@@ -1039,7 +1039,11 @@ test("a run's ticket names its session, which keeps its ID for the conversation'
   const id = first!.reply.ticket.session!;
   assert.match(id, /^[0-9a-z]{6}$/);
   assert.equal(second!.reply.ticket.session, id);
-  assert.deepEqual(await sessions.get(id), {
+  assert.equal(first!.reply.ticket.container, "dev");
+  assert.equal(first!.reply.ticket.instance, "worktree:issue-1");
+  const { at, ...record } = (await sessions.get(id))!;
+  assert.equal(typeof at, "number");
+  assert.deepEqual(record, {
     id,
     repo: "acme/api",
     conversation: "fake:acme/api",
@@ -1050,11 +1054,16 @@ test("a run's ticket names its session, which keeps its ID for the conversation'
   assert.equal(await sessions.get("nope00"), undefined);
 });
 
+// The channel adds the footer after the text.
+const withFooter = (replies: string[]) => async (_thread: unknown, text: string, _message?: string, footer?: string) => (
+  replies.push(footer ? `${text}\n\n${footer}` : text), "n1"
+);
+
 test("a run's last reply gets the footer, and its report's session ID goes in the session's record", async () => {
   const replies: string[] = [];
   const runs: Run[] = [];
   const sessions = memorySessions();
-  const channel = { ...accepted(), reply: async (_thread: unknown, text: string) => (replies.push(text), "n1") };
+  const channel = { ...accepted(), reply: withFooter(replies) };
   const base = runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) });
   const mentioned: OutpostConfig = {
     ...runOutpost,
@@ -1090,6 +1099,24 @@ test("a run's last reply gets the footer, and its report's session ID goes in th
   assert.equal(sessions.records.get(id)?.runtimeSession, "runtime-1");
 });
 
+test("a run whose session moved to another instance since its dispatch shows its own instance, and doesn't write its runtime session", async () => {
+  const replies: string[] = [];
+  const runs: Run[] = [];
+  const sessions = memorySessions();
+  const channel = { ...accepted(), reply: withFooter(replies) };
+  const { record, store } = await savedRecord({ ...runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }), sessions });
+  await advance(record, store, 0);
+  const { reply } = runs[0]!;
+  const id = reply.ticket.session!;
+  const moved = { ...sessions.records.get(id)!, instance: "worktree:issue-2", runtimeSession: "runtime-new" };
+  await sessions.put(moved);
+  const report = { sessionId: "runtime-old" };
+  assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "done", done: true, report })).status, 200);
+  assert.match(replies[0]!, /\| Container \| `dev`, instance `scratch:fake:acme\/api` \|/);
+  assert.equal(sessions.records.get(id)?.runtimeSession, "runtime-new");
+  assert.equal(sessions.records.get(id)?.instance, "worktree:issue-2");
+});
+
 test("a last reply gets no footer if its ticket names no session, or it has no report", async () => {
   const replies: string[] = [];
   const sessions = memorySessions();
@@ -1097,7 +1124,7 @@ test("a last reply gets no footer if its ticket names no session, or it has no r
   const ticket = { connection: "fake/main", thread: { repo: "acme/api" }, expires: Date.now() + 60_000 };
   await relay(s, { ticket, signature: await signTicket(ROOT_KEY, ticket), text: "done", done: true, report: {} });
   await sessions.put({ id: "k7m2q9", repo: "acme/api", conversation: "c1", agent: "coder", container: "dev", instance: "scratch:c1" });
-  const named = { ...ticket, session: "k7m2q9" };
+  const named = { ...ticket, session: "k7m2q9", container: "dev", instance: "scratch:c1" };
   await relay(s, { ticket: named, signature: await signTicket(ROOT_KEY, named), text: "skipped", done: true });
   assert.deepEqual(replies, ["done", "skipped"]);
 });

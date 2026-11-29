@@ -141,9 +141,11 @@ interface ChannelBase<E> {
   /**
    * Posts `text` to a conversation's thread, or replaces the text of
    * `message`, a message that an earlier reply to the thread posted.
-   * Resolves to the id of the message it posted or replaced.
+   * `footer` goes after `text`, on its own lines. If the post is longer than
+   * the platform allows, the channel shortens `text`, and keeps `footer`
+   * whole. Resolves to the id of the message it posted or replaced.
    */
-  reply?(thread: unknown, text: string, message?: string): Promise<string | undefined>;
+  reply?(thread: unknown, text: string, message?: string, footer?: string): Promise<string | undefined>;
   /** Deletes `message`, a message that an earlier reply to the thread posted. A message that's gone already is no error. */
   remove?(thread: unknown, message: string): Promise<void>;
   /** For a code host's channel: a short-lived token for `repo`, with only `permissions`. */

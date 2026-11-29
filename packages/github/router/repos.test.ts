@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
-import { readDir, sourceChanges } from "./repos.ts";
+import { commentText, readDir, sourceChanges } from "./repos.ts";
 
 const repository = { full_name: "acme/api", default_branch: "main" };
 
@@ -76,4 +76,12 @@ test("reading a directory notes which of its files the repo marks executable", a
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("a comment that is too long is cut before its footer, which stays whole", () => {
+  assert.equal(commentText("hello", "footer"), "hello\n\nfooter");
+  assert.equal(commentText("hello"), "hello");
+  const text = commentText("x".repeat(70_000), "| Session ID | `k7m2q9` |");
+  assert.equal(text.length, 65_536);
+  assert.ok(text.endsWith("x\n\n…(cut)\n\n| Session ID | `k7m2q9` |"));
 });

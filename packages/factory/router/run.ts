@@ -7,10 +7,19 @@ import { deriveKey, hmacHex, timingSafeEqual } from "./keys.ts";
  * Where a run's reply goes: the connection whose channel posts it, and the
  * channel's thread. `delivery` and `run` name the run's dispatch in the
  * inbox, for its heartbeats. `session` is the session ID that the router
- * gave the run's agent in its conversation. `expires` is in ms since the
- * epoch.
+ * gave the run's agent in its conversation, and `container` and `instance`
+ * are where it dispatched the run. `expires` is in ms since the epoch.
  */
-export type ReplyTicket = { connection: string; thread: unknown; delivery?: string; run?: string; session?: string; expires: number };
+export type ReplyTicket = {
+  connection: string;
+  thread: unknown;
+  delivery?: string;
+  run?: string;
+  session?: string;
+  container?: string;
+  instance?: string;
+  expires: number;
+};
 
 /**
  * A message that a run's reply posted, which a later reply of the run

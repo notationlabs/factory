@@ -86,10 +86,10 @@ export default class ChannelWorker extends WorkerEntrypoint<Env> {
     await channel(context(this.env)).answered?.(delivery);
   }
 
-  reply(thread: unknown, text: string, message?: string) {
+  reply(thread: unknown, text: string, message?: string, footer?: string) {
     const { reply } = channel(context(this.env));
     if (!reply) throw new Error("This connection's channel can't reply.");
-    return reply(thread, text, message);
+    return reply(thread, text, message, footer);
   }
 
   async remove(thread: unknown, message: string) {

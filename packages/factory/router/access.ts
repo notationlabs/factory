@@ -1,6 +1,6 @@
 import type { AccessPermission, OperatorsEntry, RoleEntry } from "../contracts/router.ts";
 import { allowsRepo } from "../lib/repos.ts";
-import type { Operator, RemoteChannel } from "./channel.ts";
+import type { Operator, RemoteChannel, RoleMatch } from "./channel.ts";
 
 /** The roles that grant `permission`. */
 const rolesWith = (operators: OperatorsEntry | undefined, permission: AccessPermission) =>
@@ -20,8 +20,10 @@ export const granted = (operators: OperatorsEntry | undefined, permission: Acces
 /**
  * The repos among `repos` where `person` has `permission`. The channel is
  * asked once for each role that grants the permission, about the repos in
- * the role's `repos` that no earlier role allowed. Throws if the platform
- * can't answer.
+ * the role's `repos` that no earlier role allowed. A role whose check fails
+ * is skipped, so another role can still allow the repos. Throws only if no
+ * role allowed any repo and some role's check failed, since then the
+ * platform couldn't say.
  */
 export const allowedRepos = async (
   operators: OperatorsEntry | undefined,
@@ -31,11 +33,19 @@ export const allowedRepos = async (
   repos: string[],
 ): Promise<string[]> => {
   const allowed = new Set<string>();
+  let failure: unknown;
   for (const role of rolesWith(operators, permission)) {
     const asked = [...new Set(repos.filter((repo) => inScope(role, repo) && !allowed.has(repo.toLowerCase())))];
     if (!asked.length) continue;
-    const match = await channel.matchRole(role.who, person, asked);
+    let match: RoleMatch;
+    try {
+      match = await channel.matchRole(role.who, person, asked);
+    } catch (error) {
+      failure ??= error;
+      continue;
+    }
     for (const repo of match.all ? asked : match.repos) if (inScope(role, repo)) allowed.add(repo.toLowerCase());
   }
+  if (!allowed.size && failure !== undefined) throw failure;
   return repos.filter((repo) => allowed.has(repo.toLowerCase()));
 };

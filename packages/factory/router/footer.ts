@@ -40,6 +40,9 @@ const positive = (n: unknown): n is number => typeof n === "number" && Number.is
 
 const text = (value: unknown) => (typeof value === "string" ? clean(value) || undefined : undefined);
 
+// Text outside a code span, from the runner's report, can't mention anyone or make a link.
+const plain = (value: unknown) => text(typeof value === "string" ? value.replace(/[@[\]]/g, "") : value);
+
 /**
  * The footer that the router adds to the end of a run's last reply: a
  * summary line that expands to a table. It leaves out each row, and each
@@ -54,11 +57,11 @@ export const replyFooter = ({ session, agent, mention, report = {}, resume }: Fo
   const used = positive(stats.contextUsed) ? stats.contextUsed : undefined;
   const window = positive(stats.contextWindow) ? stats.contextWindow : undefined;
   const left = used !== undefined && window ? Math.max(0, Math.min(100, Math.round(100 * (1 - used / window)))) : undefined;
-  const runtime = text(report.runtime);
-  const version = text(stats.version);
+  const runtime = plain(report.runtime);
+  const version = plain(stats.version);
   const commit = text(report.commit);
 
-  const name = text(stats.modelName) ?? model;
+  const name = plain(stats.modelName) ?? plain(model);
   const summary = [name, `<code>${clean(worktree)}</code>`, left !== undefined && `${left}% context left`].filter(Boolean);
 
   const run = [

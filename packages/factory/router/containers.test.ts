@@ -41,7 +41,8 @@ const deployer = (calls: Calls, fail?: string): RemoteDeployer => ({
     if (fail) throw new Error(fail);
     calls.shell.push(request);
     if (request.lease === "gone") return "lapsed";
-    return { argv: ["ssh", "instance"], lease: request.lease ?? "l1", leaseUntil: 1000 };
+    if (request.name === "worktree:busy") return { refused: 409, error: "A run is in progress in this worktree." };
+    return { argv: ["ssh", "instance"], lease: request.lease ?? "l1", leaseMs: 1000 };
   },
   release: async (request) => void calls.release.push(request),
 });
@@ -54,11 +55,12 @@ const session: SessionRecord = {
   container: "dev",
   instance: "worktree:issue-1",
   runtimeSession: "s-1",
+  at: 2000,
 };
 
 const store = (over: Partial<RouterStore> = {}) => {
   const calls: Calls = { shell: [], release: [], instances: [] };
-  const sessions = new Map<string, SessionRecord>([[session.id, session], ["new1", { ...session, id: "new1", runtimeSession: undefined }]]);
+  const sessions = new Map<string, SessionRecord>([[session.id, session], ["new1", { ...session, id: "new1", runtimeSession: undefined, at: 3000 }]]);
   const s: RouterStore = {
     config: {
       connections: { "github/main": { provider: "github", source: "1", credentials: {}, channel: "CHANNEL" } },
@@ -103,15 +105,43 @@ const call = async (s: RouterStore, method: string, path: string, { login, body 
   return { status: response.status, body: response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : text };
 };
 
-test("a signed-in person can ask whether the hub serves a repo, and which containers it has", async () => {
+test("a person with containers:ssh or sessions:resume can ask whether the hub serves a repo, and which containers it has", async () => {
+  const { s } = store();
+  for (const login of ["alice", "bob"]) {
+    assert.deepEqual((await call(s, "GET", "/admin/serves?repo=acme/api", { login })).body, {
+      repo: "acme/api",
+      serves: true,
+      containers: ["dev"],
+    });
+  }
+  assert.equal((await call(s, "GET", "/admin/serves?repo=acme/web", { login: "alice" })).body.serves, false);
+  assert.equal((await call(s, "GET", "/admin/serves?repo=acme/api")).status, 401);
+});
+
+test("the hub doesn't say it serves a repo to a person whom no role lets connect", async () => {
   const { s } = store();
   assert.deepEqual((await call(s, "GET", "/admin/serves?repo=acme/api", { login: "mallory" })).body, {
     repo: "acme/api",
-    serves: true,
-    containers: ["dev"],
+    serves: false,
+    containers: [],
   });
-  assert.equal((await call(s, "GET", "/admin/serves?repo=acme/web", { login: "mallory" })).body.serves, false);
-  assert.equal((await call(s, "GET", "/admin/serves?repo=acme/api")).status, 401);
+});
+
+test("a role whose check fails doesn't stop another role from allowing the person", async () => {
+  const { s } = store({
+    channel: () =>
+      ({
+        ...channel,
+        matchRole: async (who: unknown, person: { login: string }) => {
+          if ((who as { logins: string[] }).logins.includes("alice")) throw new Error("GitHub is down");
+          return { all: (who as { logins: string[] }).logins.includes(person.login), repos: [] };
+        },
+      }) as unknown as RemoteChannel,
+  });
+  assert.equal((await call(s, "GET", "/admin/sessions?repo=acme/api", { login: "bob" })).status, 200);
+  const failed = await call(s, "GET", "/admin/sessions?repo=acme/api", { login: "alice" });
+  assert.equal(failed.status, 502);
+  assert.match(failed.body.error, /GitHub is down/);
 });
 
 test("the hub doesn't say it serves a repo where no role grants containers:ssh or sessions:resume", async () => {
@@ -139,7 +169,7 @@ test("a shell needs containers:ssh, and the deployer gets the container's runtim
   const body = { repo: "acme/api", container: "dev", name: "worktree:issue-1", command: ["ls", "-la"] };
   assert.equal((await call(s, "POST", "/admin/shell", { login: "bob", body })).status, 403);
   const opened = await call(s, "POST", "/admin/shell", { login: "alice", body });
-  assert.deepEqual(opened.body, { argv: ["ssh", "instance"], lease: "l1", leaseUntil: 1000 });
+  assert.deepEqual(opened.body, { argv: ["ssh", "instance"], lease: "l1", leaseMs: 1000 });
   assert.deepEqual(calls.shell, [
     {
       ...body,
@@ -179,27 +209,42 @@ test("a deployer's failure is a 502 with its message, and a deployer without she
   assert.equal((await call(plain, "POST", "/admin/shell", { login: "alice", body })).status, 501);
 });
 
-test("a person with sessions:resume lists the repo's sessions and resolves one, with its URL", async () => {
+test("an instance's refusal passes on its status", async () => {
+  const { s } = store();
+  const body = { repo: "acme/api", container: "dev", name: "worktree:busy" };
+  assert.deepEqual(await call(s, "POST", "/admin/shell", { login: "alice", body }), {
+    status: 409,
+    body: { error: "A run is in progress in this worktree." },
+  });
+});
+
+test("a person with sessions:resume lists the repo's sessions, newest first, and resolves one, with its URL", async () => {
   const { s } = store();
   const listed = await call(s, "GET", "/admin/sessions?repo=acme/api", { login: "bob" });
   assert.deepEqual(
     listed.body.sessions.map((r: { id: string; resumable: boolean; url: string }) => [r.id, r.resumable, r.url]),
     [
-      ["k7m2q9", true, "https://router.test/s/k7m2q9"],
       ["new1", false, "https://router.test/s/new1"],
+      ["k7m2q9", true, "https://router.test/s/k7m2q9"],
     ],
   );
   const one = await call(s, "GET", "/admin/sessions/k7m2q9", { login: "bob" });
   assert.equal(one.body.instance, "worktree:issue-1");
-  assert.equal((await call(s, "GET", "/admin/sessions/k7m2q9", { login: "mallory" })).status, 403);
-  assert.equal((await call(s, "GET", "/admin/sessions/nope00", { login: "mallory" })).status, 404);
+  // A session that the person may not resume looks the same as one that doesn't exist.
+  const hidden = await call(s, "GET", "/admin/sessions/k7m2q9", { login: "mallory" });
+  const unknown = await call(s, "GET", "/admin/sessions/nope00", { login: "mallory" });
+  assert.equal(hidden.status, 404);
+  assert.deepEqual(hidden.body, { error: "The hub has no session k7m2q9 that you may resume." });
+  assert.equal(unknown.status, 404);
   assert.equal((await call(s, "GET", "/admin/sessions/nope00")).status, 401);
+  assert.equal((await call(s, "GET", "/admin/sessions/%E0%A4%A", { login: "bob" })).status, 404);
 });
 
 test("resuming a session hands the deployer the session's instance, agent and runtime session, and releasing ends its lease", async () => {
   const { s, calls } = store();
   const opened = await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "bob", body: {} });
   assert.equal(opened.status, 200);
+  assert.deepEqual(opened.body, { argv: ["ssh", "instance"], lease: "l1", leaseMs: 1000, container: "dev", instance: "worktree:issue-1" });
   const { repo, container, name, session } = calls.shell[0]!;
   assert.deepEqual(
     { repo, container, name, session },
@@ -215,9 +260,23 @@ test("resuming a session hands the deployer the session's instance, agent and ru
     },
   );
 
-  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/release", { login: "bob", body: { lease: "l1" } })).status, 200);
+  const held = { lease: "l1", container: "dev", instance: "worktree:issue-1" };
+  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/release", { login: "bob", body: held })).status, 200);
   assert.deepEqual(calls.release, [{ repo: "acme/api", container: "dev", name: "worktree:issue-1", lease: "l1" }]);
-  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "mallory", body: {} })).status, 403);
+  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/release", { login: "bob", body: { lease: "l1" } })).status, 400);
+  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "mallory", body: {} })).status, 404);
+});
+
+test("a resume's renewal and release go to the instance that the lease was opened on, after the session moves", async () => {
+  const { s, calls } = store();
+  await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "bob", body: {} });
+  await s.sessions!.put({ ...session, instance: "worktree:issue-2" });
+  const held = { lease: "l1", container: "dev", instance: "worktree:issue-1" };
+  assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "bob", body: held })).status, 200);
+  assert.equal(calls.shell[1]!.name, "worktree:issue-1");
+  assert.equal(calls.shell[1]!.lease, "l1");
+  await call(s, "POST", "/admin/sessions/k7m2q9/release", { login: "bob", body: held });
+  assert.equal(calls.release[0]!.name, "worktree:issue-1");
 });
 
 test("a session whose runs haven't reported a runtime session can't be resumed yet", async () => {

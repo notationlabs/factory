@@ -69,3 +69,13 @@ test("the footer keeps the runner's text from closing its code spans or cells", 
   assert.match(footer, /\| Model \| `mx` \|/);
   assert.match(footer, /\| Run \| 1 turn \|/);
 });
+
+test("the footer's text outside code spans can't mention anyone or make a link", () => {
+  const footer = replyFooter({
+    session,
+    report: { runtime: "@team [x](https://evil.test)", model: "@m", stats: { modelName: "[Opus](https://evil.test) @alice", version: "@v1" } },
+  });
+  assert.match(footer, /<summary><sub>Opus\(https:\/\/evil\.test\) alice • /);
+  assert.match(footer, /\| Agent \| `coder`, on team x\(https:\/\/evil\.test\) v1 \|/);
+  assert.match(footer, /\| Model \| `@m` \|/);
+});

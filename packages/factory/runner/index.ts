@@ -91,7 +91,7 @@ const RESULT_GRACE_MS = Number(process.env.FACTORY_RESULT_GRACE_MS ?? 30 * 1000)
 const STOP_GRACE_MS = 10 * 1000;
 
 /** The final message with which an agent chooses not to reply. */
-export const NO_REPLY = "[no reply]";
+const NO_REPLY = "[no reply]";
 
 const isNoReply = (text: string) => text.trim() === NO_REPLY;
 
@@ -853,7 +853,8 @@ const progressText = (text: string, ms: number, model?: string) => {
  * "Thinking..." for each part of a thought. While the agent writes no new
  * message, the shown one is posted again every `CLOCK_INTERVAL_MS`, so its
  * clock stays current. `finish` posts the final reply
- * in their place, as the run's last reply unless `done` is false. The first
+ * in their place, as the run's last reply unless `done` is false. With
+ * `silent`, it posts nothing and the router deletes the run's message. The first
  * post replaces the message that the router posted while the run waited for
  * the container, if there is one. A post that the router refuses because it
  * marked the run lost ends the run.
@@ -917,22 +918,13 @@ const replies = (run: Run, lost: AbortController) => {
         model = name;
       },
     } satisfies Progress,
-    finish(text: string, done = true) {
+    finish(text: string, done = true, silent = false) {
       clearTimeout(timer);
       clearTimeout(ticker);
       timer = undefined;
       ticker = undefined;
       pending = undefined;
-      return post(text, done);
-    },
-    /** Ends the run with no reply, and has the router delete the run's message. */
-    silence() {
-      clearTimeout(timer);
-      clearTimeout(ticker);
-      timer = undefined;
-      ticker = undefined;
-      pending = undefined;
-      return post("", true, true);
+      return post(text, done, silent);
     },
   };
 };
@@ -1082,6 +1074,7 @@ const execute = async (entry: Held) => {
   const notes: string[] = [];
   runningNotes = notes;
   let text: string;
+  let silent = false;
   try {
     const result = await perform(run, notes, reply.progress, lost.signal);
     if (result === undefined) {
@@ -1090,7 +1083,8 @@ const execute = async (entry: Held) => {
       text = SKIPPED_NOTE;
     } else if (isNoReply(result)) {
       log({ run: run.id, state: "finished", reply: false, ms: Date.now() - started, ...(notes.length && { notes }) });
-      text = NO_REPLY;
+      text = "";
+      silent = true;
     } else {
       text = result;
       log({ run: run.id, state: "finished", ms: Date.now() - started });
@@ -1103,7 +1097,7 @@ const execute = async (entry: Held) => {
   }
   if (lost.signal.aborted) return log({ run: run.id, state: "stopped", reason: "lost", ms: Date.now() - started });
   try {
-    if (text === NO_REPLY) return await reply.silence();
+    if (silent) return await reply.finish("", true, true);
     const parts = [text || "(The agent finished with no message.)", ...notes.map((note) => `> ${note}`)];
     await reply.finish(parts.join("\n\n"));
   } catch (error) {

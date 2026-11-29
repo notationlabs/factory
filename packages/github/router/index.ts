@@ -237,8 +237,8 @@ const handleOf = (mention: string) => mention.replace(/^@/, "").toLowerCase();
 /** Whether the event's body mentions another agent in the repo's outpost than the one that `mention` names. */
 const mentionsOtherAgent = (event: GithubEvent, mention: string, selectors: Selector[]) => {
   const own = handleOf(mention);
-  const agents = new Set(selectors.flatMap((s) => (s.mention && handleOf(s.mention) !== own ? [handleOf(s.mention)] : [])));
-  return handles(event.body).some((h) => agents.has(h));
+  const agents = new Set(selectors.flatMap((s) => (s.mention ? [handleOf(s.mention)] : [])));
+  return handles(event.body).some((h) => h !== own && agents.has(h));
 };
 
 /** Whether the event's body mentions `mention`. An edit counts only if it newly adds the mention. */

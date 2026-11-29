@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir, tmpdir } from "node:os";
@@ -63,19 +63,29 @@ const SAVE_INTERVAL_MS = Number(process.env.FACTORY_SAVE_INTERVAL_MS ?? 60 * 100
  * earlyoom's options. It stops the process with the highest OOM score once
  * less than 10% of memory is available, and logs a memory report every 60
  * seconds. `-s 100,100` has it act on memory alone, so swap can't delay it
- * until the container thrashes. The agents' processes have a higher OOM
- * score than the runner, so earlyoom stops them first. See
- * `AGENT_OOM_SCORE_ADJ`.
+ * until the container thrashes. See `AGENT_OOM_SCORE_ADJ`.
  */
 const EARLYOOM_ARGS = ["-r", "60", "-s", "100,100"];
 
+/** The runner's OOM score adjustment, which the container's entrypoint can lower as root. */
+const RUNNER_OOM_SCORE_ADJ = (() => {
+  try {
+    return Number(readFileSync("/proc/self/oom_score_adj", "utf8"));
+  } catch {
+    return 0;
+  }
+})();
+
 /**
  * The OOM score adjustment of the agents' processes and the processes they
- * start. The runner keeps 0, so earlyoom and the kernel stop an agent's
- * processes before the runner. A process without privileges can raise its
- * own score, but not lower it.
+ * start. A process without privileges can raise its own score, but not
+ * lower it. When the entrypoint lowered the runner's score, the agents'
+ * processes go back to 0, the same as processes that other users start,
+ * such as Docker's containers. earlyoom then stops whichever process uses
+ * the most memory. Otherwise they go up to 500, so that earlyoom stops them
+ * before the runner.
  */
-const AGENT_OOM_SCORE_ADJ = 500;
+const AGENT_OOM_SCORE_ADJ = RUNNER_OOM_SCORE_ADJ < 0 ? 0 : 500;
 
 /** The longest a run's agent may take. */
 const RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
@@ -1245,4 +1255,6 @@ startEarlyoom();
 setInterval(() => {
   for (const entry of held.values()) void heartbeat(entry);
 }, HEARTBEAT_INTERVAL_MS);
-server.listen(PORT, () => log({ state: "listening", port: PORT }));
+server.listen(PORT, () =>
+  log({ state: "listening", port: PORT, oomScoreAdj: { runner: RUNNER_OOM_SCORE_ADJ, agents: AGENT_OOM_SCORE_ADJ } }),
+);

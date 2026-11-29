@@ -19,9 +19,18 @@ export type ReplyMessage = { id: string; signature: string };
 /**
  * What the runner posts to a run's `reply.url`. With `message`, the reply
  * replaces that message. `done` says that this is the run's last reply, so
- * the router stops watching the run once it posts it.
+ * the router stops watching the run once it posts it. `silent`, with `done`,
+ * says that the agent chose not to reply, so the router posts nothing and
+ * deletes `message`, and `text` is ignored.
  */
-export type Relay = { ticket: ReplyTicket; signature: string; text: string; message?: ReplyMessage; done?: boolean };
+export type Relay = {
+  ticket: ReplyTicket;
+  signature: string;
+  text: string;
+  message?: ReplyMessage;
+  done?: boolean;
+  silent?: boolean;
+};
 
 /**
  * What the router answers to a `Relay`: the message that the reply posted or

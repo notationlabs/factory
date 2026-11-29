@@ -124,9 +124,10 @@ interface ChannelBase<E> {
   /**
    * Shows on the delivery's post that a run is starting for it, such as with
    * GitHub's 👀 reaction. `selectors` are those of the triggers that start
-   * runs for it.
+   * runs for it, and `all` are those of all the outpost's triggers on the
+   * provider's connections for the delivery's scope, as `match` gets them.
    */
-  acknowledge?(delivery: Delivery<E>, selectors: unknown[]): Promise<void>;
+  acknowledge?(delivery: Delivery<E>, selectors: unknown[], all: unknown[]): Promise<void>;
   /**
    * Shows that the delivery's post has been answered, once a run's last
    * reply or failure notice is posted, such as by removing GitHub's 👀
@@ -139,6 +140,8 @@ interface ChannelBase<E> {
    * Resolves to the id of the message it posted or replaced.
    */
   reply?(thread: unknown, text: string, message?: string): Promise<string | undefined>;
+  /** Deletes `message`, a message that an earlier reply to the thread posted. A message that's gone already is no error. */
+  remove?(thread: unknown, message: string): Promise<void>;
   /** For a code host's channel: a short-lived token for `repo`, with only `permissions`. */
   token?(repo: string, permissions: Record<string, "read" | "write">): Promise<string>;
   /** For a code host's channel: every repo that the hub can read, as `owner/name`. */

@@ -13,8 +13,8 @@ import { appJwt } from "./app-jwt.ts";
 import { signIn, signInUrl } from "./operators.ts";
 import {
   addLabels,
-  collaborators,
   comment,
+  deleteComment,
   installedRepos,
   type IssueComment,
   issueComments,
@@ -22,6 +22,7 @@ import {
   PUSH_ROLES,
   reactEyes,
   readDir,
+  removeLabel,
   repoToken,
   roles,
   sourceChanges,
@@ -70,12 +71,6 @@ export type GithubEvent = {
   /** The body before an edit. The same as `body` when an edit didn't change it. */
   before: string;
   labels: string[];
-  /**
-   * The lowercased logins that a new comment mentions and that are
-   * collaborators on the repo, or the issue's author. Missing if GitHub
-   * couldn't say, and then every mention counts.
-   */
-  addressed?: string[];
 };
 
 type Post = {
@@ -238,22 +233,13 @@ const NOT_MENTIONS = /```[\s\S]*?(?:```|(?![\s\S]))|`[^`\n]*`|^>.*$/gm;
 /** The lowercased handles that `body` mentions, without the `@`, outside code and quotes. */
 const handles = (body: string) => (body.replace(NOT_MENTIONS, "").match(HANDLE) ?? []).map((h) => h.slice(1).toLowerCase());
 
-const isTeam = (handle: string) => handle.includes("/");
-
 const handleOf = (mention: string) => mention.replace(/^@/, "").toLowerCase();
 
-/**
- * Whether the event's body is addressed to someone other than `mention`:
- * another agent in the repo's outpost, or a collaborator on the repo.
- * Without `addressed`, any handle that isn't a team counts.
- */
-const addressedToOther = (event: GithubEvent, mention: string, selectors: Selector[]) => {
+/** Whether the event's body mentions another agent in the repo's outpost than the one that `mention` names. */
+const mentionsOtherAgent = (event: GithubEvent, mention: string, selectors: Selector[]) => {
   const own = handleOf(mention);
   const agents = new Set(selectors.flatMap((s) => (s.mention && handleOf(s.mention) !== own ? [handleOf(s.mention)] : [])));
-  const { addressed } = event;
-  return handles(event.body).some(
-    (h) => agents.has(h) || (h !== own && !isTeam(h) && (!addressed || addressed.includes(h))),
-  );
+  return handles(event.body).some((h) => agents.has(h));
 };
 
 /** Whether the event's body mentions `mention`. An edit counts only if it newly adds the mention. */
@@ -264,10 +250,10 @@ const selects = (selector: Selector, event: GithubEvent, selectors: Selector[]) 
   if (!selector.actions.includes(event.action)) return false;
   if (selector.labels?.some((l) => !hasLabel(event.labels, l))) return false;
   if (selector.mention && !newlyMentions(event, selector.mention)) {
-    // On an issue with the listen label, a new comment matches without the mention, unless it's addressed to someone else. Edits don't.
+    // On an issue with the listen label, a new comment matches without the mention, unless it mentions another agent. Edits don't.
     const label = listenLabel(selector);
     const listening =
-      event.action === "created" && label !== undefined && hasLabel(event.labels, label) && !addressedToOther(event, selector.mention, selectors);
+      event.action === "created" && label !== undefined && hasLabel(event.labels, label) && !mentionsOtherAgent(event, selector.mention, selectors);
     if (!listening) return false;
   }
   return true;
@@ -320,33 +306,6 @@ const resolveRoles = async (token: () => Promise<string>, repo: string, authors:
   }
 };
 
-/** The most logins that `resolveAddressed` checks in one comment. A comment with more, such as a pasted log, gets no `addressed`. */
-const MAX_ADDRESSED_CHECKS = 20;
-
-/**
- * Sets `addressed` on a new comment on a labelled issue, since only such a
- * comment can match a listen label without its mention. Team handles are
- * left out, so a package such as `@scope/pkg` doesn't count. The issue's
- * author counts without a check.
- */
-const resolveAddressed = async (
-  token: () => Promise<string>,
-  repo: string,
-  event: GithubEvent,
-  issueAuthor: string | undefined,
-) => {
-  if (event.action !== "created" || event.labels.length === 0) return;
-  const author = issueAuthor?.toLowerCase();
-  const logins = [...new Set(handles(event.body).filter((h) => !isTeam(h) && h !== author))];
-  if (logins.length > MAX_ADDRESSED_CHECKS) return;
-  try {
-    const found = await collaborators(token, repo, logins);
-    event.addressed = author && handles(event.body).includes(author) ? [author, ...found] : found;
-  } catch (error) {
-    console.log(JSON.stringify({ state: "mention check failed", repo, error: error instanceof Error ? error.message : String(error) }));
-  }
-};
-
 /** One GitHub App's webhook. A delivery's scope is its repo. */
 export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
   const appId = ctx.value(CHANNEL_VALUES.appId);
@@ -378,11 +337,7 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       if (String(post?.performed_via_github_app?.id ?? "") === appId) {
         return { status: "ignored", reason: "posted by this App" };
       }
-      const token = metadataToken(await auth(), repo);
-      await Promise.all([
-        resolveRoles(token, repo, [data.author, ...(data.actor ? [data.actor] : [])]),
-        resolveAddressed(token, repo, data, payload.issue?.user?.login),
-      ]);
+      await resolveRoles(metadataToken(await auth(), repo), repo, [data.author, ...(data.actor ? [data.actor] : [])]);
       return {
         status: "accepted",
         delivery: {
@@ -445,17 +400,23 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       return threadMessages(await auth(), thread as Thread);
     },
 
-    async acknowledge(delivery, selectors) {
+    async acknowledge(delivery, selectors, all) {
       const payload = delivery.payload as Payload;
       const a = await auth();
-      const labels = new Set<string>();
-      for (const s of selectors as Selector[]) {
-        const label = listenLabel(s);
-        if (label && !hasLabel(delivery.data.labels, label)) labels.add(label);
-      }
+      const starting = selectors as Selector[];
+      const kept = starting.flatMap((s) => listenLabel(s) ?? []);
+      const added = [...new Set(kept.filter((l) => !hasLabel(delivery.data.labels, l)))];
+      // A mention that starts a run moves listening to the agents it starts.
+      const mentioned = starting.some((s) => s.mention && newlyMentions(delivery.data, s.mention));
+      const removed = mentioned
+        ? [...new Set((all as Selector[]).flatMap((s) => listenLabel(s) ?? []))].filter(
+            (l) => !hasLabel(kept, l) && hasLabel(delivery.data.labels, l),
+          )
+        : [];
       await Promise.all([
         reactEyes(a, delivery.repo, { issue: payload.issue.number, comment: payload.comment?.id }),
-        labels.size ? addLabels(a, delivery.repo, payload.issue.number, [...labels]) : undefined,
+        added.length ? addLabels(a, delivery.repo, payload.issue.number, added) : undefined,
+        ...removed.map((l) => removeLabel(a, delivery.repo, payload.issue.number, l)),
       ]);
     },
 
@@ -469,6 +430,11 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       const body = agent ? `${agentMarker(agent)}\n${text}` : text;
       const replace = message === undefined ? undefined : Number(message);
       return String(await comment(await auth(), repo, issue, body, Number.isInteger(replace) ? replace : undefined));
+    },
+
+    async remove(thread, message) {
+      const id = Number(message);
+      if (Number.isInteger(id)) await deleteComment(await auth(), (thread as Thread).repo, id);
     },
 
     async token(repo, permissions) {

@@ -81,36 +81,6 @@ export const roles = async (token: string, repo: string, logins: string[]) => {
   return new Map(await Promise.all(logins.map(async (login) => [login, await role(login)] as const)));
 };
 
-/** How long `collaborators` keeps each answer. A collaborator added or removed in that time isn't noticed yet. */
-const COLLABORATOR_TTL_MS = 10 * 60 * 1000;
-
-const collaboratorCache = new Map<string, { collaborator: boolean; expires: number }>();
-
-/**
- * The logins among `logins` that are collaborators on `repo`, including org
- * members with access. It keeps each answer for `COLLABORATOR_TTL_MS`, so it
- * asks GitHub only about logins it hasn't seen recently, and only then calls
- * `token`.
- */
-export const collaborators = async (token: () => Promise<string>, repo: string, logins: string[]) => {
-  const now = Date.now();
-  for (const [key, { expires }] of collaboratorCache) if (expires <= now) collaboratorCache.delete(key);
-  const key = (login: string) => `${repo}:${login}`.toLowerCase();
-  const unknown = logins.filter((login) => !collaboratorCache.has(key(login)));
-  if (unknown.length) {
-    const t = await token();
-    await Promise.all(
-      unknown.map(async (login) => {
-        const path = `/repos/${repo}/collaborators/${encodeURIComponent(login)}`;
-        const response = await github("GET", path, t);
-        if (response.status !== 404) await ok(response, `GET ${path}`);
-        collaboratorCache.set(key(login), { collaborator: response.status === 204, expires: now + COLLABORATOR_TTL_MS });
-      }),
-    );
-  }
-  return logins.filter((login) => collaboratorCache.get(key(login))?.collaborator);
-};
-
 /**
  * The files under `dir` in `repo` at `ref`, or at the default branch's head:
  * 1. Resolves the ref to a commit and its tree.
@@ -262,6 +232,14 @@ export const comment = async (auth: AppAuth, repo: string, issue: number, body: 
   return ((await response.json()) as { id: number }).id;
 };
 
+/** Deletes a comment. A comment that's gone already is no error. */
+export const deleteComment = async (auth: AppAuth, repo: string, id: number) => {
+  const token = await repoToken(auth, repo, { issues: "write" });
+  const path = `/repos/${repo}/issues/comments/${id}`;
+  const response = await github("DELETE", path, token);
+  if (response.status !== 404) await ok(response, `DELETE ${path}`);
+};
+
 /** Reacts with 👀 to a comment, or to an issue's opening post if there's no `comment`. */
 export const reactEyes = async (auth: AppAuth, repo: string, target: { issue: number; comment?: number }) => {
   const token = await repoToken(auth, repo, { issues: "write" });
@@ -293,6 +271,14 @@ export const addLabels = async (auth: AppAuth, repo: string, issue: number, labe
   const token = await repoToken(auth, repo, { issues: "write" });
   const path = `/repos/${repo}/issues/${issue}/labels`;
   await ok(await github("POST", path, token, { body: { labels } }), `POST ${path}`);
+};
+
+/** Removes a label from an issue or a pull request. A label that the issue doesn't have is no error. */
+export const removeLabel = async (auth: AppAuth, repo: string, issue: number, label: string) => {
+  const token = await repoToken(auth, repo, { issues: "write" });
+  const path = `/repos/${repo}/issues/${issue}/labels/${encodeURIComponent(label)}`;
+  const response = await github("DELETE", path, token);
+  if (response.status !== 404) await ok(response, `DELETE ${path}`);
 };
 
 const fullNames = (repos: { full_name: string }[] | undefined) => (repos ?? []).map((r) => r.full_name);

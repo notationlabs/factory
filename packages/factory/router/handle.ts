@@ -565,8 +565,7 @@ const answered = (channel: RemoteChannel, delivery: Delivery<unknown>, run: stri
  *    the lost notice.
  * 4. With `silent`, posts nothing and deletes `message`, which holds the
  *    run's progress or the router's waiting message. If the channel can't
- *    delete it, it replaces it with `SILENT_NOTE`. Then it goes on as for
- *    `done`.
+ *    delete it, it replaces it with `SILENT_NOTE`.
  */
 const relay = async (request: Request, store: RouterStore) => {
   const found = await ticketed<Relay>(request, store);
@@ -587,13 +586,13 @@ const relay = async (request: Request, store: RouterStore) => {
     return json(409, { error: "the router marked the run lost", lost: true });
   }
   const id = silent === true ? await removeReply(channel, ticket.thread, message?.id, run) : await channel.reply(ticket.thread, text, message?.id);
-  const beat = done === true || silent === true ? { done: true } : typeof id === "string" ? { message: id, reply: true } : undefined;
+  const beat = done === true ? { done: true } : typeof id === "string" ? { message: id, reply: true } : undefined;
   if (named && beat) {
     // The reply is posted, so answer 200 even if the heartbeat or the answered call fails.
     await store.inbox.heartbeat(ticket.connection, delivery, run, beat).catch((error) => {
       console.error(JSON.stringify({ run, relay: "heartbeat failed", error: String(error) }));
     });
-    if ((done === true || silent === true) && record) await answered(channel, record.delivery, run);
+    if (done === true && record) await answered(channel, record.delivery, run);
   }
   const result: RelayResult = { ok: true };
   if (typeof id === "string") result.message = { id, signature: await signMessage(rootKey, signature, id) };

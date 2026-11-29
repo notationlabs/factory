@@ -86,10 +86,10 @@ export default class ChannelWorker extends WorkerEntrypoint<Env> {
     await channel(context(this.env)).answered?.(delivery);
   }
 
-  reply(thread: unknown, text: string, message?: string) {
+  reply(thread: unknown, text: string, message?: string, footer?: string) {
     const { reply } = channel(context(this.env));
     if (!reply) throw new Error("This connection's channel can't reply.");
-    return reply(thread, text, message);
+    return reply(thread, text, message, footer);
   }
 
   async remove(thread: unknown, message: string) {
@@ -126,5 +126,11 @@ export default class ChannelWorker extends WorkerEntrypoint<Env> {
     const { canTrigger } = channel(context(this.env));
     if (!canTrigger) throw new Error("This connection's channel can't check who may trigger an agent.");
     return canTrigger(selector, delivery, person);
+  }
+
+  matchRole(who: unknown, person: Operator, repos: string[]) {
+    const { matchRole } = channel(context(this.env));
+    if (!matchRole) throw new Error("This connection's channel can't check roles.");
+    return matchRole(who, person, repos);
   }
 }

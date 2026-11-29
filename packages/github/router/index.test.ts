@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 import type { Delivery } from "@notation/factory/router";
+import { forgetMemberships } from "./membership.ts";
 import { channel as github, type GithubEvent, mentions, verifySignature, webhookSecret } from "./index.ts";
 
 const encode = (s: string) => new TextEncoder().encode(s);
@@ -112,23 +113,23 @@ const selector = (over: object = {}) => ({
   ...over,
 });
 
-test("from allows a listed user, and a collaborator who can push", () => {
-  assert.deepEqual(channel.match(selector(), delivery({}), []), { result: "allowed" });
+test("from allows a listed user, and a collaborator who can push", async () => {
+  assert.deepEqual(await channel.match(selector(), delivery({}), []), { result: "allowed" });
   assert.deepEqual(
-    channel.match(selector(), delivery({ author: { login: "bob", bot: false, write: false } }), []),
+    await channel.match(selector(), delivery({ author: { login: "bob", bot: false, write: false } }), []),
     { result: "denied" },
   );
   const collaborators = selector({ from: { kind: "collaborators" } });
   assert.deepEqual(
-    channel.match(collaborators, delivery({ author: { login: "bob", bot: false, write: true } }), []),
+    await channel.match(collaborators, delivery({ author: { login: "bob", bot: false, write: true } }), []),
     { result: "allowed" },
   );
 });
 
-test("bots never match, even with write access", () => {
+test("bots never match, even with write access", async () => {
   const collaborators = selector({ from: { kind: "collaborators" } });
   const bot = { login: "renovate[bot]", bot: true, write: true };
-  assert.deepEqual(channel.match(collaborators, delivery({ author: bot }), []), { result: "denied" });
+  assert.deepEqual(await channel.match(collaborators, delivery({ author: bot }), []), { result: "denied" });
 });
 
 test("receive marks bot authors", async () => {
@@ -139,48 +140,40 @@ test("receive marks bot authors", async () => {
   assert.deepEqual(data.author, { login: "dependabot[bot]", bot: true, write: false });
 });
 
-test("a team in from leaves a check for the router to make", () => {
-  const team = selector({ from: [{ kind: "team", slug: "acme/core" }] });
-  assert.deepEqual(
-    channel.match(team, delivery({ author: { login: "bob", bot: false, write: false } }), []),
-    { result: "check", sets: [{ kind: "team", slug: "acme/core" }] },
-  );
-});
-
-test("labels must all be on the issue, in any case", () => {
+test("labels must all be on the issue, in any case", async () => {
   const labelled = selector({ labels: ["bug", "p1"] });
-  assert.equal(channel.match(labelled, delivery({ labels: ["bug"] }), []), undefined);
-  assert.ok(channel.match(labelled, delivery({ labels: ["bug", "P1"] }), []));
+  assert.equal(await channel.match(labelled, delivery({ labels: ["bug"] }), []), undefined);
+  assert.ok(await channel.match(labelled, delivery({ labels: ["bug", "P1"] }), []));
 });
 
-test("an edit matches only if it newly adds the mention", () => {
+test("an edit matches only if it newly adds the mention", async () => {
   const edit = (before: string) => delivery({ action: "edited", before });
-  assert.ok(channel.match(selector(), edit("fix"), []));
-  assert.equal(channel.match(selector(), edit("@claude fix"), []), undefined);
+  assert.ok(await channel.match(selector(), edit("fix"), []));
+  assert.equal(await channel.match(selector(), edit("@claude fix"), []), undefined);
 });
 
-test("on an issue with the listen label, a new comment matches without the mention", () => {
+test("on an issue with the listen label, a new comment matches without the mention", async () => {
   const comment = (labels: string[]) => delivery({ body: "and the tests", before: "and the tests", labels });
-  assert.equal(channel.match(selector(), comment([]), []), undefined);
-  assert.ok(channel.match(selector(), comment(["claude:listening"]), []));
-  assert.ok(channel.match(selector({ listen: "agent" }), comment(["Agent"]), []));
-  assert.equal(channel.match(selector({ listen: false }), comment(["claude:listening"]), []), undefined);
-  assert.equal(channel.match(selector(), delivery({ action: "edited", body: "fix", before: "fixx", labels: ["claude:listening"] }), []), undefined);
-  assert.ok(channel.match(selector(), delivery({ labels: ["claude:listening"] }), []));
+  assert.equal(await channel.match(selector(), comment([]), []), undefined);
+  assert.ok(await channel.match(selector(), comment(["claude:listening"]), []));
+  assert.ok(await channel.match(selector({ listen: "agent" }), comment(["Agent"]), []));
+  assert.equal(await channel.match(selector({ listen: false }), comment(["claude:listening"]), []), undefined);
+  assert.equal(await channel.match(selector(), delivery({ action: "edited", body: "fix", before: "fixx", labels: ["claude:listening"] }), []), undefined);
+  assert.ok(await channel.match(selector(), delivery({ labels: ["claude:listening"] }), []));
 });
 
-test("on an issue with the listen label, a comment that mentions another agent doesn't match", () => {
+test("on an issue with the listen label, a comment that mentions another agent doesn't match", async () => {
   const comment = (body: string) => delivery({ body, before: body, labels: ["claude:listening"] });
   const both = [selector(), selector({ mention: "@droid" })];
-  assert.equal(channel.match(selector(), comment("@droid do it"), both), undefined);
-  assert.equal(channel.match(selector(), comment("ask @Droid to do it"), both), undefined);
-  assert.ok(channel.match(selector(), comment("@droid do it"), [selector()]));
-  assert.ok(channel.match(selector(), comment("what do you think, @bob?"), both));
-  assert.ok(channel.match(selector(), comment("@bob can change it"), both));
-  assert.ok(channel.match(selector(), comment("@Claude and @claude again"), both));
-  assert.ok(channel.match(selector(), comment("fix the `@droid` docs"), both));
-  assert.ok(channel.match(selector(), comment("> @droid said x\n\nplease do it"), both));
-  assert.ok(channel.match(selector(), comment("ping @droid/core"), both));
+  assert.equal(await channel.match(selector(), comment("@droid do it"), both), undefined);
+  assert.equal(await channel.match(selector(), comment("ask @Droid to do it"), both), undefined);
+  assert.ok(await channel.match(selector(), comment("@droid do it"), [selector()]));
+  assert.ok(await channel.match(selector(), comment("what do you think, @bob?"), both));
+  assert.ok(await channel.match(selector(), comment("@bob can change it"), both));
+  assert.ok(await channel.match(selector(), comment("@Claude and @claude again"), both));
+  assert.ok(await channel.match(selector(), comment("fix the `@droid` docs"), both));
+  assert.ok(await channel.match(selector(), comment("> @droid said x\n\nplease do it"), both));
+  assert.ok(await channel.match(selector(), comment("ping @droid/core"), both));
 });
 
 test("the default listen label is cut to GitHub's 50 characters", async () => {
@@ -194,7 +187,7 @@ test("the default listen label is cut to GitHub's 50 characters", async () => {
   });
 });
 
-test("mentions match as GitHub does", () => {
+test("mentions match as GitHub does", async () => {
   assert.equal(mentions("@Claude please", "@claude"), true);
   assert.equal(mentions("hi (@claude)", "@claude"), true);
   assert.equal(mentions("@claude.", "@claude"), true);
@@ -226,20 +219,35 @@ const withGithub = async (
     issue = {},
     comments = [],
     deleted = [],
+    teams = {},
   }: {
     roles?: Record<string, string>;
     issue?: object;
     comments?: object[];
     deleted?: number[];
+    /** Each team's members, as `org/team`, and their membership's state. */
+    teams?: Record<string, Record<string, string>>;
   },
-  body: (posted: string[], writes: [string, string, unknown][], checks: string[]) => Promise<void>,
+  body: (posted: string[], writes: [string, string, unknown][], checks: string[], calls: string[]) => Promise<void>,
 ) => {
+  const calls: string[] = [];
   const posted: string[] = [];
   const checks: string[] = [];
   const writes: [string, string, unknown][] = [];
   const realFetch = globalThis.fetch;
+  forgetMemberships();
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
+    calls.push(url.pathname);
+    const membership = url.pathname.match(/^\/orgs\/([^/]+)\/teams\/([^/]+)\/memberships\/([^/]+)$/);
+    if (membership) {
+      const state = teams[`${membership[1]}/${membership[2]}`]?.[decodeURIComponent(membership[3]!)];
+      return state ? Response.json({ state }) : new Response("Not Found", { status: 404 });
+    }
+    if (url.pathname.startsWith("/orgs/") && url.pathname.endsWith("/installation")) {
+      const org = url.pathname.split("/")[2]!;
+      return Object.keys(teams).some((t) => t.startsWith(`${org}/`)) ? Response.json({ id: 2 }) : new Response("Not Found", { status: 404 });
+    }
     if (url.pathname.endsWith("/installation")) return Response.json({ id: 1 });
     if (url.pathname.endsWith("/access_tokens")) {
       checks.push("token");
@@ -269,7 +277,7 @@ const withGithub = async (
     return new Response("Not Found", { status: 404 });
   }) as typeof fetch;
   try {
-    await body(posted, writes, checks);
+    await body(posted, writes, checks, calls);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -340,11 +348,11 @@ test("an issue event that posts no message needs both the person who acted and t
     const delivery = await accepted("issues", labeled({ login: "carol" }));
     assert.deepEqual(delivery.data.author, { login: "bob", bot: false, role: "write", write: true });
     assert.deepEqual(delivery.data.actor, { login: "carol", bot: false, role: "write", write: true });
-    assert.deepEqual(channel.match(select, delivery, []), { result: "allowed" });
-    assert.deepEqual(channel.match(select, await accepted("issues", labeled({ login: "eve" })), []), { result: "denied" });
+    assert.deepEqual(await channel.match(select, delivery, []), { result: "allowed" });
+    assert.deepEqual(await channel.match(select, await accepted("issues", labeled({ login: "eve" })), []), { result: "denied" });
   });
   await withGithub({ roles: { carol: "write" } }, async () => {
-    assert.deepEqual(channel.match(select, await accepted("issues", labeled({ login: "carol" })), []), { result: "denied" });
+    assert.deepEqual(await channel.match(select, await accepted("issues", labeled({ login: "carol" })), []), { result: "denied" });
   });
 });
 
@@ -487,4 +495,70 @@ test("canTrigger checks a signed-in person against the trigger's from, with thei
     assert.equal(await keyed.canTrigger!(both, d, { login: "dave", id: "3" }), false);
     assert.equal(await keyed.canTrigger!(selector({ from: { kind: "team", slug: "acme/devs" } }), d, { login: "alice", id: "1" }), false);
   });
+});
+
+const person = (login: string, id = "1") => ({ login, id });
+
+test("a team in from lets in its active members, and asks GitHub at most once a minute", async () => {
+  await withGithub({ teams: { "acme/core": { bob: "active", carol: "pending" } } }, async (_, __, ___, calls) => {
+    const team = selector({ from: [{ kind: "team", slug: "acme/core" }] });
+    const by = (login: string) => delivery({ author: { login, bot: false, write: false } });
+    assert.deepEqual(await keyed.match(team, by("bob"), []), { result: "allowed" });
+    assert.deepEqual(await keyed.match(team, by("carol"), []), { result: "denied" });
+    assert.deepEqual(await keyed.match(team, by("dave"), []), { result: "denied" });
+    const asked = calls.filter((c) => c.includes("/memberships/")).length;
+    assert.deepEqual(await keyed.match(team, by("bob"), []), { result: "allowed" });
+    assert.equal(calls.filter((c) => c.includes("/memberships/")).length, asked);
+    // An org where the App isn't installed has no members that the App can see.
+    const other = selector({ from: [{ kind: "team", slug: "other/core" }] });
+    assert.deepEqual(await keyed.match(other, by("bob"), []), { result: "denied" });
+    assert.equal(await keyed.canTrigger!(team, by("bob"), person("bob")), true);
+  });
+});
+
+test("a user in from matches by account id, whatever the login", async () => {
+  const byId = selector({ from: { kind: "user", id: 42 } });
+  assert.deepEqual(await channel.match(byId, delivery({ author: { login: "renamed", id: 42, bot: false, write: false } }), []), { result: "allowed" });
+  assert.deepEqual(await channel.match(byId, delivery({ author: { login: "alice", id: 7, bot: false, write: false } }), []), { result: "denied" });
+});
+
+test("receive keeps the author's account id", async () => {
+  const withId = { ...commentPayload, comment: { ...commentPayload.comment, user: { login: "alice", id: 42 } } };
+  await withGithub({}, async () => {
+    assert.equal((await accepted("issue_comment", withId)).data.author.id, 42);
+  });
+});
+
+test("matchRole matches a user by login or id, and a team's active member, on every repo", async () => {
+  await withGithub({ teams: { "acme/core": { bob: "active" } } }, async () => {
+    const all = { all: true, repos: [] };
+    assert.deepEqual(await keyed.matchRole!({ kind: "user", login: "Alice" }, person("alice"), ["acme/api"]), all);
+    assert.deepEqual(await keyed.matchRole!([{ kind: "user", id: 7 }], person("renamed", "7"), []), all);
+    assert.deepEqual(await keyed.matchRole!([{ kind: "team", slug: "acme/core" }], person("bob"), []), all);
+    assert.deepEqual(await keyed.matchRole!([{ kind: "team", slug: "acme/core" }], person("carol"), []), { all: false, repos: [] });
+  });
+});
+
+test("matchRole with collaborators matches the repos where the person can push", async () => {
+  await withGithub({ roles: { carol: "write" } }, async () => {
+    const found = await keyed.matchRole!({ kind: "collaborators" }, person("carol"), ["acme/api", "acme/web"]);
+    assert.equal(found.all, false);
+    assert.deepEqual(found.repos.sort(), ["acme/api", "acme/web"]);
+    assert.deepEqual(await keyed.matchRole!({ kind: "collaborators" }, person("dave"), ["acme/api"]), { all: false, repos: [] });
+  });
+});
+
+test("matchRole throws GitHub's error if a check failed and nothing matched", async () => {
+  const realFetch = globalThis.fetch;
+  forgetMemberships();
+  globalThis.fetch = (async () => new Response("down", { status: 500 })) as typeof fetch;
+  try {
+    await assert.rejects(keyed.matchRole!([{ kind: "team", slug: "acme/core" }], person("bob"), []), /500/);
+    assert.deepEqual(await keyed.matchRole!([{ kind: "team", slug: "acme/core" }, { kind: "user", login: "bob" }], person("bob"), []), {
+      all: true,
+      repos: [],
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

@@ -48,6 +48,8 @@ export type OutpostCliConfig = {
   repo?: string;
   /** The ID of the hub's GitHub App for each GitHub connection that `.factory/infra.ts` uses, by connection name. */
   githubApps?: Record<string, number>;
+  /** The URL of the hub's router, which `factory container ssh` and `resume` call. Without it, they ask each hub that you've signed in to. */
+  hub?: string;
 };
 
 /** Reads the default export of the config file at `file`, if there is one. */

@@ -82,4 +82,55 @@ Bind platform secrets and runner endpoints before starting each container, witho
 
 Also inject every `Account` secret under its declared variable name, plus matching `OutpostSecret` entries filtered with `allowsRepo`. Start a run by posting its signed `Run` payload to the container.
 
+### Container access
+
+A deployer can implement three optional methods on `RemoteDeployer`, for `factory container ssh` and `factory container resume`. The router checks the person's roles before it calls them. On a deployer without them, the router answers 501.
+
+```ts
+type Instance = {
+  repo: string;
+  container: string;
+  /** `worktree:<branch>` or `scratch:<conversation>`. */
+  name: string;
+  running: boolean;
+};
+
+type ShellRequest = Omit<Instance, "running"> & {
+  /** Runs this instead of an interactive shell. */
+  command?: string[];
+  /** For `resume`: restores this session's transcript, and holds the worktree. */
+  session?: { conversation: string; agent: { id: string; runtime: string } & Record<string, unknown>; runtimeSession: string };
+  /** The lease that an earlier answer gave, which this request renews. */
+  lease?: string;
+  /** What a run in the instance would get. */
+  runtimes: string[];
+  files: Record<string, string | Record<string, unknown>>;
+  cloneToken: string;
+  tokens: { policy: string; repo: string; token: string }[];
+};
+
+type ShellAccess = {
+  /** What the CLI runs on the user's machine, attached to the terminal. */
+  argv: string[];
+  env?: Record<string, string>;
+  lease: string;
+  /** How long the lease keeps the instance awake, in ms from when the CLI gets the answer. */
+  leaseMs: number;
+  notes?: string[];
+};
+
+/** The instance refused the connection. The router answers with `refused` as the status. */
+type ShellRefusal = { refused: 409 | 422; error: string };
+
+instances?(repo: string, container: string): Promise<Instance[]>;
+shell?(request: ShellRequest): Promise<ShellAccess | ShellRefusal | "lapsed">;
+release?(request: ReleaseRequest): Promise<void>;
+```
+
+- `instances` lists the instances that have taken a run, and whether each one runs now.
+- `shell` wakes the instance with the same credentials as a run, restores its worktree, keeps it awake for `leaseMs`, and says how to connect. `leaseMs` is a duration, so the CLI's clock doesn't have to agree with yours. The router adds the container's runtimes and files, a clone token and the policy tokens, and for a resume, the session's agent config and the runtime's session ID. Resolve to `"lapsed"` for a renewal of a lease that the instance no longer has, and the router answers 410, so the CLI ends the connection. Resolve to a `ShellRefusal` when the runner refuses the attach with 409, because a run or another session uses the worktree, or 422, because the runtime has no interactive interface. Throw an error with a message for the person, such as when the container has no free instance.
+- `release` ends a lease when the CLI disconnects. For a resume, save the worktree and the transcript first.
+
+The runner does the work inside the container. Post an `Attach` to the runner's `POST /attach`, with `renew: true` for a renewal, and a `Release` to `POST /release`, and keep the container awake while `GET /status` answers `leases` above 0. See [Container Access](../internals/container-access.md).
+
 The router marks a run lost if it gets no heartbeat for 5 minutes, counting from the first heartbeat. If your deployer holds a run while its container starts, post a heartbeat to `run.reply.heartbeat` when you take the run, and then every minute until the runner has it. If you can't deliver the run, send the failure reply with `done: true`.

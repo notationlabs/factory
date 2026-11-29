@@ -11,6 +11,8 @@ import {
   type RepoDeploy,
   type RouterConfig,
   type RouterStore,
+  type SessionRecord,
+  type SessionStore,
 } from "@notation/factory/router";
 import type { DeliveryInbox } from "./inbox.ts";
 import type { RepoSync } from "./repo-sync.ts";
@@ -109,6 +111,41 @@ const deploys = (env: RouterEnv): DeployLog => {
   };
 };
 
+/** The KV prefix of each session's record, as `sessions/<session ID>`. */
+export const SESSIONS_PREFIX = "sessions/";
+
+/** The KV prefix of each repo's list of its sessions, as `session-repos/<repo>/<session ID>`. */
+export const SESSION_REPOS_PREFIX = "session-repos/";
+
+/**
+ * How long KV keeps a session's record and its list entry after they were
+ * last written, in seconds. Each dispatch writes them again, so a session
+ * that has had no run for 30 days is forgotten.
+ */
+export const SESSION_TTL_S = 30 * 24 * 60 * 60;
+
+const sessionRepoPrefix = (repo: string) => `${SESSION_REPOS_PREFIX}${repo.toLowerCase()}/`;
+
+const sessions = (env: RouterEnv): SessionStore => {
+  const kv = env.FACTORY_KV;
+  const get = async (id: string) => ((await kv.get(`${SESSIONS_PREFIX}${id}`, "json")) ?? undefined) as SessionRecord | undefined;
+  return {
+    get,
+    put: async (record) => {
+      const options = { expirationTtl: SESSION_TTL_S };
+      await Promise.all([
+        kv.put(`${SESSIONS_PREFIX}${record.id}`, JSON.stringify(record), options),
+        kv.put(`${sessionRepoPrefix(record.repo)}${record.id}`, "1", options),
+      ]);
+    },
+    list: async (repo) => {
+      const prefix = sessionRepoPrefix(repo);
+      const records = await Promise.all((await listKeys(kv, prefix)).map((key) => get(key.slice(prefix.length))));
+      return records.filter((record): record is SessionRecord => record?.repo.toLowerCase() === repo.toLowerCase());
+    },
+  };
+};
+
 /** The router's store, which the router Worker and the inbox's objects share. */
 export const routerStore = async (env: RouterEnv, background?: (task: Promise<unknown>) => void): Promise<RouterStore> => ({
   config: ((await env.FACTORY_KV.get("config", "json")) ?? {}) as Partial<RouterConfig>,
@@ -121,6 +158,7 @@ export const routerStore = async (env: RouterEnv, background?: (task: Promise<un
   syncKey: async () => env.FACTORY_SYNC_KEY?.get(),
   inbox: inbox(env),
   deploys: deploys(env),
+  sessions: sessions(env),
   queueDeploys: (changes) => env.REPO_SYNC.get(env.REPO_SYNC.idFromName("sync")).start(changes),
   ...(background && { background }),
 });

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { imageSource, instanceType } from "./outpost-source.ts";
+import * as v from "valibot";
+import { AuthorizedKeySchema } from "./outpost-settings.ts";
+import { imageSource, instanceType, sshConfig } from "./outpost-source.ts";
 
 const DOCKERFILE = "FROM oven/bun:1-debian\nRUN apt-get install -y git\n";
 const accounts = { claude: { setup: "install claude\n" }, droid: { setup: "install droid\n" } };
@@ -82,4 +84,19 @@ test("a container with a custom size under Cloudflare's minimum fails its deploy
     () => instanceType({ ...container, instanceType: { vcpu: 1, memoryMib: 128, diskMb: 4000 } }),
     /memoryMib 256, and the container asks for 128/,
   );
+});
+
+test("SSH is on only with authorized keys, which wrangler.json takes as name and public_key", () => {
+  assert.deepEqual(sshConfig(), {});
+  assert.deepEqual(sshConfig([{ name: "alice", publicKey: "ssh-ed25519 AAAAC3Nz alice@laptop" }]), {
+    ssh: { enabled: true },
+    authorized_keys: [{ name: "alice", public_key: "ssh-ed25519 AAAAC3Nz alice@laptop" }],
+  });
+});
+
+test("an authorized key must be an ssh-ed25519 key", () => {
+  assert.ok(v.safeParse(AuthorizedKeySchema, { name: "alice", publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC0chNcj alice" }).success);
+  const rsa = v.safeParse(AuthorizedKeySchema, { name: "bob", publicKey: "ssh-rsa AAAAB3NzaC1yc2E bob" });
+  assert.ok(!rsa.success);
+  assert.match(rsa.issues[0].message, /ssh-ed25519/);
 });

@@ -12,7 +12,7 @@ export interface CodeHost extends ResourceGroup {
   readonly runner?: string;
 }
 
-/** Who may run the CLI against the running hub. Declared, not managed: it contributes to the router's config. */
+/** Who may sign in to the running hub, and what each person may do there. Declared, not managed: it contributes to the router's config. */
 export interface OperatorAuth extends ResourceGroup {
   readonly provider: string;
 }
@@ -33,3 +33,65 @@ export interface Deployer extends ResourceGroup {
   readonly vault: Vault;
   readonly accounts: Account[];
 }
+
+/** A container instance that has taken a run, as `factory container ssh` names it. */
+export type Instance = {
+  repo: string;
+  container: string;
+  /** `worktree:<branch>` or `scratch:<conversation>`. */
+  name: string;
+  running: boolean;
+};
+
+/**
+ * What `factory container ssh` and `factory container resume` ask the
+ * deployer for. The router adds what a run in the instance would get: the
+ * container's runtimes, its startup files, and new tokens.
+ */
+export type ShellRequest = Omit<Instance, "running"> & {
+  /** Runs this instead of an interactive shell. */
+  command?: string[];
+  /**
+   * For `resume`: restores this session's transcript, and holds the worktree.
+   * `agent` is the session's agent as the outpost config has it, and
+   * `runtimeSession` the runtime's own session ID.
+   */
+  session?: { conversation: string; agent: { id: string; runtime: string } & Record<string, unknown>; runtimeSession: string };
+  /** The lease that an earlier answer gave, which this request renews. */
+  lease?: string;
+  /** The container's runtimes, whose accounts' credentials the instance gets. */
+  runtimes: string[];
+  /** The container's startup files. */
+  files: Record<string, string | Record<string, unknown>>;
+  /** A read-only token for cloning the repo. */
+  cloneToken: string;
+  /** A token for each of the container's code host policies. */
+  tokens: { policy: string; repo: string; token: string }[];
+};
+
+/** How the CLI connects to an instance. */
+export type ShellAccess = {
+  /** What the CLI runs on the user's machine, attached to the terminal. */
+  argv: string[];
+  env?: Record<string, string>;
+  /** Names the lease, which the CLI renews by asking again with it, and ends with `release`. */
+  lease: string;
+  /**
+   * How long the lease keeps the instance awake, in ms from when the CLI gets
+   * the answer, unless the CLI asks again. It is a duration, so the CLI's
+   * clock doesn't have to agree with the provider's.
+   */
+  leaseMs: number;
+  /** What the instance couldn't restore, such as a worktree snapshot. */
+  notes?: string[];
+};
+
+/**
+ * Why the instance refused a connection, which the router answers with
+ * `refused` as the status: 409 when a run or another session uses the
+ * worktree, and 422 when the session's runtime has no interactive interface.
+ */
+export type ShellRefusal = { refused: 409 | 422; error: string };
+
+/** Ends a lease before it lapses, when the CLI disconnects. */
+export type ReleaseRequest = Omit<Instance, "running"> & { lease: string };

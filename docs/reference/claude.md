@@ -54,4 +54,6 @@ const coder = new claude.Agent("coder", {
 | Environment | `DISABLE_AUTOUPDATER=1` and `CLAUDE_ENV_FILE` exporting `CLAUDE_CODE_OAUTH_TOKEN` |
 | Tracked home file | `.claude.json` inside `CLAUDE_CONFIG_DIR` |
 | Session resume | `--resume <sessionId>`. `--system-prompt-snapshot off` makes a resumed session use the current system prompt rather than the one from its first run |
+| Interactive resume | `claude --resume <sessionId>` with the agent's `--model`, `--effort` and `--settings`, and `--system-prompt-snapshot off`. The agent's own `systemPrompt` goes in `--append-system-prompt`, without the runner's headless prompt. `factory container resume` runs it in the session's worktree |
 | Transcript persistence | `projects` directory across container sleeps |
+| Reply footer stats | Model name, CLI version, context used and context window, turns, and cost |

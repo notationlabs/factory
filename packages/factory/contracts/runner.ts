@@ -28,8 +28,36 @@ export type RunContext = {
 /** A tool that the agent called: the tool's name, and its input as the CLI wrote it. The runner logs the input's main argument, such as a shell command or a file's path. */
 export type ToolCall = { name: string; input?: unknown };
 
+/**
+ * What a runtime's CLI reported about a run, for the footer that the router
+ * adds to the run's reply. A runtime leaves out what its CLI doesn't report.
+ */
+export type RunStats = {
+  /** For example "Opus 5.5". */
+  modelName?: string;
+  /** The runtime CLI's version. */
+  version?: string;
+  /** The tokens in the context window at the end of the run. */
+  contextUsed?: number;
+  /** The model's context window, in tokens. */
+  contextWindow?: number;
+  turns?: number;
+  costUsd?: number;
+};
+
+/** The command that opens a runtime's interactive interface. `env` is added to the runner's environment for the CLI. */
+export type Interactive = { argv: string[]; env?: Record<string, string> };
+
+/**
+ * What the runner gives a runtime to open its interactive interface.
+ * `systemPrompt` is the agent's own `systemPrompt` from `.factory/`, if it
+ * has one. It leaves out the runner's system prompt, which is for headless
+ * runs.
+ */
+export type InteractiveContext = Pick<RunContext, "cwd" | "dataDir" | "configDir"> & { systemPrompt?: string };
+
 /** What a runtime's CLI said at the end of a run. */
-export type RuntimeOutput = { result?: string; isError?: boolean; sessionId?: string };
+export type RuntimeOutput = { result?: string; isError?: boolean; sessionId?: string; stats?: RunStats };
 
 /** How the runner runs a runtime's CLI: a runtime's runner module. */
 export type RuntimeRunner = {
@@ -59,6 +87,14 @@ export type RuntimeRunner = {
   input?(context: RunContext): string;
   /** The arguments that resume a session. */
   resume(sessionId: string): string[];
+  /**
+   * The command that opens the CLI's interactive interface on `sessionId`,
+   * for `factory container resume`. It passes the agent's model, effort and
+   * settings as `args` does, where the interactive CLI takes them. The
+   * runner runs it in the session's worktree, with the agent's config
+   * directory. Without it, the runtime's sessions can't be resumed.
+   */
+  interactive?(sessionId: string, agent: Run["agent"], context: InteractiveContext): Interactive | Promise<Interactive>;
   /**
    * Reads the CLI's output, and returns its final result. Returns undefined
    * if the output has no final result. The runner also calls it with each

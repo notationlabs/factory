@@ -64,8 +64,6 @@ export class Connection
         actions: "read",
         deployments: "read",
         statuses: "read",
-        // An organization permission, for `team()` in triggers and roles.
-        members: "read",
       },
     });
     if (permissions) this.app.contribute({ permissions });

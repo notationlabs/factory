@@ -23,7 +23,7 @@ const gh = new github.Connection("gh", { router, org: "acme" });
 
 Pass optional `org` to create the App under a GitHub organization instead of your personal account. Call `github.Connection.get(name)` inside `.factory/infra.ts` to obtain a `ConnectionRef`.
 
-The App always holds these permissions: `contents`, `issues`, `pull_requests`, `actions_variables` and `checks` at `write`, and `metadata`, `actions`, `deployments`, `statuses` and the organization permission `members` at `read`. Pass optional `permissions` to give the App more, or to raise one to `write`. An outpost's `Policy` can only get permissions the App holds, so this list is the most any outpost can ask for:
+The App always holds these permissions: `contents`, `issues`, `pull_requests`, `actions_variables` and `checks` at `write`, and `metadata`, `actions`, `deployments` and `statuses` at `read`. Pass optional `permissions` to give the App more, or to raise one to `write`. An outpost's `Policy` can only get permissions the App holds, so this list is the most any outpost can ask for:
 
 ```ts [factory.infra.ts]
 const gh = new github.Connection("gh", {
@@ -174,4 +174,4 @@ A run started by a mention adds the trigger's `listen` label to the issue. `list
 | `github.user(id)` | Matches a numeric GitHub account ID, which still matches after the user renames their account |
 | `github.team("org/team-slug")` | Matches active members of the team. The App must be installed in the org |
 
-`team()` needs the App's organization permission Members read. The `Connection` asks for it, so after an upgrade the next deploy asks you to add it to the App, and each installation owner must accept it. Until they do, `team()` matches no one in their org. The same author sets work in an `Access` role's `who`.
+`team()` needs the App's organization permission Members read. An `Access` whose roles name a `team()` asks for it. The hub can't see an outpost's triggers, so for a `team()` in a trigger's `from`, pass `permissions: { members: "read" }` to the `Connection`. Either way, the next deploy asks you to add the permission to the App, and each installation owner must accept it. Until they do, `team()` matches no one in their org. The router logs each failed team check, and says when the permission is missing. A role check that fails this way, when no other role matched, answers the person with that error. The same author sets work in an `Access` role's `who`.

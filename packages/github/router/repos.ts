@@ -60,23 +60,75 @@ export const repoToken = async (
   return token;
 };
 
+/** A cached token this close to its expiry is minted again. GitHub's installation tokens last an hour. */
+const TOKEN_MARGIN_MS = 5 * 60 * 1000;
+
+const tokens = new Map<string, { expires: number; token: Promise<string> }>();
+
+/** Empties the cache of installation tokens. For tests. */
+export const forgetTokens = () => tokens.clear();
+
+/**
+ * A token for every repo of the installation `installation`, with only
+ * `permissions`, which the router uses itself. It is kept until 5 minutes
+ * before it expires, so checks on many repos and people share one token. A
+ * mint that fails isn't kept.
+ */
+const installationToken = (
+  { appId, privateKey }: AppAuth,
+  installation: number,
+  permissions: Record<string, "read" | "write">,
+  now = Date.now(),
+) => {
+  const key = `${appId}:${installation}:${JSON.stringify(Object.entries(permissions).sort())}`;
+  const hit = tokens.get(key);
+  if (hit && hit.expires - TOKEN_MARGIN_MS > now) return hit.token;
+  const path = `/app/installations/${installation}/access_tokens`;
+  // A mint in flight is shared, so its expiry counts as unknown until GitHub answers.
+  const entry = { expires: Infinity, token: Promise.resolve("") };
+  entry.token = (async () => {
+    const response = await github("POST", path, await appJwt(appId, privateKey), { body: { permissions } });
+    // GitHub answers 422 when the installation doesn't hold a permission that the token asks for.
+    if (response.status === 422 && permissions.members) {
+      throw new Error(
+        `The App's installation ${installation} doesn't have the organization permission Members read, which team() needs. Give the github.Connection permissions: { members: "read" }, deploy, and have the org's owner accept the new permission. GitHub said: ${await response.text()}`,
+      );
+    }
+    const { token, expires_at } = (await (await ok(response, `POST ${path}`)).json()) as { token: string; expires_at?: string };
+    entry.expires = expires_at ? Date.parse(expires_at) : 0;
+    return token;
+  })();
+  tokens.set(key, entry);
+  entry.token.catch(() => {
+    if (tokens.get(key) === entry) tokens.delete(key);
+  });
+  return entry.token;
+};
+
+/**
+ * A token with only `permissions` for every repo of the installation that
+ * has `repo`, as `installationToken` keeps it. Only the router uses it.
+ */
+export const sharedRepoToken = async (auth: AppAuth, repo: string, permissions: Record<string, "read" | "write">) => {
+  const jwt = await appJwt(auth.appId, auth.privateKey);
+  const installation = (await (
+    await ok(await github("GET", `/repos/${repo}/installation`, jwt), `GET /repos/${repo}/installation`)
+  ).json()) as { id: number };
+  return installationToken(auth, installation.id, permissions);
+};
+
 /**
  * Whether `login` is an active member of `team`, as `org/team-slug`. A team
  * in an org where the App isn't installed has no members that the App can
  * see. Asking needs the App's organization permission Members read.
  */
-export const isTeamMember = async ({ appId, privateKey }: AppAuth, team: string, login: string) => {
+export const isTeamMember = async (auth: AppAuth, team: string, login: string) => {
   const [org = "", slug = ""] = team.split("/");
-  const jwt = await appJwt(appId, privateKey);
+  const jwt = await appJwt(auth.appId, auth.privateKey);
   const found = await github("GET", `/orgs/${encodeURIComponent(org)}/installation`, jwt);
   if (found.status === 404) return false;
   const installation = (await (await ok(found, `GET /orgs/${org}/installation`)).json()) as { id: number };
-  const { token } = (await (
-    await ok(
-      await github("POST", `/app/installations/${installation.id}/access_tokens`, jwt, { body: { permissions: { members: "read" } } }),
-      `POST /app/installations/${installation.id}/access_tokens with members: read`,
-    )
-  ).json()) as { token: string };
+  const token = await installationToken(auth, installation.id, { members: "read" });
   const path = `/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(slug)}/memberships/${encodeURIComponent(login)}`;
   const response = await github("GET", path, token);
   if (response.status === 404) return false;

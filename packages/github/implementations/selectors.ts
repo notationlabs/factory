@@ -27,8 +27,6 @@ export const user = (user: string | number): AuthorSet =>
 /** One author set, or a list. Nothing is trusted by default. */
 export const authorSets = v.union([authorSet, v.array(authorSet)]);
 
-const from = authorSets;
-
 /**
  * With `mention`: the label that a run started by a mention adds to the
  * issue. While the issue has the label, a new comment matches without the
@@ -45,7 +43,7 @@ export const issueSelector = v.object({
   mention: v.optional(v.string()),
   listen,
   labels: v.optional(v.array(v.string())),
-  from,
+  from: authorSets,
 });
 export type IssueSelector = v.InferInput<typeof issueSelector>;
 
@@ -54,7 +52,7 @@ export const issueCommentSelector = v.object({
   mention: v.optional(v.string()),
   listen,
   labels: v.optional(v.array(v.string())),
-  from,
+  from: authorSets,
 });
 export type IssueCommentSelector = v.InferInput<typeof issueCommentSelector>;
 

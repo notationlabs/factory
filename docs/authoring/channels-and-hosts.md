@@ -34,7 +34,7 @@ Export `channel(ctx: ChannelContext): Channel<E>` from a dedicated module path r
 | Method | Behavior |
 | :--- | :--- |
 | `receive` | Required; verifies signatures and returns `accepted`, `source`, `ignored`, or `rejected` |
-| `match` | Required; evaluates `selector.match` and returns an `AuthorCheck` or `undefined`, or a promise of one. Resolve every author set, such as a team, before answering: a `check` result starts no run; also gets the selectors of the outpost's triggers on all the provider's connections for the delivery's scope, which GitHub uses to tell when a comment mentions another agent |
+| `match` | Required; evaluates `selector.match` and returns an `AuthorCheck` or `undefined`, or a promise of one. Resolve every author set, such as a team, before answering; also gets the selectors of the outpost's triggers on all the provider's connections for the delivery's scope, which GitHub uses to tell when a comment mentions another agent |
 | `sync` | Required; updates the platform webhook URL and secret to point at `url` |
 | `conversation` | Required for runs; returns `Conversation` context and thread reference |
 | `messages` | Required for runs; fetches ordered `ThreadMessage` entries for a thread |

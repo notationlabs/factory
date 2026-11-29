@@ -88,21 +88,18 @@ export const isTeamMember = async ({ appId, privateKey }: AppAuth, team: string,
 export const PUSH_ROLES = new Set(["admin", "maintain", "write"]);
 
 /**
- * Each login's role on `repo`, asked of GitHub: `admin`, `maintain`,
- * `write`, `triage`, `read`, an org's custom role, or `none`.
+ * `login`'s role on `repo`, asked of GitHub: `admin`, `maintain`, `write`,
+ * `triage`, `read`, an org's custom role, or `none`.
  */
-export const roles = async (token: string, repo: string, logins: string[]) => {
-  const role = async (login: string) => {
-    const path = `/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`;
-    const response = await github("GET", path, token);
-    if (response.status === 404) return "none";
-    const { permission, role_name } = (await (await ok(response, `GET ${path}`)).json()) as {
-      permission: string;
-      role_name?: string;
-    };
-    return role_name || permission;
+export const role = async (token: string, repo: string, login: string): Promise<string> => {
+  const path = `/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`;
+  const response = await github("GET", path, token);
+  if (response.status === 404) return "none";
+  const { permission, role_name } = (await (await ok(response, `GET ${path}`)).json()) as {
+    permission: string;
+    role_name?: string;
   };
-  return new Map(await Promise.all(logins.map(async (login) => [login, await role(login)] as const)));
+  return role_name || permission;
 };
 
 /**

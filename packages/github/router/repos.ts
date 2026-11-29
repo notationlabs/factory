@@ -63,16 +63,58 @@ export const repoToken = async (
 /** A cached token this close to its expiry is minted again. GitHub's installation tokens last an hour. */
 const TOKEN_MARGIN_MS = 5 * 60 * 1000;
 
-const tokens = new Map<string, { expires: number; token: Promise<string> }>();
+type TokenEntry = { expires: number; token: Promise<string>; value?: string };
 
-/** Empties the cache of installation tokens. For tests. */
-export const forgetTokens = () => tokens.clear();
+const tokens = new Map<string, TokenEntry>();
+
+/** How long the router keeps a repo's or an org's installation ID. */
+const INSTALLATION_TTL_MS = 60 * 60 * 1000;
+
+const installations = new Map<string, { expires: number; id: Promise<number | undefined> }>();
+
+/** Empties the caches of installation tokens and installation IDs. For tests. */
+export const forgetTokens = () => {
+  tokens.clear();
+  installations.clear();
+};
+
+/** Drops `token` from the cache, after GitHub answers 401 to it. */
+const forgetToken = (token: string) => {
+  for (const [key, entry] of tokens) if (entry.value === token) tokens.delete(key);
+};
+
+/**
+ * The ID of the installation at `path`, such as `/repos/<repo>/installation`,
+ * or undefined if GitHub answers 404. A found ID is kept for
+ * `INSTALLATION_TTL_MS`, so a check doesn't sign a JWT and ask GitHub each
+ * time. A 404 or a failure isn't kept.
+ */
+const installationId = (auth: AppAuth, path: string, now = Date.now()) => {
+  const key = `${auth.appId}:${path}`;
+  const hit = installations.get(key);
+  if (hit && hit.expires > now) return hit.id;
+  const entry = {
+    expires: now + INSTALLATION_TTL_MS,
+    id: (async () => {
+      const response = await github("GET", path, await appJwt(auth.appId, auth.privateKey));
+      if (response.status === 404) return undefined;
+      return ((await (await ok(response, `GET ${path}`)).json()) as { id: number }).id;
+    })(),
+  };
+  installations.set(key, entry);
+  const drop = () => {
+    if (installations.get(key) === entry) installations.delete(key);
+  };
+  entry.id.then((id) => id === undefined && drop(), drop);
+  return entry.id;
+};
 
 /**
  * A token for every repo of the installation `installation`, with only
  * `permissions`, which the router uses itself. It is kept until 5 minutes
  * before it expires, so checks on many repos and people share one token. A
- * mint that fails isn't kept.
+ * mint that fails isn't kept, and a token that GitHub answers 401 to is
+ * dropped.
  */
 const installationToken = (
   { appId, privateKey }: AppAuth,
@@ -85,7 +127,7 @@ const installationToken = (
   if (hit && hit.expires - TOKEN_MARGIN_MS > now) return hit.token;
   const path = `/app/installations/${installation}/access_tokens`;
   // A mint in flight is shared, so its expiry counts as unknown until GitHub answers.
-  const entry = { expires: Infinity, token: Promise.resolve("") };
+  const entry: TokenEntry = { expires: Infinity, token: Promise.resolve("") };
   entry.token = (async () => {
     const response = await github("POST", path, await appJwt(appId, privateKey), { body: { permissions } });
     // GitHub answers 422 when the installation doesn't hold a permission that the token asks for.
@@ -96,6 +138,7 @@ const installationToken = (
     }
     const { token, expires_at } = (await (await ok(response, `POST ${path}`)).json()) as { token: string; expires_at?: string };
     entry.expires = expires_at ? Date.parse(expires_at) : 0;
+    entry.value = token;
     return token;
   })();
   tokens.set(key, entry);
@@ -105,16 +148,22 @@ const installationToken = (
   return entry.token;
 };
 
+/** `installationToken`, which drops the installation ID found at `path` if the mint fails, since the App may have been installed again. */
+const mintFor = (auth: AppAuth, path: string, installation: number, permissions: Record<string, "read" | "write">) =>
+  installationToken(auth, installation, permissions).catch((error: unknown) => {
+    installations.delete(`${auth.appId}:${path}`);
+    throw error;
+  });
+
 /**
  * A token with only `permissions` for every repo of the installation that
  * has `repo`, as `installationToken` keeps it. Only the router uses it.
  */
 export const sharedRepoToken = async (auth: AppAuth, repo: string, permissions: Record<string, "read" | "write">) => {
-  const jwt = await appJwt(auth.appId, auth.privateKey);
-  const installation = (await (
-    await ok(await github("GET", `/repos/${repo}/installation`, jwt), `GET /repos/${repo}/installation`)
-  ).json()) as { id: number };
-  return installationToken(auth, installation.id, permissions);
+  const path = `/repos/${repo}/installation`;
+  const installation = await installationId(auth, path);
+  if (installation === undefined) throw new Error(`GitHub GET ${path} failed with status 404, so the App isn't installed on ${repo}.`);
+  return mintFor(auth, path, installation, permissions);
 };
 
 /**
@@ -124,13 +173,13 @@ export const sharedRepoToken = async (auth: AppAuth, repo: string, permissions: 
  */
 export const isTeamMember = async (auth: AppAuth, team: string, login: string) => {
   const [org = "", slug = ""] = team.split("/");
-  const jwt = await appJwt(auth.appId, auth.privateKey);
-  const found = await github("GET", `/orgs/${encodeURIComponent(org)}/installation`, jwt);
-  if (found.status === 404) return false;
-  const installation = (await (await ok(found, `GET /orgs/${org}/installation`)).json()) as { id: number };
-  const token = await installationToken(auth, installation.id, { members: "read" });
+  const found = `/orgs/${encodeURIComponent(org)}/installation`;
+  const installation = await installationId(auth, found);
+  if (installation === undefined) return false;
+  const token = await mintFor(auth, found, installation, { members: "read" });
   const path = `/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(slug)}/memberships/${encodeURIComponent(login)}`;
   const response = await github("GET", path, token);
+  if (response.status === 401) forgetToken(token);
   if (response.status === 404) return false;
   const { state } = (await (await ok(response, `GET ${path}`)).json()) as { state: string };
   return state === "active";
@@ -146,6 +195,8 @@ export const PUSH_ROLES = new Set(["admin", "maintain", "write"]);
 export const role = async (token: string, repo: string, login: string): Promise<string> => {
   const path = `/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`;
   const response = await github("GET", path, token);
+  // A cached installation token that GitHub no longer takes is minted again next time.
+  if (response.status === 401) forgetToken(token);
   if (response.status === 404) return "none";
   const { permission, role_name } = (await (await ok(response, `GET ${path}`)).json()) as {
     permission: string;

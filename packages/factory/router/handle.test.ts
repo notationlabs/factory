@@ -465,11 +465,19 @@ test("a delivery that starts a run is acknowledged once, before the run is hande
   assert.deepEqual(events, ["acknowledge d1", "run"]);
 });
 
-test("acknowledge gets the selectors of the triggers that start runs", async () => {
+test("acknowledge gets the selectors of the triggers that start runs, and of all the outpost's triggers on the provider", async () => {
   const selectors: unknown[] = [];
-  const channel = { ...accepted(), acknowledge: async (_: Delivery<FakeEvent>, s: unknown[]) => void selectors.push(s) };
-  await call(runStore(channel, {}));
-  assert.deepEqual(selectors, [[{ pick: true }]]);
+  const channel = {
+    ...accepted(),
+    acknowledge: async (_: Delivery<FakeEvent>, s: unknown[], all: unknown[]) => void selectors.push(s, all),
+  };
+  const s = runStore(channel, {});
+  const outpost: OutpostConfig = {
+    ...runOutpost,
+    triggers: { ...runOutpost.triggers, other: { ...runOutpost.triggers!.mention!, match: { pick: false } } },
+  };
+  await call({ ...s, outpost: async () => outpost });
+  assert.deepEqual(selectors, [[{ pick: true }], [{ pick: true }, { pick: false }]]);
 });
 
 test("a run starts even if the channel can't acknowledge its delivery", async () => {

@@ -178,7 +178,7 @@ The hub restores the worktree and the agent's transcript before you attach. Whil
 Both commands do the following:
 
 1. Ask the hub for the command that connects to the instance, and print the hub's notes on what the instance couldn't restore.
-2. Run the command attached to the terminal. On Cloudflare it is `ssh` through `wrangler containers ssh`, so it needs OpenSSH, `wrangler login`, and your public key in `cloudflare.Deployer`'s `authorizedKeys`. See [Cloudflare](../reference/cloudflare.md).
+2. Run the command attached to the terminal. On Cloudflare it is `ssh` through `wrangler containers ssh`, so it needs OpenSSH, `wrangler` on your `PATH` (`npm install -g wrangler`), `wrangler login`, and your public key in `cloudflare.Deployer`'s `authorizedKeys`. See [Cloudflare](../reference/cloudflare.md).
 3. Ask the hub again before the instance's lease lapses, every 2.5 minutes, so that the instance stays awake.
 4. Release the lease when the command exits, including on Ctrl-C and SIGTERM, and exit with the command's exit code.
 

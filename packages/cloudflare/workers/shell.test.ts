@@ -162,6 +162,16 @@ test("the remote command runs the lease's script with the command, and keeps its
   assert.equal(spawnSync("sh", ["-c", remoteCommand(answer, ["sh", "-c", "exit 7"])]).status, 7);
 });
 
+test("an interactive remote command opens a new terminal as factory and sets TERM, and a command runs without one", () => {
+  const answer = { script: "/data/shell/leases/l1" };
+  const interactive = remoteCommand(answer, [], true);
+  assert.match(interactive, /^export TERM="\$\{TERM:-xterm-256color\}"; /);
+  assert.match(interactive, /exec runuser --pty -u factory -- /);
+  assert.match(interactive, /exec su --pty factory /);
+  const command = remoteCommand(answer, ["true"]);
+  assert.doesNotMatch(command, /--pty|TERM=/);
+});
+
 test("the ssh command takes the remote command as one argument", () => {
   assert.deepEqual(sshArgv("id1", "echo hi", false).slice(-3), ["cloudchamber@id1", "--", "echo hi"]);
 });

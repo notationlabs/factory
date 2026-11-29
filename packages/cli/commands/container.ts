@@ -73,8 +73,8 @@ export const parseChoice = (answer: string, count: number) => {
 
 /** Asks which of `items` to use, by number. Throws if the terminal can't answer, naming `instead`. */
 const choose = async <T>(question: string, items: T[], label: (item: T) => string, instead: string): Promise<T> => {
-  if (!process.stdin.isTTY) throw new Error(`${question} The terminal can't answer, so ${instead}.`);
   items.forEach((item, i) => console.error(`  ${i + 1}. ${label(item)}`));
+  if (!process.stdin.isTTY) throw new Error(`${question} The terminal can't answer, so ${instead}.`);
   const prompt = createInterface({ input: process.stdin, output: process.stderr });
   // readline takes Ctrl+C from the process while it's open, and without this listener only pauses.
   prompt.on("SIGINT", () => process.exit(130));

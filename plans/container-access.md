@@ -105,17 +105,57 @@ factory container resume [<session>] [--repo <owner/name>] [--hub <url>]
 
 ## Reply footer
 
-When a role grants `sessions:resume` on the repo, the router adds a line to the end of each reply that it relays:
+The router adds a footer to the end of each reply that it relays. The footer is one line, and it expands to a table:
 
 ```markdown
-<sub>To resume this session: `factory container resume https://<router>/s/k7m2q9`</sub>
+<details>
+<summary><sub>Opus 5.5 • <code>feature/login</code> • 62% context left</sub></summary>
+
+| | |
+| --- | --- |
+| Agent | `@factory`, on Claude Code 2.1.332 |
+| Model | `claude-opus-5-5`, effort high |
+| Worktree | `feature/login` at `3f9c2ab` |
+| Context | 76k of 200k tokens used, 62% left |
+| Run | 4m 12s, 18 turns, $0.84 |
+| Container | `dev`, instance `worktree:feature/login` |
+| Session ID | `k7m2q9` |
+| Resume | `factory container resume https://<router>/s/k7m2q9` |
+
+</details>
 ```
 
-The router adds the line, not the agent, so it is always exact.
+- The one-line summary has the model, the worktree, and how much of the context window is left. A scratch worktree shows as `scratch`.
+- The table rows are:
+  - **Agent:** the agent's mention and the runtime's name and version.
+  - **Model:** the model ID and the effort, when the agent sets one.
+  - **Worktree:** the branch and the commit that the worktree is at when the run ends.
+  - **Context:** tokens used, the model's context window, and the share left.
+  - **Run:** how long the run took, its turns, and its cost.
+  - **Container:** the container and the instance name, as `ssh` takes them.
+  - **Session ID:** the short ID.
+  - **Resume:** the command, which appears only when a role grants `sessions:resume` on the repo.
+- The footer leaves out a row, or a part of the summary, that the runtime doesn't report. If it has no context figure, the summary leaves out the context part.
+- The router adds the footer, not the agent, so it is always exact.
 
 ## Runtime contract
 
-A runtime can implement one optional method:
+`RuntimeOutput` gains optional fields for the footer:
+
+```ts
+type RunStats = {
+  /** For example "Opus 5.5". */
+  modelName?: string;
+  /** The runtime CLI's version. */
+  version?: string;
+  contextUsed?: number;
+  contextWindow?: number;
+  turns?: number;
+  costUsd?: number;
+};
+```
+
+A runtime can also implement one optional method:
 
 ```ts
 type Interactive = {

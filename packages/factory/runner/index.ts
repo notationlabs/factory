@@ -292,7 +292,7 @@ const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9._-]+/g, "-
  * time. Its remote branches are `origin/*`. Returns its path and the
  * default branch.
  */
-const fetchRepo = (run: Run, codeHost: CodeHostRunner) =>
+const fetchRepo = (run: Pick<Run, "repo" | "cloneToken">, codeHost: CodeHostRunner) =>
   repoLock(run.repo, async () => {
     const path = join(DATA, "repos", `${slug(run.repo)}.git`);
     // The clone token goes in this command's options, so the agent can't
@@ -340,7 +340,7 @@ const withTempDir = async <T>(task: (dir: string) => Promise<T>) => {
  */
 type Worktree = { path: string; branch?: string; key: string; ref: string };
 
-const worktreeOf = (run: Run): Worktree => {
+const worktreeOf = (run: Pick<Run, "repo" | "worktree" | "conversation">): Worktree => {
   if (run.worktree) {
     const { branch } = run.worktree;
     return {
@@ -386,7 +386,7 @@ const saveWorktree = (worktree: Worktree, previous?: string) =>
  * HEAD at the snapshot's parent, and the files as the snapshot has them,
  * not staged. Returns whether there was a snapshot.
  */
-const restoreWorktree = (run: Run, worktree: Worktree, repo: { path: string }) =>
+const restoreWorktree = (run: Pick<Run, "repo">, worktree: Worktree, repo: { path: string }) =>
   withTempDir(async (dir) => {
     const bundle = await getState(worktree.key);
     if (!bundle) return false;
@@ -410,7 +410,12 @@ const restoreWorktree = (run: Run, worktree: Worktree, repo: { path: string }) =
  * branch. A worktree that exists already keeps its work. Adds to `notes` if
  * the snapshot can't be restored.
  */
-const checkout = async (run: Run, repo: { path: string; defaultBranch: string }, worktree: Worktree, notes: string[]) => {
+const checkout = async (
+  run: Pick<Run, "repo" | "worktree">,
+  repo: { path: string; defaultBranch: string },
+  worktree: Worktree,
+  notes: string[],
+) => {
   const { path, branch } = worktree;
   if (existsSync(path)) return;
   try {
@@ -448,11 +453,11 @@ const inside = (root: string, relative: string) => {
  * directory gets one under `/data/agents/<agent>/`, so agents in one
  * container don't share settings, files or sessions.
  */
-const configDirOf = (run: Run, adapter: RuntimeRunner) =>
+const configDirOf = (run: Pick<Run, "agent">, adapter: RuntimeRunner) =>
   adapter.configEnv ? join(DATA, "agents", slug(run.agent.id), adapter.configDir) : join(HOME, adapter.configDir);
 
 /** The agent's own files, by their path under `~/`. Each value is a file in `.factory/`. */
-const agentFiles = (run: Run): Record<string, string> => {
+const agentFiles = (run: Pick<Run, "agent">): Record<string, string> => {
   const { files } = run.agent;
   if (files === undefined) return {};
   if (!files || typeof files !== "object" || Object.values(files).some((source) => typeof source !== "string")) {
@@ -464,17 +469,18 @@ const agentFiles = (run: Run): Record<string, string> => {
 /**
  * Writes the container's startup files, then the agent's, so the agent's
  * win. A string is a file in `.factory/`, and an object is written as JSON.
- * A file under the runtime's `~/<configDir>/`, or one of `moved` under `~/`,
- * goes to the agent's config directory, and any other to the home directory.
+ * A file under `prefix`, the runtime's `~/<configDir>/`, or one of `moved`
+ * under `~/`, goes to the agent's config directory, and any other to the
+ * home directory. Without `prefix`, every file goes to the home directory.
  */
 const writeFiles = async (
   files: Record<string, string | Record<string, unknown>>[],
-  { worktree, configDir, prefix, moved }: { worktree: string; configDir: string; prefix: string; moved: string[] },
+  { worktree, configDir, prefix, moved = [] }: { worktree: string; configDir: string; prefix?: string; moved?: string[] },
 ) => {
   for (const [target, source] of files.flatMap((set) => Object.entries(set))) {
     if (!target.startsWith("~/")) throw new Error(`The file ${target} isn't under ~/.`);
     const relative = target.slice(2);
-    const path = target.startsWith(prefix)
+    const path = prefix && target.startsWith(prefix)
       ? inside(configDir, target.slice(prefix.length))
       : moved.includes(relative)
         ? inside(configDir, relative)
@@ -504,7 +510,7 @@ const writeTokens = async (tokens: Tokens) => {
 };
 
 /** The token file of the run's repo, which `gh` and git pushes use. */
-const tokenFile = (run: Run) => {
+const tokenFile = (run: Pick<Run, "repo" | "tokens">) => {
   const found = run.tokens.find((t) => t.repo.toLowerCase() === run.repo.toLowerCase());
   return found && join(TOKENS, slug(found.policy));
 };
@@ -537,11 +543,14 @@ type Seen = Record<string, string>;
 /** An agent's session in a conversation, with the messages that runs have passed it. */
 type Session = { id: string; cwd: string; seen: Seen };
 
+/** What names a session on the runner: its conversation and agent. */
+type SessionOwner = { conversation: Pick<Run["conversation"], "id">; agent: Pick<Run["agent"], "id"> };
+
 // Each agent in a conversation has its own session, since one runtime
 // can't resume another's.
-const sessionPath = (run: Run) => join(DATA, "sessions", slug(run.conversation.id), `${slug(run.agent.id)}.json`);
+const sessionPath = (run: SessionOwner) => join(DATA, "sessions", slug(run.conversation.id), `${slug(run.agent.id)}.json`);
 
-const readSession = async (run: Run): Promise<Session | undefined> => {
+const readSession = async (run: SessionOwner): Promise<Session | undefined> => {
   try {
     return JSON.parse(await readFile(sessionPath(run), "utf8")) as Session;
   } catch {
@@ -549,12 +558,12 @@ const readSession = async (run: Run): Promise<Session | undefined> => {
   }
 };
 
-const writeSession = async (run: Run, session: Session) => {
+const writeSession = async (run: SessionOwner, session: Session) => {
   await mkdir(dirname(sessionPath(run)), { recursive: true });
   await writeFile(sessionPath(run), JSON.stringify(session));
 };
 
-const sessionKey = (run: Run) => `sessions/${slug(run.conversation.id)}/${slug(run.agent.id)}`;
+const sessionKey = (run: SessionOwner) => `sessions/${slug(run.conversation.id)}/${slug(run.agent.id)}`;
 
 /** Imports the hub's runner module at `path`, once for each version of it. */
 const loadModule = async <T>(path: string): Promise<T> => {
@@ -600,7 +609,7 @@ const loadRuntime = (id: string) =>
  * messages. Returns the session and the transcripts' sizes and times, and
  * skips the upload if they are `previous`, which an earlier save returned.
  */
-const saveSession = async (run: Run, transcripts: string, session: Session, previous?: string) => {
+const saveSession = async (run: SessionOwner, transcripts: string, session: Session, previous?: string) => {
   const paths: string[] = [];
   for (const project of await readdir(transcripts).catch(() => [])) {
     for (const name of [`${session.id}.jsonl`, `${session.id}.settings.json`, session.id]) {
@@ -633,7 +642,7 @@ const saveSession = async (run: Run, transcripts: string, session: Session, prev
  * and then saves. Each save skips an upload whose contents haven't changed
  * since the last one.
  */
-const saver = (run: Run, worktree: Worktree, transcripts: string, session: () => Session | undefined) => {
+const saver = (run: SessionOwner & Pick<Run, "id">, worktree: Worktree, transcripts: string, session: () => Session | undefined) => {
   const last: { worktree?: string; session?: string } = {};
   let inflight: Promise<void> | undefined;
   const save = async () => {
@@ -661,7 +670,7 @@ const saver = (run: Run, worktree: Worktree, transcripts: string, session: () =>
 };
 
 /** Restores the conversation's session from the state store, if this container doesn't have it. */
-const restoreSession = async (run: Run, transcripts: string) => {
+const restoreSession = async (run: SessionOwner, transcripts: string) => {
   if (existsSync(sessionPath(run))) return;
   const session = await getState(`${sessionKey(run)}.json`);
   if (!session) return;
@@ -1340,7 +1349,9 @@ const release = async (id: string, reason: string) => {
 /**
  * Gets the container ready for a connection, and keeps it awake until the
  * lease ends. Answers with how to connect. A request for a lease that the
- * runner has renews it, and writes the new tokens.
+ * runner has renews it, and writes the new tokens. A request with `renew`
+ * for a lease that the runner no longer has is refused with 410, so a
+ * connection whose lease lapsed doesn't attach again.
  * 1. For a session, checks that its runtime has an interactive interface,
  *    and that no run and no other session uses the worktree. It takes the
  *    worktree's turn in `worktreeLock` at once, so runs that come later
@@ -1362,68 +1373,65 @@ const attach = async (body: Attach): Promise<AttachResult> => {
     renew(body.lease, existing, body.ms);
     return existing.answer;
   }
+  if (body.renew) throw new Refusal(410, "The runner no longer has this lease, because it lapsed.");
   const { session } = body;
-  const like = {
-    id: `lease:${body.lease}`,
+  const place = {
     repo: body.repo,
     conversation: { id: session?.conversation ?? body.conversation ?? "" },
     ...(body.worktree && { worktree: { branch: body.worktree.branch } }),
-    cloneToken: body.cloneToken,
-    tokens: body.tokens,
-    files: body.files ?? {},
-    agent: session?.agent ?? { id: "", runtime: "" },
-  } as Run;
-  const key = lockKey(like);
+  };
+  const key = lockKey(place);
   const adapter = session ? await loadRuntime(session.agent.runtime) : undefined;
   if (adapter && !adapter.interactive) {
     throw new Refusal(422, `${adapter.name} has no interactive interface, so Factory can't resume its sessions.`);
   }
-  let free: (() => void) | undefined;
+  let free = () => {};
   if (session) {
     if (holds.has(key)) throw new Refusal(409, "Someone already has a session open in this worktree.");
     if ([...held.values()].some((entry) => lockKey(entry.run) === key)) {
       throw new Refusal(409, "A run is in progress in this worktree. Try again when it finishes.");
     }
     holds.add(key);
-    void worktreeLock(key, () => new Promise<void>((resolve) => (free = resolve)));
+    // `free` is set now, though the lock may call the task later, so a failure below can always free the worktree.
+    const freed = new Promise<void>((resolve) => (free = resolve));
+    void worktreeLock(key, () => freed);
   }
   const unhold = () => {
     holds.delete(key);
-    free?.();
+    free();
   };
   try {
     const notes: string[] = [];
-    const worktree = worktreeOf(like);
+    const worktree = worktreeOf(place);
     await writeTokens(body.tokens);
-    const repo = await fetchRepo(like, await loadCodeHost());
-    await checkout(like, repo, worktree, notes);
-    const configDir = adapter ? configDirOf(like, adapter) : HOME;
+    const repo = await fetchRepo(body, await loadCodeHost());
+    await checkout(place, repo, worktree, notes);
+    const owner = session && { conversation: place.conversation, agent: session.agent };
+    const configDir = adapter && owner ? configDirOf(owner, adapter) : HOME;
     const transcripts = adapter ? join(configDir, adapter.transcripts) : "";
     let command: string[] | undefined;
     let current: Session | undefined;
-    if (adapter && session) {
-      await restoreSession(like, transcripts).catch((error: unknown) =>
+    if (adapter && session && owner) {
+      await restoreSession(owner, transcripts).catch((error: unknown) =>
         notes.push(`Factory couldn't restore the session's transcript: ${message(error)}`),
       );
-      const saved = await readSession(like);
+      const saved = await readSession(owner);
       current = { id: session.runtimeSession, cwd: worktree.path, seen: saved?.cwd === worktree.path ? saved.seen : {} };
-      await writeSession(like, current);
+      await writeSession(owner, current);
       const interactive = adapter.interactive!(session.runtimeSession);
       const env = { ...adapter.env, ...adapter.configEnv?.(configDir), ...interactive.env };
       command = ["env", ...Object.entries(env).map(([name, value]) => `${name}=${value}`), ...interactive.argv];
     }
-    await writeFiles([like.files, ...(session ? [agentFiles(like)] : [])], {
+    await writeFiles([body.files ?? {}, ...(owner ? [agentFiles(owner)] : [])], {
       worktree: worktree.path,
       configDir,
-      // Without an agent, every file goes under the home.
-      prefix: adapter ? `~/${adapter.configDir}/` : "~/\0",
-      moved: adapter?.configEnv ? (adapter.homeFiles ?? []) : [],
+      ...(adapter && { prefix: `~/${adapter.configDir}/`, moved: adapter.configEnv ? (adapter.homeFiles ?? []) : [] }),
     }).catch((error: unknown) => notes.push(`Factory couldn't write the container's files: ${message(error)}`));
-    await writeEnvFile({ ...body.env, PATH: `${BIN}:${process.env.PATH}`, FACTORY_TOKEN_FILE: tokenFile(like) });
+    await writeEnvFile({ ...body.env, PATH: `${BIN}:${process.env.PATH}`, FACTORY_TOKEN_FILE: tokenFile(body) });
     const answer: AttachResult = { cwd: worktree.path, envFile: ENV_FILE, ...(command && { command }), ...(notes.length && { notes }) };
     const lease: Lease = { answer };
-    if (current) {
-      const saves = saver(like, worktree, transcripts, () => current);
+    if (current && owner) {
+      const saves = saver({ ...owner, id: `lease:${body.lease}` }, worktree, transcripts, () => current);
       const stopSaving = saves.during();
       lease.end = async () => {
         stopSaving();

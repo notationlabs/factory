@@ -30,18 +30,24 @@ export type OutpostInstances = { instances: { name: string; running: boolean }[]
 /**
  * What the deployer posts to an outpost Worker's `POST /shell`. The
  * instance's Durable Object adds the worktree, the lease's length and the
- * credentials to `attach`, and posts it to the runner.
+ * credentials to `attach`, and posts it to the runner. `renew` asks to renew
+ * `lease`, which the runner must still have.
  */
 export type OutpostShell = {
   name: string;
   container: string;
   lease: string;
+  renew?: boolean;
   runtimes: string[];
-  attach: Omit<Attach, "lease" | "ms" | "env" | "worktree" | "conversation">;
+  attach: Omit<Attach, "lease" | "renew" | "ms" | "env" | "worktree" | "conversation">;
 };
 
-/** The outpost Worker's answer to `POST /shell`: the instance's Durable Object ID, and the runner's answer. */
-export type OutpostShellResult = { id: string; answer: AttachResult };
+/**
+ * The outpost Worker's answer to `POST /shell`: the instance's Durable
+ * Object ID, and the runner's answer. `lapsed` answers a renewal of a lease
+ * that the runner no longer has.
+ */
+export type OutpostShellResult = { id: string; answer: AttachResult } | { lapsed: true };
 
 /** What the deployer posts to an outpost Worker's `POST /release`. */
 export type OutpostRelease = { name: string; lease: string };
@@ -52,7 +58,9 @@ export const CONTAINER_CLASS = "OutpostContainer";
 /**
  * The name of the Durable Object that takes `run`, which has its own
  * container: one for each branch worktree, and one for each conversation's
- * scratch worktree. Runs in the same worktree queue in its container.
+ * scratch worktree. Runs in the same worktree queue in its container. It is
+ * `instanceName` of `@notation/factory/router`, copied so that the outpost
+ * Worker's bundle takes only types from the router.
  */
 export const instanceName = (run: Pick<Run, "worktree" | "conversation">) =>
   run.worktree ? `worktree:${run.worktree.branch}` : `scratch:${run.conversation.id}`;

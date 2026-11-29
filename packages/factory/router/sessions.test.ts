@@ -36,12 +36,13 @@ test("a session whose ID another session holds takes the next free one", async (
   assert.equal((await assignSession(store, key, place)).id, moved.id);
 });
 
-test("the record follows the session's runs, and forgets the runtime's session when a run moves to another instance", async () => {
+test("the record follows the session's runs, and forgets the runtime's session when a run moves to another container or instance", async () => {
   const store = memory();
   const { id } = await assignSession(store, key, place);
   await noteRuntimeSession(store, id, "runtime-1");
   assert.equal((await assignSession(store, key, place)).runtimeSession, "runtime-1");
-  assert.equal((await assignSession(store, key, { container: "big", instance: place.instance })).runtimeSession, "runtime-1");
+  assert.equal((await assignSession(store, key, { container: "big", instance: place.instance })).runtimeSession, undefined);
+  await noteRuntimeSession(store, id, "runtime-1");
   const moved = await assignSession(store, key, { container: "big", instance: "worktree:issue-2" });
   assert.deepEqual(moved, { id, ...key, container: "big", instance: "worktree:issue-2" });
   assert.equal((await noteRuntimeSession(store, id, "runtime-2"))?.runtimeSession, "runtime-2");

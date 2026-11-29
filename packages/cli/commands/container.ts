@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline/promises";
-import type { Instance, ShellAccess } from "@notation/factory";
-import type { InstancesResult, ServesResult, SessionInfo, SessionsResult, ShellRouteRequest } from "@notation/factory/router";
+import type { Instance, ReleaseRequest, ShellAccess, ShellRequest } from "@notation/factory";
+import { type InstancesResult, instanceName, type ServesResult, type SessionInfo, type SessionsResult } from "@notation/factory/router";
 import { findHub, parseSession } from "./hub.ts";
 import { connect } from "./lease.ts";
 import { admin, adminIfSignedIn, signedInHubs } from "./operator.ts";
@@ -90,7 +90,8 @@ const outpost = async (given?: string): Promise<{ repo: string; config: OutpostC
     if (given) return { repo: given, config: {} };
     throw error;
   }
-  return { repo: await outpostRepo(dir, given), config: await outpostConfig(dir) };
+  const config = await outpostConfig(dir);
+  return { repo: await outpostRepo(dir, given ?? config.repo), config };
 };
 
 const servesPath = (repo: string) => `/admin/serves?repo=${encodeURIComponent(repo)}`;
@@ -126,8 +127,7 @@ export const containerSsh = async (args: SshArgs) => {
   const { hub, containers } = await hubFor(repo, args.hub, config);
   const container = pickContainer(repo, containers, args.container);
   let name: string;
-  if (args.branch) name = `worktree:${args.branch}`;
-  else if (args.conversation) name = `scratch:${args.conversation}`;
+  if (args.branch || args.conversation) name = instanceName(args.conversation ?? "", args.branch ? { branch: args.branch } : undefined);
   else {
     const query = `repo=${encodeURIComponent(repo)}&container=${encodeURIComponent(container)}`;
     const { instances } = await admin<InstancesResult>(hub, "GET", `/admin/instances?${query}`);
@@ -143,13 +143,18 @@ export const containerSsh = async (args: SshArgs) => {
     );
     name = picked.name;
   }
-  const request: ShellRouteRequest = { repo, container, name, ...(args.command && { command: args.command }) };
+  const request: Pick<ShellRequest, "repo" | "container" | "name" | "command" | "lease"> = {
+    repo,
+    container,
+    name,
+    ...(args.command && { command: args.command }),
+  };
   console.error(`Connecting to ${name} in ${container}…`);
   const access = await admin<ShellAccess>(hub, "POST", "/admin/shell", request);
   process.exitCode = await connect(
     access,
     (lease) => admin<ShellAccess>(hub, "POST", "/admin/shell", { ...request, lease }),
-    (lease) => admin(hub, "POST", "/admin/release", { repo, container, name, lease }),
+    (lease) => admin(hub, "POST", "/admin/release", { repo, container, name, lease } satisfies ReleaseRequest),
   );
 };
 

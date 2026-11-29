@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ReleaseRequest, ShellGrant, ShellRequest } from "../contracts/hub.ts";
+import type { ReleaseRequest, ShellRequest } from "../contracts/hub.ts";
 import type { OutpostConfig } from "../contracts/outpost.ts";
 import { signSession } from "./admin.ts";
 import type { RemoteChannel } from "./channel.ts";
@@ -26,7 +26,7 @@ const channel = {
   }),
 } as unknown as RemoteChannel;
 
-type Calls = { shell: [ShellRequest, ShellGrant][]; release: ReleaseRequest[]; instances: [string, string][] };
+type Calls = { shell: ShellRequest[]; release: ReleaseRequest[]; instances: [string, string][] };
 
 const deployer = (calls: Calls, fail?: string): RemoteDeployer => ({
   deploy: async () => ({ state: "deployed", at: "now" }),
@@ -37,9 +37,10 @@ const deployer = (calls: Calls, fail?: string): RemoteDeployer => ({
     calls.instances.push([repo, container]);
     return [{ repo, container, name: "worktree:issue-1", running: true }];
   },
-  shell: async (request, grant) => {
+  shell: async (request) => {
     if (fail) throw new Error(fail);
-    calls.shell.push([request, grant]);
+    calls.shell.push(request);
+    if (request.lease === "gone") return "lapsed";
     return { argv: ["ssh", "instance"], lease: request.lease ?? "l1", leaseUntil: 1000 };
   },
   release: async (request) => void calls.release.push(request),
@@ -113,6 +114,16 @@ test("a signed-in person can ask whether the hub serves a repo, and which contai
   assert.equal((await call(s, "GET", "/admin/serves?repo=acme/api")).status, 401);
 });
 
+test("the hub doesn't say it serves a repo where no role grants containers:ssh or sessions:resume", async () => {
+  const { s } = store();
+  s.config.operators!.roles = { admins: { who: { logins: ["alice"] }, can: ["deploys:read"] } };
+  assert.deepEqual((await call(s, "GET", "/admin/serves?repo=acme/api", { login: "alice" })).body, {
+    repo: "acme/api",
+    serves: false,
+    containers: [],
+  });
+});
+
 test("listing instances needs containers:ssh on the repo, and lists each container's without one named", async () => {
   const { s, calls } = store();
   const listed = await call(s, "GET", "/admin/instances?repo=acme/api", { login: "alice" });
@@ -130,18 +141,17 @@ test("a shell needs containers:ssh, and the deployer gets the container's runtim
   const opened = await call(s, "POST", "/admin/shell", { login: "alice", body });
   assert.deepEqual(opened.body, { argv: ["ssh", "instance"], lease: "l1", leaseUntil: 1000 });
   assert.deepEqual(calls.shell, [
-    [
-      body,
-      {
-        runtimes: ["claude"],
-        files: { "~/.npmrc": "npmrc" },
-        tokens: [{ policy: "code", repo: "acme/api", token: 'token:acme/api:{"contents":"write"}' }],
-        cloneToken: 'token:acme/api:{"contents":"read"}',
-      },
-    ],
+    {
+      ...body,
+      runtimes: ["claude"],
+      files: { "~/.npmrc": "npmrc" },
+      tokens: [{ policy: "code", repo: "acme/api", token: 'token:acme/api:{"contents":"write"}' }],
+      cloneToken: 'token:acme/api:{"contents":"read"}',
+    },
   ]);
   await call(s, "POST", "/admin/shell", { login: "alice", body: { ...body, lease: "l1" } });
-  assert.equal(calls.shell[1]![0].lease, "l1");
+  assert.equal((calls.shell[1] as ShellRequest).lease, "l1");
+  assert.equal((await call(s, "POST", "/admin/shell", { login: "alice", body: { ...body, lease: "gone" } })).status, 410);
 
   const released = await call(s, "POST", "/admin/release", { login: "alice", body: { ...body, lease: "l1" } });
   assert.deepEqual(released.body, { ok: true });
@@ -190,14 +200,20 @@ test("resuming a session hands the deployer the session's instance, agent and ru
   const { s, calls } = store();
   const opened = await call(s, "POST", "/admin/sessions/k7m2q9/resume", { login: "bob", body: {} });
   assert.equal(opened.status, 200);
-  const [request, grant] = calls.shell[0]!;
-  assert.deepEqual(request, {
-    repo: "acme/api",
-    container: "dev",
-    name: "worktree:issue-1",
-    session: { conversation: "github:acme/api#1", agent: "coder" },
-  });
-  assert.deepEqual(grant.session, { agent: { id: "coder", runtime: "claude", model: "claude-opus-5-5" }, runtimeSession: "s-1" });
+  const { repo, container, name, session } = calls.shell[0]!;
+  assert.deepEqual(
+    { repo, container, name, session },
+    {
+      repo: "acme/api",
+      container: "dev",
+      name: "worktree:issue-1",
+      session: {
+        conversation: "github:acme/api#1",
+        agent: { id: "coder", runtime: "claude", model: "claude-opus-5-5" },
+        runtimeSession: "s-1",
+      },
+    },
+  );
 
   assert.equal((await call(s, "POST", "/admin/sessions/k7m2q9/release", { login: "bob", body: { lease: "l1" } })).status, 200);
   assert.deepEqual(calls.release, [{ repo: "acme/api", container: "dev", name: "worktree:issue-1", lease: "l1" }]);
@@ -211,10 +227,13 @@ test("a session whose runs haven't reported a runtime session can't be resumed y
   assert.deepEqual(calls.shell, []);
 });
 
-test("a session's page tells a browser how to resume it", async () => {
+test("a session's page tells a browser how to resume it, without saying whether the session exists", async () => {
   const { s } = store();
   const found = await call(s, "GET", "/s/k7m2q9");
   assert.equal(found.status, 200);
   assert.match(found.body, /factory container resume https:\/\/router\.test\/s\/k7m2q9/);
-  assert.equal((await call(s, "GET", "/s/zzzzzz")).status, 404);
+  const unknown = await call(s, "GET", "/s/zzzzzz");
+  assert.equal(unknown.status, 200);
+  assert.match(unknown.body, /factory container resume https:\/\/router\.test\/s\/zzzzzz/);
+  assert.equal((await call(s, "GET", "/s/a%3Brm")).status, 404);
 });

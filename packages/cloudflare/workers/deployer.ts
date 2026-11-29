@@ -1,6 +1,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { deploy, evaluateOutpost, worktree } from "@notation/factory/deployer";
-import type { ReleaseRequest, ShellGrant, ShellRequest } from "@notation/factory";
+import type { ReleaseRequest, ShellRequest } from "@notation/factory";
 import { allowsRepo, type OutpostConfig, outpostKey, type Run, type SourceFiles } from "@notation/factory/router";
 import type { BuildWatch } from "./build-watch.ts";
 import { loaderContext } from "./loader.ts";
@@ -96,8 +96,8 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
   }
 
   /** Wakes the instance, restores it, and answers with the SSH command that connects to it. */
-  async shell(request: ShellRequest, grant: ShellGrant) {
-    return openShell(await outpostAccess(this.env, request.repo, request.container), request, grant);
+  async shell(request: ShellRequest) {
+    return openShell(await outpostAccess(this.env, request.repo, request.container), request);
   }
 
   async release(request: ReleaseRequest) {

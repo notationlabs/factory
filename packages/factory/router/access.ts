@@ -1,16 +1,8 @@
-import type { AccessPermission, OperatorsEntry, RepoPattern, RoleEntry } from "../contracts/router.ts";
+import type { AccessPermission, OperatorsEntry, RoleEntry } from "../contracts/router.ts";
 import { allowsRepo } from "../lib/repos.ts";
 import type { Operator, RemoteChannel } from "./channel.ts";
 
-/**
- * The repos where a person has a permission. `any` is whether some role
- * grants it to them at all, on any repo.
- */
-export type Grant = { any: boolean; covers(repo: string): boolean };
-
-const NO_GRANT: Grant = { any: false, covers: () => false };
-
-/** The roles that grant `permission`, and the repos each covers. */
+/** The roles that grant `permission`. */
 const rolesWith = (operators: OperatorsEntry | undefined, permission: AccessPermission) =>
   Object.values(operators?.roles ?? {}).filter(
     (role): role is RoleEntry => Array.isArray(role?.can) && role.can.includes(permission),
@@ -26,32 +18,24 @@ export const granted = (operators: OperatorsEntry | undefined, permission: Acces
   rolesWith(operators, permission).some((role) => inScope(role, repo));
 
 /**
- * Where `person` has `permission`. `repos` are the repos that a
- * repo-dependent match, such as write access, is checked on. A match that
- * doesn't depend on the repo covers every repo in the role's `repos`, or
- * every repo without them. The channel is asked once for each role that
- * grants the permission.
+ * The repos among `repos` where `person` has `permission`. The channel is
+ * asked once for each role that grants the permission, about the repos in
+ * the role's `repos` that no earlier role allowed. Throws if the platform
+ * can't answer.
  */
-export const grantOf = async (
+export const allowedRepos = async (
   operators: OperatorsEntry | undefined,
   channel: RemoteChannel,
   person: Operator,
   permission: AccessPermission,
   repos: string[],
-): Promise<Grant> => {
-  const roles = rolesWith(operators, permission);
-  if (!roles.length) return NO_GRANT;
-  let all = false;
-  const patterns: RepoPattern[] = [];
-  const found = new Set<string>();
-  for (const role of roles) {
-    const match = await channel.matchRole(role.who, person, [...new Set(repos.filter((repo) => inScope(role, repo)))]);
-    if (match.all && !role.repos) all = true;
-    else if (match.all) patterns.push(...role.repos!);
-    for (const repo of match.repos) if (inScope(role, repo)) found.add(repo.toLowerCase());
+): Promise<string[]> => {
+  const allowed = new Set<string>();
+  for (const role of rolesWith(operators, permission)) {
+    const asked = [...new Set(repos.filter((repo) => inScope(role, repo) && !allowed.has(repo.toLowerCase())))];
+    if (!asked.length) continue;
+    const match = await channel.matchRole(role.who, person, asked);
+    for (const repo of match.all ? asked : match.repos) if (inScope(role, repo)) allowed.add(repo.toLowerCase());
   }
-  return {
-    any: all || patterns.length > 0 || found.size > 0,
-    covers: (repo) => all || allowsRepo(patterns, repo) || found.has(repo.toLowerCase()),
-  };
+  return repos.filter((repo) => allowed.has(repo.toLowerCase()));
 };

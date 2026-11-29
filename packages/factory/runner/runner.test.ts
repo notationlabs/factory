@@ -1222,7 +1222,7 @@ const releaseLease = (lease: string) => fetch(`http://127.0.0.1:${port}/release`
 
 const status = async () => (await (await fetch(`http://127.0.0.1:${port}/status`)).json()) as { active: number; leases: number };
 
-test("after the container sleeps, an attach restores the worktree, writes the credentials for a shell, and holds a lease until it lapses or is released", async () => {
+test("after the container sleeps, an attach restores the worktree, writes the credentials for a shell, and holds a lease until it lapses or is released, after which a renewal is refused", async () => {
   const id = "github:acme/api#80";
   await post(run({ id, message: say(id, "edit the code") }, { worktree: { branch: "issue-80" } }));
   assert.equal((await nextReplyIn(id)).text, "done");
@@ -1245,6 +1245,9 @@ test("after the container sleeps, an attach restores the worktree, writes the cr
 
   assert.deepEqual(await (await attach({ lease: "l1", worktree: { branch: "issue-80" }, ms: 200 })).json(), answer);
   await until(() => output.includes('"lease":"l1","state":"released","reason":"lapsed"'));
+  assert.deepEqual(await status(), { active: 0, leases: 0 });
+  // A renewal of the lapsed lease doesn't attach again.
+  assert.equal((await attach({ lease: "l1", renew: true, worktree: { branch: "issue-80" } })).status, 410);
   assert.deepEqual(await status(), { active: 0, leases: 0 });
 
   await attach({ lease: "l2", conversation: "github:acme/api#81" });

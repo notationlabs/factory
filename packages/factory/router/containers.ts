@@ -1,19 +1,18 @@
-import type { Instance, ShellAccess, ShellGrant, ShellRequest } from "../contracts/hub.ts";
+import type { Instance, ShellAccess, ShellRequest } from "../contracts/hub.ts";
+import { granted } from "./access.ts";
 import { authorize, mintTokens, page, type RemoteDeployer, type RouterStore, signedIn } from "./handle.ts";
 import { isBranchName } from "./run.ts";
-import { parseInstanceName, resolveSession, SESSION_PATH, type SessionRecord, sessionUrl } from "./sessions.ts";
+import { parseInstanceName, SESSION_PATH, type SessionRecord, sessionUrl } from "./sessions.ts";
 
-/** `GET /admin/serves`: whether the hub has an outpost for the repo, and the outpost's containers. */
+/**
+ * `GET /admin/serves`: whether the hub has an outpost for the repo, and the
+ * outpost's containers. It answers that the hub doesn't serve the repo
+ * unless a role grants `containers:ssh` or `sessions:resume` on it.
+ */
 export type ServesResult = { repo: string; serves: boolean; containers: string[] };
 
 /** `GET /admin/instances`. Without `container`, the instances of each of the outpost's containers. */
 export type InstancesResult = { instances: Instance[] };
-
-/** `POST /admin/shell`. `name` is `worktree:<branch>` or `scratch:<conversation>`. `lease` renews an earlier answer's lease. */
-export type ShellRouteRequest = { repo: string; container: string; name: string; command?: string[]; lease?: string };
-
-/** `POST /admin/release`. */
-export type ReleaseRouteRequest = { repo: string; container: string; name: string; lease: string };
 
 /** A session, with its URL, and whether a run has reported the runtime's session, which `resume` needs. */
 export type SessionInfo = SessionRecord & { url: string; resumable: boolean };
@@ -66,16 +65,17 @@ const prepare = async (store: RouterStore, repo: string, container: string) => {
   if (!entry) return json(404, { error: `The outpost of ${repo} has no container ${container}.` });
   try {
     const { tokens, cloneToken } = await mintTokens(store, outpost, repo, container);
-    return { shell, outpost, grant: { runtimes: entry.runtimes, files: entry.files ?? {}, tokens, cloneToken } satisfies ShellGrant };
+    return { shell, outpost, grant: { runtimes: entry.runtimes, files: entry.files ?? {}, tokens, cloneToken } };
   } catch (error) {
     return json(502, { error: message(error) });
   }
 };
 
-const open = async (shell: NonNullable<RemoteDeployer["shell"]>, request: ShellRequest, grant: ShellGrant) => {
+const open = async (shell: NonNullable<RemoteDeployer["shell"]>, request: ShellRequest) => {
   try {
-    const access: ShellAccess = await shell(request, grant);
-    return json(200, access);
+    const access = await shell(request);
+    if (access === "lapsed") return json(410, { error: "The instance no longer has the lease, because it lapsed." });
+    return json(200, access satisfies ShellAccess);
   } catch (error) {
     return json(502, { error: message(error) });
   }
@@ -85,7 +85,9 @@ const open = async (shell: NonNullable<RemoteDeployer["shell"]>, request: ShellR
 const serves = async (url: URL, store: RouterStore) => {
   const repo = url.searchParams.get("repo");
   if (!repo) return json(400, { error: "name the repo with ?repo=<owner/name>" });
-  const outpost = await store.outpost(repo);
+  const { operators } = store.config;
+  const usable = granted(operators, "containers:ssh", repo) || granted(operators, "sessions:resume", repo);
+  const outpost = usable ? await store.outpost(repo) : undefined;
   const result: ServesResult = { repo, serves: outpost !== undefined, containers: Object.keys(outpost?.containers ?? {}) };
   return json(200, result);
 };
@@ -136,8 +138,8 @@ const shell = async (request: Request, store: RouterStore) => {
       name: name as string,
       ...(command !== undefined && { command: command as string[] }),
       ...(lease !== undefined && { lease: lease as string }),
+      ...prepared.grant,
     },
-    prepared.grant,
   );
 };
 
@@ -181,7 +183,7 @@ const listSessions = async (request: Request, url: URL, store: RouterStore) => {
 
 /** The session `id`, if the person may resume it. Otherwise a response. */
 const sessionFor = async (request: Request, store: RouterStore, id: string) => {
-  const record = await resolveSession(store, id);
+  const record = await store.sessions?.get(id);
   if (!record) {
     // Only signed-in people learn whether an ID exists.
     const found = await signedIn(request, store);
@@ -214,10 +216,10 @@ const resume = async (request: Request, store: RouterStore, id: string) => {
       repo: record.repo,
       container: record.container,
       name: record.instance,
-      session: { conversation: record.conversation, agent: record.agent },
+      session: { conversation: record.conversation, agent: { ...agent, id: record.agent }, runtimeSession: record.runtimeSession },
       ...(body.lease !== undefined && { lease: body.lease as string }),
+      ...prepared.grant,
     },
-    { ...prepared.grant, session: { agent: { ...agent, id: record.agent }, runtimeSession: record.runtimeSession } },
   );
 };
 
@@ -239,17 +241,21 @@ const releaseSession = async (request: Request, store: RouterStore, id: string) 
  * Bearer <session>`, and answers JSON. An error is `{ error }`: 400 for a
  * bad request, 401 without a good session, 403 without the permission, 404
  * for a repo, container or session that the hub doesn't have, 409 for a
- * session with no runtime session yet, 501 if the hub's deployer can't open
- * shells, and 502 if the deployer or the platform failed.
+ * session with no runtime session yet, 410 for a renewal of a lease that
+ * the instance no longer has, 501 if the hub's deployer can't open shells,
+ * and 502 if the deployer or the platform failed.
  *
  * GET  serves?repo=<owner/name>                     → ServesResult     signed in
  * GET  instances?repo=<owner/name>[&container=<id>] → InstancesResult  containers:ssh
- * POST shell                    ShellRouteRequest   → ShellAccess      containers:ssh
- * POST release                  ReleaseRouteRequest → { ok: true }     containers:ssh
+ * POST shell                    ShellRequest*       → ShellAccess      containers:ssh
+ * POST release                  ReleaseRequest      → { ok: true }     containers:ssh
  * GET  sessions?repo=<owner/name>                   → SessionsResult   sessions:resume
  * GET  sessions/<id>                                → SessionInfo      sessions:resume
  * POST sessions/<id>/resume     { lease? }          → ShellAccess      sessions:resume
  * POST sessions/<id>/release    { lease }           → { ok: true }     sessions:resume
+ *
+ * *Only `repo`, `container`, `name`, `command` and `lease`. The router adds
+ * the rest.
  *
  * A shell or resume answer gives a lease. The CLI asks again with the lease
  * before `leaseUntil`, for as long as it is connected, and releases it when
@@ -280,10 +286,11 @@ export const containerRoutes = (request: Request, route: string, store: RouterSt
 };
 
 /** `GET /s/<id>`: a page for a browser that opens a session's URL, which says how to resume it. */
-export const sessionPage = async (request: Request, store: RouterStore) => {
+export const sessionPage = (request: Request) => {
   const url = new URL(request.url);
-  const id = decodeURIComponent(url.pathname.slice(SESSION_PATH.length));
-  const record = id ? await resolveSession(store, id) : undefined;
-  if (!record) return page(404, "The hub has no such session.");
-  return page(200, `To open this session in a terminal, run: factory container resume ${sessionUrl(url.origin, record.id)}`);
+  const id = url.pathname.slice(SESSION_PATH.length);
+  // Only a session ID's characters, so the page can't suggest a command that does something else.
+  if (!/^[0-9a-z]{1,32}$/.test(id)) return page(404, "This URL names no session.");
+  // The page doesn't look the session up, so it doesn't tell anyone which IDs exist.
+  return page(200, `To open this session in a terminal, run: factory container resume ${sessionUrl(url.origin, id)}`);
 };

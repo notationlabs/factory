@@ -1,6 +1,6 @@
 import type { AgentEntry } from "../contracts/outpost.ts";
 import type { RunReport } from "./run.ts";
-import type { SessionRecord } from "./sessions.ts";
+import { parseInstanceName, type SessionRecord } from "./sessions.ts";
 
 /** What the router knows about a run when it adds the footer to the run's last reply. */
 export type FooterFacts = {
@@ -38,7 +38,7 @@ const duration = (ms: number) => {
 
 const positive = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
 
-const text = (value: unknown) => (typeof value === "string" && clean(value) ? value : undefined);
+const text = (value: unknown) => (typeof value === "string" ? clean(value) || undefined : undefined);
 
 /**
  * The footer that the router adds to the end of a run's last reply: a
@@ -47,19 +47,19 @@ const text = (value: unknown) => (typeof value === "string" && clean(value) ? va
  */
 export const replyFooter = ({ session, agent, mention, report = {}, resume }: FooterFacts) => {
   const stats = report.stats ?? {};
-  const branch = session.instance.startsWith("worktree:") ? session.instance.slice("worktree:".length) : undefined;
-  const worktree = branch ?? "scratch";
+  const place = parseInstanceName(session.instance);
+  const worktree = place && "branch" in place ? place.branch : "scratch";
   const model = text(report.model) ?? text(agent?.model);
   const effort = text(agent?.effort);
   const used = positive(stats.contextUsed) ? stats.contextUsed : undefined;
-  const window = positive(stats.contextWindow) && stats.contextWindow > 0 ? stats.contextWindow : undefined;
+  const window = positive(stats.contextWindow) ? stats.contextWindow : undefined;
   const left = used !== undefined && window ? Math.max(0, Math.min(100, Math.round(100 * (1 - used / window)))) : undefined;
   const runtime = text(report.runtime);
   const version = text(stats.version);
   const commit = text(report.commit);
 
   const name = text(stats.modelName) ?? model;
-  const summary = [name && clean(name), `<code>${clean(worktree)}</code>`, left !== undefined && `${left}% context left`].filter(Boolean);
+  const summary = [name, `<code>${clean(worktree)}</code>`, left !== undefined && `${left}% context left`].filter(Boolean);
 
   const run = [
     positive(report.ms) && duration(report.ms),
@@ -67,8 +67,8 @@ export const replyFooter = ({ session, agent, mention, report = {}, resume }: Fo
     positive(stats.costUsd) && `$${stats.costUsd.toFixed(2)}`,
   ].filter(Boolean);
   const rows: [string, string | undefined][] = [
-    ["Agent", `${code(mention ?? session.agent)}${runtime ? `, on ${clean(runtime)}${version ? ` ${clean(version)}` : ""}` : ""}`],
-    ["Model", model && `${code(model)}${effort ? `, effort ${clean(effort)}` : ""}`],
+    ["Agent", `${code(mention ?? session.agent)}${runtime ? `, on ${runtime}${version ? ` ${version}` : ""}` : ""}`],
+    ["Model", model && `${code(model)}${effort ? `, effort ${effort}` : ""}`],
     ["Worktree", `${code(worktree)}${commit ? ` at ${code(commit.slice(0, 7))}` : ""}`],
     [
       "Context",

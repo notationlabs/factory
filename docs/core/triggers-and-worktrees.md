@@ -70,9 +70,10 @@ Every selector requires `from`. Pass a single rule or an array of rules built fr
 | :--- | :--- |
 | `github.collaborators()` | Matches non-bot users with `admin`, `maintain`, or `write` permission on the repo |
 | `github.user(login)` | Matches a specific non-bot GitHub login case-insensitively |
-| `github.team(slug)` | Accepted in `.factory/infra.ts`, but not evaluated by the router yet |
+| `github.user(id)` | Matches a numeric GitHub account ID, which still matches after the user renames their account |
+| `github.team("org/team-slug")` | Matches active members of the team, in an org where the hub's GitHub App is installed |
 
-Do not rely on `github.team(slug)` alone: the router does not resolve team memberships yet and skips triggers whose only match is a team check. Combine `team()` with `github.collaborators()` or `github.user(...)`, or use those selectors directly.
+`github.team()` needs the App's organization permission Members read. The hub doesn't ask for it on its own, so pass `permissions: { members: "read" }` to the hub's `github.Connection`, and each installation owner must accept the App's new permissions once. The router asks GitHub about team membership and write access, and keeps each answer for up to one minute.
 
 Bot accounts never match any `from` selector, and comments created by the hub's own GitHub App are ignored before matching so agent replies never trigger recursive loops.
 
@@ -112,6 +113,43 @@ Before dispatching to a container, the router reacts with 👀 (`eyes`) on the t
 - **Streaming edits** – The runner reads the agent's `stream-json` output, quotes the latest assistant text or `"Thinking..."` status, and edits a single reply comment at most once every 10 seconds while ignoring repeated identical text.
 - **Elapsed clock** – Each progress edit appends a `<sub>` footer with the model name and duration, refreshing every 60 seconds when the agent is quiet.
 - **Final replacement** – On completion or failure, the runner edits that same comment with the final result or error. If the container stops first, the router edits it with the lost notice. Runs time out after 2 hours, and the error says so.
+
+### Reply footer
+
+The router adds a footer to the end of each run's final reply. The footer is one line, and it expands to a table:
+
+```markdown
+<details>
+<summary><sub>Opus 5.5 • <code>feature/login</code> • 62% context left</sub></summary>
+
+| | |
+| --- | --- |
+| Agent | `@factory`, on Claude Code 2.1.332 |
+| Model | `claude-opus-5-5`, effort high |
+| Worktree | `feature/login` at `3f9c2ab` |
+| Context | 76k of 200k tokens used, 62% left |
+| Run | 4m 12s, 18 turns, $0.84 |
+| Container | `dev`, instance `worktree:feature/login` |
+| Session ID | `k7m2q9` |
+
+</details>
+```
+
+- The summary has the model, the worktree, and how much of the context window is left. A scratch worktree shows as `scratch`.
+- **Agent** is the trigger's mention, or the agent's ID, and the runtime's name and version.
+- **Model** is the model that the CLI reported, or the agent's `model`, and the agent's `effort`.
+- **Worktree** is the branch and the commit that the worktree is at when the run ends.
+- **Context**, **Run** and the model's name come from the runtime's CLI. The footer leaves out a row, or a part of the summary, that the runtime doesn't report. See each runtime's reference page for what it reports.
+- **Container** is the container and the instance, as `worktree:<branch>` or `scratch:<conversation>`.
+- **Session ID** is the session's short ID. See [Session IDs](#session-ids).
+
+The router adds the footer, not the agent. It removes `@`, `[` and `]` from the model's name and the runtime's name and version, so they can't mention anyone or make a link. If the reply is longer than GitHub allows, the reply is cut and the footer is kept whole. A silent run, and a run that was skipped because an earlier run read its messages, get no footer.
+
+### Session IDs
+
+The router gives each agent's session a short ID, such as `k7m2q9`, when it first dispatches a run for that repo, conversation and agent. Later runs in the conversation keep the ID. IDs are unique within a hub.
+
+The router keeps a record of what each ID names: the repo, the conversation, the agent, and the container and instance of the conversation's last run. When a run ends, the runner reports the runtime's own session ID, and the router adds it to the record. If a run moves to another container or instance, the record drops the old runtime session ID until the new run reports its own.
 
 When the final reply is posted, the router removes the 👀. It also removes it when it posts a failure notice for a run that couldn't be dispatched. If several triggers start runs for one comment, the first run to finish removes it.
 

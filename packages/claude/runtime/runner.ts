@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RuntimeRunner } from "@notation/factory";
+import type { RunStats, RuntimeRunner } from "@notation/factory";
 
 // Claude Code removes CLAUDE_CODE_OAUTH_TOKEN from the commands the agent runs, so
 // a `claude` started by one of them isn't signed in. Claude Code runs CLAUDE_ENV_FILE
@@ -23,7 +23,21 @@ type StreamEvent = {
   is_error?: boolean;
   session_id?: string;
   parent_tool_use_id?: string | null;
-  message?: { content?: { type: string; text?: string; name?: string; input?: unknown }[] };
+  claude_code_version?: string;
+  num_turns?: number;
+  total_cost_usd?: number;
+  modelUsage?: Record<string, { contextWindow?: number }>;
+  message?: {
+    content?: { type: string; text?: string; name?: string; input?: unknown }[];
+    usage?: Usage;
+  };
+};
+
+type Usage = {
+  input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
+  output_tokens?: number;
 };
 
 const parseLine = (line: string): StreamEvent | undefined => {
@@ -33,6 +47,43 @@ const parseLine = (line: string): StreamEvent | undefined => {
   } catch {
     return undefined;
   }
+};
+
+const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+
+/** A model's name for people: `claude-opus-5-5` becomes "Opus 5.5". Undefined for an id of another form. */
+const modelName = (model: string) => {
+  const match = /^claude-([a-z]+)-(\d+)(?:-(\d))?(?:-\d{8})?(?:\[.*\])?$/.exec(model);
+  if (!match) return undefined;
+  const [, family, major, minor] = match;
+  return `${family![0]!.toUpperCase()}${family!.slice(1)} ${major}${minor ? `.${minor}` : ""}`;
+};
+
+/**
+ * The run's stats from Claude Code's output. The init event has the model
+ * and the CLI's version. The result has the turns, the cost and each model's
+ * context window. The context in use is the last request's input and
+ * output, from the main session's last assistant message.
+ */
+const stats = (events: StreamEvent[], result: StreamEvent): RunStats => {
+  const init = events.find((e) => e.type === "system" && e.subtype === "init");
+  const last = events.filter((e) => e.type === "assistant" && !e.parent_tool_use_id && e.message?.usage).at(-1)?.message?.usage;
+  const usage = result.modelUsage ?? {};
+  const window = count((init?.model && usage[init.model]?.contextWindow) || Object.values(usage)[0]?.contextWindow);
+  const used = last
+    ? (last.input_tokens ?? 0) + (last.cache_creation_input_tokens ?? 0) + (last.cache_read_input_tokens ?? 0) + (last.output_tokens ?? 0)
+    : undefined;
+  const name = init?.model ? modelName(init.model) : undefined;
+  const turns = count(result.num_turns);
+  const cost = count(result.total_cost_usd);
+  return {
+    ...(name && { modelName: name }),
+    ...(init?.claude_code_version && { version: init.claude_code_version }),
+    ...(used && { contextUsed: used }),
+    ...(window && { contextWindow: window }),
+    ...(turns !== undefined && { turns }),
+    ...(cost !== undefined && { costUsd: cost }),
+  };
 };
 
 /** How the runner runs Claude Code. Containers import it with no packages, so it imports only Node's. */
@@ -64,11 +115,24 @@ const claude: RuntimeRunner = {
     return args;
   },
   resume: (sessionId) => ["--resume", sessionId],
+  // The interactive session drops the runner's headless system prompt, and
+  // keeps the agent's own.
+  interactive: (sessionId, agent, { systemPrompt }) => {
+    const argv = ["claude", "--resume", sessionId];
+    if (typeof agent.model === "string") argv.push("--model", agent.model);
+    if (typeof agent.effort === "string") argv.push("--effort", agent.effort);
+    argv.push("--system-prompt-snapshot", "off");
+    if (systemPrompt) argv.push("--append-system-prompt", systemPrompt);
+    if (agent.settings) argv.push("--settings", JSON.stringify(agent.settings));
+    return { argv };
+  },
   parse: (stdout) => {
     const lines = stdout.split("\n");
     for (let i = lines.length - 1; i >= 0; i--) {
       const event = parseLine(lines[i]!);
-      if (event?.type === "result") return { result: event.result, isError: event.is_error, sessionId: event.session_id };
+      if (event?.type !== "result") continue;
+      const events = lines.slice(0, i).flatMap((line) => parseLine(line) ?? []);
+      return { result: event.result, isError: event.is_error, sessionId: event.session_id, stats: stats(events, event) };
     }
     return undefined;
   },

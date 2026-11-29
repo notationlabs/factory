@@ -1,5 +1,5 @@
 import { Container } from "@cloudflare/containers";
-import type { Heartbeat, HeartbeatResult, Relay, RelayResult, Run } from "@notation/factory/router";
+import type { Attach, AttachResult, Heartbeat, HeartbeatResult, Relay, RelayResult, Run } from "@notation/factory/router";
 import runner from "factory:runner";
 import {
   CAPACITY_RETRY_S,
@@ -8,8 +8,15 @@ import {
   capacityNotice,
   type DeployerService,
   instanceName,
+  instanceWorktree,
   isCapacityError,
-  RUN_HEADERS,
+  LEASE_MS,
+  OUTPOST_HEADERS,
+  type OutpostInstances,
+  type OutpostRelease,
+  type OutpostShell,
+  type OutpostShellResult,
+  shellCapacityFailure,
   STATE_INSTANCE,
   within,
 } from "./outpost-api.ts";
@@ -32,7 +39,7 @@ type DurableObjectId = { toString(): string };
 
 type DurableObjectNamespace = {
   idFromName(name: string): DurableObjectId;
-  get(id: DurableObjectId): { run(run: Run): Promise<void> };
+  get(id: DurableObjectId): Pick<OutpostContainer, "run" | "noteInstance" | "instances" | "running" | "shell" | "release">;
 };
 
 /** A run that waits for its container. `since` is when the Worker took it, and `noticed` whether it posted `capacityNotice`. */
@@ -52,6 +59,12 @@ const HANDOFF_TIMEOUT_MS = 60 * 1000;
 
 /** The prefix of each run that the Durable Object holds but hasn't handed to the runner, as a `Run` under `pending/<run id>`. */
 const PENDING = "pending/";
+
+/** The prefix of each instance that the `STATE_INSTANCE` object has a record of, as `{ id, at }` under `instance/<name>`. */
+const INSTANCES = "instance/";
+
+/** How long the `STATE_INSTANCE` object keeps the record of an instance that no run or connection uses. */
+const INSTANCE_RECORD_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** The port that the runner listens on. */
 const RUNNER_PORT = 8080;
@@ -214,6 +227,7 @@ export class OutpostContainer extends Container<Env> {
     // A retried inbox alarm dispatches the same run again.
     if (await this.ctx.storage.get(`${PENDING}${run.id}`)) return;
     await this.ctx.storage.put(`${PENDING}${run.id}`, run);
+    await this.noteSelf(instanceName(run));
     await heartbeat(run);
     await this.schedule(0, "deliver", { run, since: Date.now() } satisfies PendingRun);
   }
@@ -287,19 +301,116 @@ export class OutpostContainer extends Container<Env> {
     }
   }
 
+  /**
+   * Has the `STATE_INSTANCE` object record this instance, since Durable
+   * Objects can't be listed. A failure is only logged.
+   */
+  private async noteSelf(name: string) {
+    const registry = this.env.OUTPOSTS.get(this.env.OUTPOSTS.idFromName(STATE_INSTANCE));
+    await registry.noteInstance(name, this.ctx.id.toString()).catch((error: unknown) => {
+      console.error(JSON.stringify({ instance: name, record: "failed", error: message(error) }));
+    });
+  }
+
+  /** On the `STATE_INSTANCE` object: records the instance `name`, whose Durable Object ID is `id`. */
+  async noteInstance(name: string, id: string) {
+    await this.ctx.storage.put(`${INSTANCES}${name}`, { id, at: Date.now() });
+  }
+
+  /**
+   * On the `STATE_INSTANCE` object: the instances that it has a record of.
+   * It deletes the records of instances that no run or connection has used
+   * for `INSTANCE_RECORD_MS`.
+   */
+  async instances() {
+    const records = (await this.ctx.storage.list({ prefix: INSTANCES })) as Map<string, { id: string; at: number }>;
+    const since = Date.now() - INSTANCE_RECORD_MS;
+    const stale = [...records].filter(([, { at }]) => !(at >= since)).map(([key]) => key);
+    // storage.delete takes at most 128 keys at once.
+    for (let i = 0; i < stale.length; i += 128) await this.ctx.storage.delete(stale.slice(i, i + 128));
+    return [...records]
+      .filter(([, { at }]) => at >= since)
+      .map(([key, { id, at }]) => ({ name: key.slice(INSTANCES.length), id, at }));
+  }
+
+  /** Whether this instance's container runs now. */
+  async running() {
+    return this.ctx.container?.running ?? false;
+  }
+
+  /**
+   * Starts the container with the credentials that a run gets, if it isn't
+   * running, and has the runner get it ready for a connection under the
+   * request's lease. The runner holds the lease, and `onActivityExpired`
+   * keeps the container awake while it does, since an SSH connection doesn't
+   * count as activity. Throws `shellCapacityFailure` when Cloudflare has no
+   * instance for the container.
+   */
+  async shell(request: OutpostShell): Promise<OutpostShellResult> {
+    const place = instanceWorktree(request.name);
+    if (!place) throw new Error(`${request.name} isn't an instance name.`);
+    let env: Record<string, string> = {};
+    if (request.renew) {
+      // A sleeping container has no leases. A running one renews the lease without the credentials, which it already has.
+      if (!this.ctx.container?.running) return { lapsed: true };
+    } else {
+      env = await this.env.DEPLOYER.credentials(request.runtimes, request.attach.repo);
+      try {
+        await this.startAndWaitForPorts({
+          startOptions: { envVars: env },
+          cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
+        });
+      } catch (error) {
+        if (isCapacityError(error)) throw new Error(shellCapacityFailure(request.container, Number(this.env.MAX_INSTANCES)));
+        throw error;
+      }
+      await this.noteSelf(request.name);
+    }
+    const attach: Attach = { ...request.attach, ...place, lease: request.lease, ...(request.renew && { renew: true }), ms: LEASE_MS, env };
+    const response = await this.containerFetch("http://runner/attach", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(attach),
+    });
+    const text = await response.text();
+    if (response.status === 410) return { lapsed: true };
+    if (!response.ok) {
+      let error = `The runner refused the connection with status ${response.status}: ${text.slice(0, 500)}`;
+      try {
+        error = (JSON.parse(text) as { error: string }).error ?? error;
+      } catch {}
+      if (response.status === 409 || response.status === 422) return { refused: response.status, error };
+      throw new Error(error);
+    }
+    console.log(JSON.stringify({ instance: request.name, lease: request.lease, attached: true }));
+    return { id: this.ctx.id.toString(), answer: JSON.parse(text) as AttachResult };
+  }
+
+  /** Has the runner end the lease, if the container runs. */
+  async release(lease: string) {
+    if (!this.ctx.container?.running) return;
+    const response = await this.containerFetch("http://runner/release", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ lease }),
+    });
+    await response.text();
+  }
+
   /** Posts a heartbeat for each run under `PENDING`. */
   private async beatPending() {
     const pending = (await this.ctx.storage.list({ prefix: PENDING })) as Map<string, Run>;
     await Promise.all([...pending.values()].map((run) => heartbeat(run)));
   }
 
-  // A run can last longer than `sleepAfter` without a request to the object.
+  // A run can last longer than `sleepAfter` without a request to the object,
+  // and an SSH connection makes no request to it.
   override async onActivityExpired() {
     if (this.ctx.container?.running) {
       try {
         const response = await this.containerFetch("http://runner/status");
-        const { active } = (await response.json()) as { active: number };
-        if (active > 0) return;
+        const { active, leases = 0 } = (await response.json()) as { active: number; leases?: number };
+        if (active > 0 || leases > 0) return;
       } catch (error) {
         console.error(JSON.stringify({ status: message(error) }));
       }
@@ -312,16 +423,56 @@ export class OutpostContainer extends Container<Env> {
 // define its own property instead, and the proxy wouldn't find them.
 OutpostContainer.outboundByHost = { [STATE_HOST]: stateStore, [RUNNER_HOST]: runnerSource };
 
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+/** The answers to the deployer's requests other than runs, by path. */
+const outpostRoutes: Record<string, (body: string, env: Env) => Promise<unknown>> = {
+  "/instances": async (_body, env) => {
+    const stub = (name: string) => env.OUTPOSTS.get(env.OUTPOSTS.idFromName(name));
+    const records = await stub(STATE_INSTANCE).instances();
+    const instances = await Promise.all(records.map(async ({ name }) => ({ name, running: await stub(name).running() })));
+    return { instances } satisfies OutpostInstances;
+  },
+  "/shell": async (body, env) => {
+    const request = JSON.parse(body) as OutpostShell;
+    return env.OUTPOSTS.get(env.OUTPOSTS.idFromName(request.name)).shell(request);
+  },
+  "/release": async (body, env) => {
+    const { name, lease } = JSON.parse(body) as OutpostRelease;
+    await env.OUTPOSTS.get(env.OUTPOSTS.idFromName(name)).release(lease);
+    return { ok: true };
+  },
+};
+
 /**
- * Takes `POST /runs` from the hub's deployer, signed with a key derived
- * from the root key, and hands the run to the container.
+ * Takes requests from the hub's deployer, each signed with a key derived
+ * from the root key: `POST /runs` hands a run to its instance's container,
+ * `POST /instances` lists the instances that have taken a run, and `POST
+ * /shell` and `POST /release` start and end a connection's lease.
  */
 export default {
   async fetch(request: Request, env: Env) {
     const { pathname } = new URL(request.url);
+    const route = request.method === "POST" ? outpostRoutes[pathname] : undefined;
+    if (route) {
+      const timestamp = request.headers.get(OUTPOST_HEADERS.timestamp) ?? "";
+      const signature = request.headers.get(OUTPOST_HEADERS.signature) ?? "";
+      const body = await request.text();
+      const age = Date.now() - Number(timestamp);
+      if (!(age >= -RUN_MAX_AGE_MS && age <= RUN_MAX_AGE_MS)) return new Response("stale", { status: 401 });
+      if (!(await env.DEPLOYER.verifyRequest(env.WORKER_NAME, pathname, timestamp, body, signature))) {
+        return new Response("bad signature", { status: 401 });
+      }
+      try {
+        return json(200, await route(body, env));
+      } catch (error) {
+        return json(502, { error: message(error) });
+      }
+    }
     if (request.method !== "POST" || pathname !== "/runs") return new Response("not found", { status: 404 });
-    const timestamp = request.headers.get(RUN_HEADERS.timestamp) ?? "";
-    const signature = request.headers.get(RUN_HEADERS.signature) ?? "";
+    const timestamp = request.headers.get(OUTPOST_HEADERS.timestamp) ?? "";
+    const signature = request.headers.get(OUTPOST_HEADERS.signature) ?? "";
     const body = await request.text();
     const age = Date.now() - Number(timestamp);
     if (!(age >= -RUN_MAX_AGE_MS && age <= RUN_MAX_AGE_MS)) return new Response("stale", { status: 401 });

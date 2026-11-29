@@ -5,13 +5,17 @@ import {
   type Delivery,
   deriveKey,
   hmacHex,
+  type Operator,
+  type RoleMatch,
   type ThreadMessage,
   timingSafeEqual,
 } from "@notation/factory/router";
 import type { AuthorSet } from "../implementations/selectors.ts";
 import { appJwt } from "./app-jwt.ts";
+import { repoRole, teamMember } from "./membership.ts";
 import { signIn, signInUrl } from "./operators.ts";
 import {
+  type AppAuth,
   addLabels,
   comment,
   deleteComment,
@@ -24,7 +28,7 @@ import {
   readDir,
   removeLabel,
   repoToken,
-  roles,
+  sharedRepoToken,
   sourceChanges,
   unreactEyes,
   writeCheck as writeRepoCheck,
@@ -50,11 +54,12 @@ export const CHANNEL_SECRETS = { rootKey: "ROOT_KEY", privateKey: "PRIVATE_KEY",
 export const CHANNEL_VALUES = { appId: "APP_ID", clientId: "CLIENT_ID" } as const;
 
 /**
- * Someone who posted to a thread. `bot` is set for an App or another bot
- * account. `role` is their role on the repo, if GitHub said, and `write` is
- * whether that role can push.
+ * Someone who posted to a thread. `id` is their numeric account id, if the
+ * payload has it. `bot` is set for an App or another bot account. `role` is
+ * their role on the repo, if GitHub said, and `write` is whether that role
+ * can push.
  */
-export type Author = { login: string; bot: boolean; role?: string; write: boolean };
+export type Author = { login: string; id?: number; bot: boolean; role?: string; write: boolean };
 
 /** The parts of an issue or comment event that selectors read. */
 export type GithubEvent = {
@@ -75,11 +80,12 @@ export type GithubEvent = {
 
 type Post = {
   body?: string | null;
-  user?: { login: string; type?: string };
+  user?: { login: string; id?: number; type?: string };
 };
 
 const authorOf = (post: Post): Author => ({
   login: post.user?.login ?? "",
+  ...(typeof post.user?.id === "number" && { id: post.user.id }),
   bot: post.user?.type === "Bot",
   write: false,
 });
@@ -169,26 +175,26 @@ const eventOf = (payload: Payload, kind: string) => {
  * Each person's role comes from GitHub, and whether they can trigger the
  * agent from `from`.
  */
-const threadMessages = async (
-  auth: { appId: string; privateKey: string },
-  { repo, issue, from = [] }: Thread,
-): Promise<ThreadMessage[]> => {
+const threadMessages = async (auth: AppAuth, { repo, issue, from = [] }: Thread): Promise<ThreadMessage[]> => {
   const [opening, comments] = await Promise.all([issuePost(auth, repo, issue), issueComments(auth, repo, issue)]);
   const posts = [
     { id: OPENING_POST, ...readPost(opening, auth.appId) },
     ...comments.map((c) => ({ id: String(c.id), ...readPost(c, auth.appId) })),
   ];
   await resolveRoles(metadataToken(auth, repo), repo, posts.map((p) => p.author));
-  return posts.map(({ id, author, body, agent }) => {
-    const message: ThreadMessage = { id, author: `@${author.login}`, body };
-    if (agent) message.agent = agent;
-    else if (author.bot) message.bot = true;
-    else {
-      if (author.role) message.role = author.role;
-      message.canTrigger = checkAuthor(from, author).result === "allowed";
-    }
-    return message;
-  });
+  const teams = teamCheck(async () => auth);
+  return Promise.all(
+    posts.map(async ({ id, author, body, agent }) => {
+      const message: ThreadMessage = { id, author: `@${author.login}`, body };
+      if (agent) message.agent = agent;
+      else if (author.bot) message.bot = true;
+      else {
+        if (author.role) message.role = author.role;
+        message.canTrigger = (await checkAuthor(from, author, teams)).result === "allowed";
+      }
+      return message;
+    }),
+  );
 };
 
 const context = (repo: string, kind: string, issue: Payload["issue"]) =>
@@ -259,44 +265,60 @@ const selects = (selector: Selector, event: GithubEvent, selectors: Selector[]) 
   return true;
 };
 
-const checkOne = (sets: AuthorSet[], author: Author): AuthorCheck => {
-  if (author.bot) return { result: "denied" };
-  const allowed = sets.some((s) =>
-    s.kind === "user"
-      ? s.login.toLowerCase() === author.login.toLowerCase()
-      : s.kind === "collaborators" && author.write,
-  );
-  if (allowed) return { result: "allowed" };
-  const teams = sets.filter((s) => s.kind === "team");
-  return teams.length ? { result: "check", sets: teams } : { result: "denied" };
+/** Whether a user author set names the person, by account id or by login. Logins match without case. */
+const isUser = (set: AuthorSet, person: { login: string; id?: number }) =>
+  set.kind === "user" &&
+  ("id" in set ? set.id === person.id : set.login.toLowerCase() === person.login.toLowerCase());
+
+const setsOf = (from: AuthorSet | AuthorSet[]) => (Array.isArray(from) ? from : [from]);
+
+/** Whether `login` is an active member of a team, as `org/team-slug`. */
+type TeamCheck = (team: string, login: string) => Promise<boolean>;
+
+/** A team check that logs a failure and counts it as not a member. */
+const teamCheck = (auth: () => Promise<AppAuth>): TeamCheck => async (team, login) => {
+  try {
+    return await teamMember(auth, team, login);
+  } catch (error) {
+    console.log(JSON.stringify({ state: "team check failed", team, login, error: error instanceof Error ? error.message : String(error) }));
+    return false;
+  }
 };
 
-/** Whether `author` may start a run. Bots never match. */
-const checkAuthor = (from: Selector["from"], author: Author): AuthorCheck =>
-  checkOne(Array.isArray(from) ? from : [from], author);
+/** Whether `author` may start a run. Bots never match. A team is asked about only if nothing else matches. */
+const checkAuthor = async (from: Selector["from"], author: Author, teams: TeamCheck): Promise<AuthorCheck> => {
+  if (author.bot) return { result: "denied" };
+  const sets = setsOf(from);
+  if (sets.some((s) => isUser(s, author) || (s.kind === "collaborators" && author.write))) return { result: "allowed" };
+  for (const s of sets) {
+    if (s.kind === "team" && author.login && (await teams(s.slug, author.login))) return { result: "allowed" };
+  }
+  return { result: "denied" };
+};
 
 /** Whether the event's author, and its actor if it has one, may start a run. Both must be allowed. */
-const checkEvent = (from: Selector["from"], event: GithubEvent): AuthorCheck => {
-  const checks = [event.author, ...(event.actor ? [event.actor] : [])].map((a) => checkAuthor(from, a));
-  if (checks.some((c) => c.result === "denied")) return { result: "denied" };
-  return checks.find((c) => c.result === "check") ?? { result: "allowed" };
+const checkEvent = async (from: Selector["from"], event: GithubEvent, teams: TeamCheck): Promise<AuthorCheck> => {
+  const checks = await Promise.all([event.author, ...(event.actor ? [event.actor] : [])].map((a) => checkAuthor(from, a, teams)));
+  return checks.every((c) => c.result === "allowed") ? { result: "allowed" } : { result: "denied" };
 };
 
-/** A token for reading `repo`'s metadata, minted the first time it's called and shared after that. */
-const metadataToken = (auth: { appId: string; privateKey: string }, repo: string) => {
+/** A token for reading `repo`'s metadata, asked for the first time it's called and shared after that. */
+const metadataToken = (auth: AppAuth, repo: string) => {
   let token: Promise<string> | undefined;
-  return () => (token ??= repoToken(auth, repo, { metadata: "read" }));
+  return () => (token ??= sharedRepoToken(auth, repo, { metadata: "read" }));
 };
 
 /**
- * Sets `role` and `write` on the people among `authors`, by asking GitHub.
- * If GitHub can't answer, they stay without a role.
+ * Sets `role` and `write` on the people among `authors`, by asking GitHub,
+ * or from GitHub's answer of up to a minute ago. If GitHub can't answer,
+ * they stay without a role.
  */
 const resolveRoles = async (token: () => Promise<string>, repo: string, authors: Author[]) => {
   const people = authors.filter((a) => !a.bot && a.login && a.role === undefined);
   if (people.length === 0) return;
   try {
-    const found = await roles(await token(), repo, [...new Set(people.map((a) => a.login))]);
+    const logins = [...new Set(people.map((a) => a.login))];
+    const found = new Map(await Promise.all(logins.map(async (login) => [login, await repoRole(token, repo, login)] as const)));
     for (const a of people) {
       a.role = found.get(a.login);
       a.write = PUSH_ROLES.has(a.role ?? "");
@@ -304,6 +326,41 @@ const resolveRoles = async (token: () => Promise<string>, repo: string, authors:
   } catch (error) {
     console.log(JSON.stringify({ state: "role check failed", repo, error: error instanceof Error ? error.message : String(error) }));
   }
+};
+
+/**
+ * Whom a role's `who` matches: a listed user, or an active member of a
+ * listed team, on every repo, and with `collaborators()`, the repos among
+ * `repos` where the person can push. It throws GitHub's error only if a
+ * check failed and nothing matched.
+ */
+const matchRole = async (auth: () => Promise<AppAuth>, who: AuthorSet | AuthorSet[], person: Operator, repos: string[]): Promise<RoleMatch> => {
+  const sets = setsOf(who);
+  if (sets.some((s) => isUser(s, { login: person.login, id: Number(person.id) }))) return { all: true, repos: [] };
+  const errors: unknown[] = [];
+  for (const s of sets) {
+    if (s.kind !== "team") continue;
+    try {
+      if (await teamMember(auth, s.slug, person.login)) return { all: true, repos: [] };
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  const matched: string[] = [];
+  if (sets.some((s) => s.kind === "collaborators")) {
+    await Promise.all(
+      repos.map(async (repo) => {
+        try {
+          const token = async () => sharedRepoToken(await auth(), repo, { metadata: "read" });
+          if (PUSH_ROLES.has(await repoRole(token, repo, person.login))) matched.push(repo);
+        } catch (error) {
+          errors.push(error);
+        }
+      }),
+    );
+  }
+  if (!matched.length && errors.length) throw errors[0];
+  return { all: false, repos: matched };
 };
 
 /** One GitHub App's webhook. A delivery's scope is its repo. */
@@ -352,10 +409,10 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       };
     },
 
-    match(selector, delivery, selectors) {
+    async match(selector, delivery, selectors) {
       const s = selector as Selector;
       return selects(s, delivery.data, selectors as Selector[])
-        ? checkEvent(s.from, delivery.data)
+        ? checkEvent(s.from, delivery.data, teamCheck(auth))
         : undefined;
     },
 
@@ -425,11 +482,11 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       await unreactEyes(await auth(), delivery.repo, { issue: payload.issue.number, comment: payload.comment?.id });
     },
 
-    async reply(thread, text, message) {
+    async reply(thread, text, message, footer) {
       const { repo, issue, agent } = thread as Thread;
       const body = agent ? `${agentMarker(agent)}\n${text}` : text;
       const replace = message === undefined ? undefined : Number(message);
-      return String(await comment(await auth(), repo, issue, body, Number.isInteger(replace) ? replace : undefined));
+      return String(await comment(await auth(), repo, issue, body, Number.isInteger(replace) ? replace : undefined, footer));
     },
 
     async remove(thread, message) {
@@ -453,11 +510,14 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       return signIn({ clientId: ctx.value(CHANNEL_VALUES.clientId), clientSecret: await ctx.secret(CHANNEL_SECRETS.clientSecret) }, code, redirect);
     },
 
-    // A team in `from` needs a call that the router doesn't make yet, so it doesn't let the person in.
-    async canTrigger(selector, delivery, { login }) {
-      const person: Author = { login, bot: false, write: false };
+    async canTrigger(selector, delivery, { login, id }) {
+      const person: Author = { login, id: Number(id), bot: false, write: false };
       await resolveRoles(metadataToken(await auth(), delivery.repo), delivery.repo, [person]);
-      return checkAuthor((selector as Selector).from, person).result === "allowed";
+      return (await checkAuthor((selector as Selector).from, person, teamCheck(auth))).result === "allowed";
+    },
+
+    async matchRole(who, person, repos) {
+      return matchRole(auth, who as AuthorSet | AuthorSet[], person, repos);
     },
   };
 };

@@ -34,11 +34,11 @@ Export `channel(ctx: ChannelContext): Channel<E>` from a dedicated module path r
 | Method | Behavior |
 | :--- | :--- |
 | `receive` | Required; verifies signatures and returns `accepted`, `source`, `ignored`, or `rejected` |
-| `match` | Required; evaluates `selector.match` and returns an `AuthorCheck` or `undefined`; also gets the selectors of the outpost's triggers on all the provider's connections for the delivery's scope, which GitHub uses to tell when a comment mentions another agent |
+| `match` | Required; evaluates `selector.match` and returns an `AuthorCheck` or `undefined`, or a promise of one. Resolve every author set, such as a team, before answering; also gets the selectors of the outpost's triggers on all the provider's connections for the delivery's scope, which GitHub uses to tell when a comment mentions another agent |
 | `sync` | Required; updates the platform webhook URL and secret to point at `url` |
 | `conversation` | Required for runs; returns `Conversation` context and thread reference |
 | `messages` | Required for runs; fetches ordered `ThreadMessage` entries for a thread |
-| `reply` | Optional; posts or edits replies with hidden agent markers when shared |
+| `reply` | Optional; posts or edits replies with hidden agent markers when shared. `reply(thread, text, message?, footer?)` puts `footer` after `text`. If the post is too long for the platform, shorten `text` and keep `footer` whole |
 | `remove` | Optional; deletes a message that an earlier reply posted, when the agent ends a run with no reply. Without it, the router replaces the message with a short note |
 | `acknowledge` | Optional; adds an acknowledgment reaction on the incoming post; also gets the selectors of the triggers that start runs, and of all the outpost's triggers on the provider, which GitHub uses to add and remove listen labels |
 | `answered` | Optional; shows that the incoming post has been answered, once a run's last reply or failure notice is posted. GitHub removes its 👀 reaction |
@@ -50,6 +50,7 @@ Export `channel(ctx: ChannelContext): Channel<E>` from a dedicated module path r
 | `signInUrl` | Sign-in; builds the OAuth URL. It returns to `redirect` if given, otherwise to the CLI's callback |
 | `signIn` | Sign-in; exchanges the callback code for an `Operator` identity. Pass the same `redirect` |
 | `canTrigger` | Restart links; checks whether a signed-in person is in a trigger's `from` |
+| `matchRole` | Roles; checks a signed-in person against a role's `who`. Answers `{ all, repos }`: `all` for a match on every repo, such as a listed user, and the subset of the given `repos` where a repo-dependent match holds, such as write access |
 
 Always check `performed_via_github_app` or an equivalent bot check inside `receive` and mark bot authors explicitly so agent replies never trigger infinite self-loops.
 

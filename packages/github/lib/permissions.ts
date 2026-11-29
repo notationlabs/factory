@@ -10,6 +10,7 @@ export type Permissions = Partial<
     | "contents"
     | "deployments"
     | "issues"
+    | "members"
     | "metadata"
     | "pull_requests"
     | "statuses"
@@ -28,6 +29,7 @@ export const permissionsSchema = v.partial(
     contents: permission,
     deployments: permission,
     issues: permission,
+    members: permission,
     metadata: permission,
     pull_requests: permission,
     statuses: permission,

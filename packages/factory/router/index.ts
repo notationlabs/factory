@@ -10,6 +10,7 @@ export type {
   FactoryStatus,
   Operator,
   RemoteChannel,
+  RoleMatch,
   SourceChange,
   SourceFiles,
   ThreadMessage,
@@ -51,9 +52,12 @@ export {
   watch,
   webhookPath,
 } from "./handle.ts";
+export type { InstancesResult, LeaseAccess, LeaseRequest, ServesResult, SessionInfo, SessionsResult } from "./containers.ts";
 export { deriveKey, hmacHex, timingSafeEqual } from "./keys.ts";
 export { allowsRepo } from "../lib/repos.ts";
 export {
+  type Attach,
+  type AttachResult,
   type BuildReport,
   type Heartbeat,
   type HeartbeatResult,
@@ -64,4 +68,5 @@ export {
   type RunResult,
   signBuildReport,
 } from "./run.ts";
+export { instanceName, type SessionRecord, type SessionStore } from "./sessions.ts";
 export { SYNC_HEADER, signSync } from "./sync.ts";

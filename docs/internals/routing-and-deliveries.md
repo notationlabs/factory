@@ -26,7 +26,7 @@ stateDiagram-v2
 | Route | Caller and action |
 | :--- | :--- |
 | `POST /webhook/<key>` | Verifies delivery via channel Worker and enqueues runs or redeploys |
-| `POST /relay` | Verifies `ReplyTicket` and optional message signature, then posts or edits the reply. With `silent`, posts nothing and deletes the run's message instead. Refuses replies from lost runs with 409. A final reply with a `report`, for a ticket that names a session, gets the reply footer, and its runtime session ID goes in the session's record |
+| `POST /relay` | Verifies `ReplyTicket` and optional message signature, then posts or edits the reply. With `silent`, posts nothing and deletes the run's message instead. Refuses replies from lost runs with 409. A final reply with a `report`, for a ticket that names a session, gets the reply footer, which shows the ticket's container and instance. Its runtime session ID goes in the session's record only if the record still has that container and instance. The channel keeps the footer whole when it shortens a long reply |
 | `POST /messages` | Verifies `ReplyTicket` and fetches ordered thread messages |
 | `POST /heartbeat` | Verifies `ReplyTicket` and records the run's heartbeat |
 | `POST /tokens` | Verifies `TokenTicket` and refreshes container policy tokens, and the clone token if the request sets `clone` |
@@ -40,9 +40,9 @@ stateDiagram-v2
 | `GET /admin/repos` | Lists the last deploy and container builds of each repository where a role grants `deploys:read` |
 | `GET /admin/deliveries` | Lists the failed deliveries retained in the inbox, of the repositories where a role grants `deliveries:read` |
 | `POST /admin/replay` | Re-queues failed deliveries with fresh run IDs, of the repositories where a role grants `deliveries:replay` |
-| `GET /admin/serves` | Answers whether the hub has an outpost for a repository, for any signed-in person. It answers no unless a role grants `containers:ssh` or `sessions:resume` on the repository |
+| `GET /admin/serves` | Answers whether the hub has an outpost for a repository. It answers no unless a role lets the signed-in person use `containers:ssh` or `sessions:resume` on the repository |
 | `GET /admin/instances`, `POST /admin/shell`, `POST /admin/release` | Lists container instances, and opens and ends shells in them, where a role grants `containers:ssh`. See [Container Access](./container-access.md) |
-| `GET /admin/sessions`, `GET /admin/sessions/<id>`, `POST /admin/sessions/<id>/resume`, `POST /admin/sessions/<id>/release` | Lists, resolves, resumes and releases sessions, where a role grants `sessions:resume` |
+| `GET /admin/sessions`, `GET /admin/sessions/<id>`, `POST /admin/sessions/<id>/resume`, `POST /admin/sessions/<id>/release` | Lists, resolves, resumes and releases sessions, where a role grants `sessions:resume`. A session that the person may not resume answers 404, as an unknown one does |
 | `GET /s/<id>` | A page that says how to resume the session. It doesn't look the session up |
 
 ## Webhook ingestion and deduplication
@@ -61,11 +61,11 @@ Before responding 202, the router calls `store.inbox.receive(record)`. Because `
 
 1. Acknowledges the triggering post once through the channel Worker.
 2. Re-reads the current outpost configuration and resolves `deployer.worktree`.
-3. Gives the agent's session in the conversation its session ID, or keeps the one it has, and records the run's container and instance. The `ReplyTicket` names the session.
+3. Gives the agent's session in the conversation its session ID, or keeps the one it has, and records the run's container and instance and the time. The `ReplyTicket` names the session, the container and the instance.
 4. Mints a fresh `cloneToken` and per-policy installation tokens.
 5. Invokes `deployer.run(run)` to queue execution on the outpost container.
 
-A session ID is 6 characters, taken from a SHA-256 hash of the repo, the conversation and the agent. Two dispatches for the same session get the same ID without a lock. If another session already holds the ID, the router hashes again with an attempt number. `store.sessions.get(id)` returns the session's record. If the store fails, the run starts without a session ID, and its reply gets no footer.
+A session ID is 6 characters, taken from a SHA-256 hash of the repo, the conversation and the agent. Two dispatches for the same session get the same ID without a lock. If another session already holds the ID, the router hashes again with an attempt number. `store.sessions.get(id)` returns the session's record. If the store fails, the run starts without a session ID, and its reply gets no footer. On Cloudflare, KV keeps a session's record for 30 days after a dispatch last wrote it, and lists a repo's sessions from keys under `session-repos/<repo>/`.
 
 If an outpost container is still on its initial build, its placeholder Worker returns HTTP 503. On the first wait, `waitForBuild` posts a booting notice to the thread and schedules the next alarm 30 seconds later (`BUILD_POLL_MS`). Subsequent alarms skip token minting while `BuildWatch` reports a queued or active build.
 

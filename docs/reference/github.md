@@ -89,6 +89,10 @@ Each role has three fields:
 | `containers:ssh` | `factory container ssh` |
 | `sessions:resume` | `factory container resume` |
 
+`sessions:resume` grants a shell in effect. The agent's interactive interface runs commands in the container, with the container's credentials, so give `sessions:resume` only to people you would give `containers:ssh`.
+
+Roles decide who may wake an instance and get the command that connects to it. They don't decide who can connect. On Cloudflare, anyone with access to the Cloudflare account and an SSH key in `authorizedKeys` can connect to a running instance with `wrangler containers ssh`, without any role.
+
 A person may do something if any role matches them, the permission and the repo. Nothing is allowed by default. For example, in the hub above, a person with write access to `acme/web` may resume sessions in `acme/web`, but can't run `factory infra status`.
 
 A role scoped by `repos` or by `collaborators()` sees only its repos' deploys and deliveries, and replays only their deliveries. For `collaborators()`, those repos are the repos that the hub has deployed or has failed deliveries for, where the person has write access.

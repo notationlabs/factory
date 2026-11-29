@@ -80,7 +80,7 @@ A second attach with the same lease renews it, and writes the new tokens. A leas
 
 A session's lease holds its worktree. It takes the worktree's turn in the worktree lock, so new runs in the worktree wait, and each one posts a notice once that someone has the session open. An attach for a session fails with 409 if a run is in progress in the worktree, or another session is open in it. While the lease lasts, the runner saves the worktree and the session every `SAVE_INTERVAL_MS`. When the lease ends, it saves them again and frees the worktree. A shell's lease holds nothing and saves nothing.
 
-When the container gets `SIGTERM`, the runner ends each lease, which saves each resumed session. It waits up to `STOP_SAVE_TIMEOUT_MS` (2 minutes) for those saves, which is well within the 15 minutes that Cloudflare waits before it sends `SIGKILL`.
+When the container gets `SIGTERM`, the runner ends each lease, which saves each resumed session. It waits up to `STOP_SAVE_TIMEOUT_MS` (2 minutes) for those saves. Cloudflare documents no time between `SIGTERM` and `SIGKILL` for containers that Durable Objects manage, so the wait is short. If `SIGKILL` comes first, the session loses only what changed since its last save, which was at most `SAVE_INTERVAL_MS` (1 minute) before.
 
 ## Cloudflare
 

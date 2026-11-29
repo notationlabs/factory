@@ -59,11 +59,17 @@ export type MessagesResult = { messages: ThreadMessage[] };
 /** Which container's policy tokens the router mints again: a container of the repo's outpost. `expires` is in ms since the epoch. */
 export type TokenTicket = { repo: string; container: string; expires: number };
 
-/** What the runner posts to a run's `refresh.url`. The router answers with `Tokens`. */
-export type TokenRequest = { ticket: TokenTicket; signature: string };
+/**
+ * What the runner posts to a run's `refresh.url`. The router answers with
+ * `Tokens`, or with a `TokenResult` if `clone` is set.
+ */
+export type TokenRequest = { ticket: TokenTicket; signature: string; clone?: boolean };
 
 /** A token for each of a container's code host policies. */
 export type Tokens = { policy: string; repo: string; token: string }[];
+
+/** The policy tokens, with a read-only token for cloning the repo. */
+export type TokenResult = { tokens: Tokens; cloneToken: string };
 
 /** A container image's build, as the deployer reports it. `ref` is the code host's commit that the build's source was read at. `expires` is in ms since the epoch. */
 export type BuildReport = {

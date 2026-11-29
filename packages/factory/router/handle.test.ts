@@ -593,6 +593,20 @@ test("tokens mints a container's policy tokens again with a ticket the router si
   assert.equal((await refresh(s, { ticket, signature: await signTicket(ROOT_KEY, ticket as never) })).status, 401);
 });
 
+test("tokens also mints a read-only clone token when the request asks for one", async () => {
+  const s = runStore(accepted(), {});
+  const ticket = { repo: "acme/api", container: "dev", expires: Date.now() + 60_000 };
+  const response = await refresh(s, { ticket, signature: await signTokenTicket(ROOT_KEY, ticket), clone: true });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    tokens: [
+      { policy: "code", repo: "acme/api", token: 'token:acme/api:{"contents":"write"}' },
+      { policy: "docs", repo: "acme/docs", token: 'token:acme/docs:{"contents":"read"}' },
+    ],
+    cloneToken: 'token:acme/api:{"contents":"read"}',
+  });
+});
+
 test("tokens refuses a container that the repo's outpost no longer has", async () => {
   const s = runStore(accepted(), {});
   const ticket = { repo: "acme/api", container: "gone", expires: Date.now() + 60_000 };

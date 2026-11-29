@@ -18,6 +18,8 @@ Each run fetches `code-host.ts` and `runtimes/<id>.ts` from `FACTORY_MODULES_URL
 
 ## Token refresh and environment
 
+A run may wait in the queue for longer than its tokens last, since the router mints them when it dispatches the run. So before the runner updates the repo's clone, it posts `TokenTicket` to `/tokens` with `clone: true`, and the router answers with new policy tokens and a new clone token. If that request fails, the run goes on with the tokens it was dispatched with and its reply says so. A router that predates `clone` answers with the policy tokens alone, and the run keeps its clone token.
+
 Before launching the agent CLI, `writeTokens` atomically writes each policy token to `/data/github/<policy>` with mode 0600 using a temporary file and rename.
 
 While the agent runs up to the 2-hour `RUN_TIMEOUT_MS` limit, a 30-minute timer posts `TokenTicket` requests to `/tokens` and rotates those token files before GitHub's 1-hour expiry.
@@ -44,7 +46,7 @@ If the router answers a heartbeat with `lost`, or refuses a reply with 409, the 
 
 ## Stopping the agent
 
-The runner starts each command in its own process group. To stop the agent, it sends `SIGTERM` to the group, and `SIGKILL` 10 seconds later. This also stops the processes that the agent started, such as `tsc` or a dev server. The runner stops the agent when the run is lost, when it has run for 2 hours, or 30 seconds after the CLI writes its final result (`RESULT_GRACE_MS`). The runner waits for the CLI's output to close, which a process that the agent started, such as a dev server, can keep open.
+The runner starts each command in its own process group. To stop the agent, it sends `SIGTERM` to the group, and `SIGKILL` 10 seconds later. This also stops the processes that the agent started, such as `tsc` or a dev server. The runner stops the agent when the run is lost, when it has run for 2 hours, or 30 seconds after the CLI writes its final result (`RESULT_GRACE_MS`). When it stops the agent at 2 hours, the run's error says that the run hit the time limit, not the CLI's exit code. The runner waits for the CLI's output to close, which a process that the agent started, such as a dev server, can keep open.
 
 The final result is the reply if it isn't an error, whatever the CLI's exit code.
 

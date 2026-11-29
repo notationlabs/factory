@@ -205,6 +205,8 @@ let relays = 0;
 /** The token that the fake router mints when the runner asks for new tokens. */
 let freshToken = "push-token";
 const tokenRequests: TokenRequest[] = [];
+/** Whether the fake router answers like a router that can't mint clone tokens. */
+let oldRouter = false;
 /** The heartbeats that the runner has posted. */
 const heartbeats: Heartbeat[] = [];
 /** The runs that the fake router answers heartbeats for as lost, and whose replies it refuses as lost. */
@@ -314,7 +316,9 @@ before(async () => {
       if (pathname === "/tokens") {
         const body = JSON.parse(Buffer.concat(chunks).toString()) as TokenRequest;
         tokenRequests.push(body);
-        return response.end(JSON.stringify([{ policy: "code", repo: body.ticket.repo, token: freshToken }]));
+        const tokens = [{ policy: "code", repo: body.ticket.repo, token: freshToken }];
+        if (!body.clone || oldRouter) return response.end(JSON.stringify(tokens));
+        return response.end(JSON.stringify({ tokens, cloneToken: `clone-${freshToken}` }));
       }
       // Like the router, it names the message that each reply posted or replaced.
       const relay = JSON.parse(Buffer.concat(chunks).toString()) as Relay;
@@ -981,6 +985,31 @@ test("during a long run, the runner refreshes the tokens that gh and git read", 
   const { ticket, signature } = tokenRequests[0]!;
   assert.deepEqual([ticket.repo, ticket.container, signature], ["acme/api", "dev", "token-sig"]);
   assert.equal(readFileSync(join(data, "github", "code"), "utf8"), "fresh-token");
+});
+
+test("before a run starts, the runner asks the router for new tokens and a new clone token", async () => {
+  freshToken = "start-token";
+  tokenRequests.length = 0;
+  const id = "github:acme/api#66";
+  await post(run({ id, message: say(id, "hello") }));
+  assert.equal((await nextReply()).text, "done");
+  assert.equal(tokenRequests[0]!.clone, true);
+  assert.equal(lastCall()[1], "start-token");
+});
+
+test("a run starts with its own tokens when the router doesn't mint a clone token", async () => {
+  oldRouter = true;
+  freshToken = "old-router-token";
+  tokenRequests.length = 0;
+  try {
+    const id = "github:acme/api#67";
+    await post(run({ id, message: say(id, "hello") }));
+    assert.equal((await nextReply()).text, "done");
+    assert.equal(tokenRequests[0]!.clone, true);
+    assert.equal(lastCall()[1], "old-router-token");
+  } finally {
+    oldRouter = false;
+  }
 });
 
 test("the runner starts earlyoom, logs its output, and says in a run's reply when earlyoom stopped its agent's process", async () => {

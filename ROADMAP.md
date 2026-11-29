@@ -21,6 +21,7 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 - [x] **Remove the deployer's account token.** The deployer Worker no longer binds `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` or `KNOWN_HOSTS`, and `cloudflare.Deployer` no longer takes `knownHosts`. `factory container ssh` needs a way to set authorized keys again when it's built.
 - [x] **Run Droid as a runtime.** `@notation/factory-droid` provides the Droid `Account` for the hub and the `runtime` and `Agent` for outposts, the runner runs `droid exec` for agents of the `droid` runtime, and each runtime's plugin ships the `setup.sh` that installs its CLI, which the deployer adds to the container's build context as `factory-runtimes/<id>.sh`. Sessions persist under `~/.factory/sessions` like Claude's do under `~/.claude/projects`.
 - [x] **Keep plugins and Factory's image needs out of the core.** Each runtime's plugin and the code host's ship a runner module, which the deployer serves to containers and the runner imports for each run, so the runner no longer knows Claude, Droid or GitHub. The deployer adds Factory's layers (bun, git, the runtimes' setups, and the `factory` user) to the end of every Dockerfile, so a repo's Dockerfile only installs its toolchain. An outpost declares its resources in `.factory/infra.ts`, and names its hub for the CLI in `.factory/config.ts`. Not yet tested live.
+- [x] **Connect to containers.** `factory container ssh` opens a shell in a container instance, or runs a command in it and exits with its exit code. `factory container resume` opens the agent's interactive interface on a session, by its ID or the URL in the reply footer. Both find the hub from `--hub`, then `hub` in `.factory/config.ts`, then the hubs with a cached session, and `factory infra sign-in <url>` signs in to a hub. The CLI runs the deployer's command attached to the terminal, renews the instance's lease while it runs, and releases it on exit. `cloudflare.Deployer` takes `authorizedKeys`. Not yet tested live.
 
 ## Now: run Factory on this repo
 
@@ -54,8 +55,6 @@ In priority order.
   - Disable harness commit trailers. Optionally set a custom commit trailer.
   - Make the run timeout configurable, instead of the fixed 2 hours, and cap how many runs a container runs at once.
 - [ ] **CLI:**
-  - Add `factory container ssh`.
-  - Add `factory container resume`, which lists a container's sessions and attaches to one in the agent's interactive interface.
   - Have `factory repo install` refuse an App that lacks the events or permissions the outpost needs. When a deploy fails with a fix to make in the browser, open the fix's page, wait, and try again.
 - [ ] **Deployer:**
   - Run checks before storing an outpost config. Warn about triggers that can never run and about agents whose runtime the container doesn't declare. Check each policy against the App's installation: the App exists, the installation isn't suspended, and it grants each permission on each repo.

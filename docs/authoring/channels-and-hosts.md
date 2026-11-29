@@ -40,7 +40,7 @@ Export `channel(ctx: ChannelContext): Channel<E>` from a dedicated module path r
 | `messages` | Required for runs; fetches ordered `ThreadMessage` entries for a thread |
 | `reply` | Optional; posts or edits replies with hidden agent markers when shared |
 | `remove` | Optional; deletes a message that an earlier reply posted, when the agent ends a run with no reply. Without it, the router replaces the message with a short note |
-| `acknowledge` | Optional; adds an acknowledgment reaction on the incoming post; also gets the selectors of the triggers that start runs, and of all the outpost's triggers on the provider, which GitHub uses to add and remove listen labels |
+| `acknowledge` | Optional; adds an acknowledgment reaction on the incoming post; also gets the selectors of the triggers that start runs, which GitHub uses to add listen labels |
 | `answered` | Optional; shows that the incoming post has been answered, once a run's last reply or failure notice is posted. GitHub removes its 👀 reaction |
 | `read` | Code hosts; fetches `.factory/` files at a commit ref or default branch |
 | `writeStatus` | Code hosts; updates `FACTORY_STATUS` on the repository |

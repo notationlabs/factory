@@ -22,7 +22,6 @@ import {
   PUSH_ROLES,
   reactEyes,
   readDir,
-  removeLabel,
   repoToken,
   roles,
   sourceChanges,
@@ -400,23 +399,17 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       return threadMessages(await auth(), thread as Thread);
     },
 
-    async acknowledge(delivery, selectors, all) {
+    async acknowledge(delivery, selectors) {
       const payload = delivery.payload as Payload;
       const a = await auth();
-      const starting = selectors as Selector[];
-      const kept = starting.flatMap((s) => listenLabel(s) ?? []);
-      const added = [...new Set(kept.filter((l) => !hasLabel(delivery.data.labels, l)))];
-      // A mention that starts a run moves listening to the agents it starts.
-      const mentioned = starting.some((s) => s.mention && newlyMentions(delivery.data, s.mention));
-      const removed = mentioned
-        ? [...new Set((all as Selector[]).flatMap((s) => listenLabel(s) ?? []))].filter(
-            (l) => !hasLabel(kept, l) && hasLabel(delivery.data.labels, l),
-          )
-        : [];
+      const labels = new Set<string>();
+      for (const s of selectors as Selector[]) {
+        const label = listenLabel(s);
+        if (label && !hasLabel(delivery.data.labels, label)) labels.add(label);
+      }
       await Promise.all([
         reactEyes(a, delivery.repo, { issue: payload.issue.number, comment: payload.comment?.id }),
-        added.length ? addLabels(a, delivery.repo, payload.issue.number, added) : undefined,
-        ...removed.map((l) => removeLabel(a, delivery.repo, payload.issue.number, l)),
+        labels.size ? addLabels(a, delivery.repo, payload.issue.number, [...labels]) : undefined,
       ]);
     },
 

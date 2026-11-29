@@ -36,6 +36,8 @@ While streaming CLI output, `replies` throttles `POST /relay` edits to every 10 
 
 Each update passes the router-signed `ReplyMessage` ID so progress overwrites the same comment throughout the run.
 
+If the agent's final message is `[no reply]`, the runner sends its last relay with `silent` and `done`, and the router deletes the progress comment. Case, markdown and punctuation around the marker don't count, so `**[No reply].**` is the marker too. The runner never shows the marker as progress. A run that has notes, such as a failed save, posts its notes as the reply instead.
+
 ## Heartbeats
 
 The runner posts a heartbeat for each run it holds. It posts one when it takes the run and then one every 60 seconds (`HEARTBEAT_INTERVAL_MS`). The run's final reply carries `done`. A run that ends without a reply, such as a skipped run, sends a `done` heartbeat instead. If that heartbeat fails with a network error or a 5xx status, the runner tries again after 10 seconds, up to 3 times in total.

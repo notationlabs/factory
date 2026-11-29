@@ -92,6 +92,12 @@ export default class ChannelWorker extends WorkerEntrypoint<Env> {
     return reply(thread, text, message);
   }
 
+  async remove(thread: unknown, message: string) {
+    const { remove } = channel(context(this.env));
+    if (!remove) throw new Error("This connection's channel can't delete messages.");
+    await remove(thread, message);
+  }
+
   token(repo: string, permissions: Record<string, "read" | "write">) {
     const { token } = channel(context(this.env));
     if (!token) throw new Error("This connection's channel can't mint tokens.");

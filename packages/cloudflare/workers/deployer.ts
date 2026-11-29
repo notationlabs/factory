@@ -1,11 +1,13 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { deploy, evaluateOutpost, worktree } from "@notation/factory/deployer";
+import type { ReleaseRequest, ShellGrant, ShellRequest } from "@notation/factory";
 import { allowsRepo, type OutpostConfig, outpostKey, type Run, type SourceFiles } from "@notation/factory/router";
 import type { BuildWatch } from "./build-watch.ts";
 import { loaderContext } from "./loader.ts";
 import type { DeployerService } from "./outpost-api.ts";
 import runnerModules from "factory:runner-modules";
-import { deployOutposts, type OutpostsEnv, postRun, verifyRun } from "./outposts.ts";
+import { deployOutposts, outpostAccess, type OutpostsEnv, postRun, verifyRun } from "./outposts.ts";
+import { listInstances, openShell, releaseShell, verifyOutpostRequest } from "./shell.ts";
 import type { DurableObjectNamespace, R2Bucket, SecretsStoreSecret, WorkerLoader } from "./types.ts";
 
 type Env = OutpostsEnv & {
@@ -82,6 +84,24 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
 
   verifyRun(worker: string, timestamp: string, body: string, signature: string) {
     return verifyRun(this.env, worker, timestamp, body, signature);
+  }
+
+  async verifyRequest(worker: string, path: string, timestamp: string, body: string, signature: string) {
+    return verifyOutpostRequest(await this.env.FACTORY_ROOT_KEY.get(), worker, path, timestamp, body, signature);
+  }
+
+  /** The instances of the repo's container that have taken a run. */
+  async instances(repo: string, container: string) {
+    return listInstances(await outpostAccess(this.env, repo, container), repo, container);
+  }
+
+  /** Wakes the instance, restores it, and answers with the SSH command that connects to it. */
+  async shell(request: ShellRequest, grant: ShellGrant) {
+    return openShell(await outpostAccess(this.env, request.repo, request.container), request, grant);
+  }
+
+  async release(request: ReleaseRequest) {
+    return releaseShell(await outpostAccess(this.env, request.repo, request.container), request);
   }
 
   async credentials(runtimes: string[], repo: string) {

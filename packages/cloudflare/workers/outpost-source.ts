@@ -1,4 +1,14 @@
 import type { OutpostConfig } from "@notation/factory/router";
+import type { AuthorizedKey } from "./outpost-settings.ts";
+
+/**
+ * The SSH settings of an outpost Worker's container in its `wrangler.json`.
+ * Without keys, SSH stays off.
+ */
+export const sshConfig = (keys: AuthorizedKey[] = []) =>
+  keys.length
+    ? { ssh: { enabled: true }, authorized_keys: keys.map(({ name, publicKey }) => ({ name, public_key: publicKey })) }
+    : {};
 
 /** A runtime's account, as the deployer binds it. `setup` is the script that installs the runtime's CLI. */
 export type RuntimeAccount = { setup?: string };

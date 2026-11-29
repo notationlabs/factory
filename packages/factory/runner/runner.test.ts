@@ -474,7 +474,7 @@ test("runs the agent on its branch's worktree, and replies with its final messag
   assert.equal(cwd, worktree);
   assert.equal(token, "push-token");
   // The runner's prompt comes first, then the agent's own.
-  assert.match(args!, /--model claude-opus-5-5 --effort high --append-system-prompt You're running headless, .* Be brief\./);
+  assert.match(args!, /--model claude-opus-5-5 --effort high --system-prompt-snapshot off --append-system-prompt You're running headless, .* Be brief\./);
   assert.equal(sh(worktree, "branch", "--show-current"), "issue-1");
   assert.equal(readFileSync(join(home, ".npmrc"), "utf8"), "registry=x");
   assert.deepEqual(JSON.parse(readFileSync(join(home, ".config", "app.json"), "utf8")), { region: "eu" });

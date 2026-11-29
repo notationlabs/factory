@@ -11,6 +11,8 @@ import {
   type RepoDeploy,
   type RouterConfig,
   type RouterStore,
+  type SessionRecord,
+  type SessionStore,
 } from "@notation/factory/router";
 import type { DeliveryInbox } from "./inbox.ts";
 import type { RepoSync } from "./repo-sync.ts";
@@ -109,6 +111,14 @@ const deploys = (env: RouterEnv): DeployLog => {
   };
 };
 
+/** The KV prefix of each session's record, as `sessions/<session ID>`. */
+export const SESSIONS_PREFIX = "sessions/";
+
+const sessions = (env: RouterEnv): SessionStore => ({
+  get: async (id) => ((await env.FACTORY_KV.get(`${SESSIONS_PREFIX}${id}`, "json")) ?? undefined) as SessionRecord | undefined,
+  put: (record) => env.FACTORY_KV.put(`${SESSIONS_PREFIX}${record.id}`, JSON.stringify(record)),
+});
+
 /** The router's store, which the router Worker and the inbox's objects share. */
 export const routerStore = async (env: RouterEnv, background?: (task: Promise<unknown>) => void): Promise<RouterStore> => ({
   config: ((await env.FACTORY_KV.get("config", "json")) ?? {}) as Partial<RouterConfig>,
@@ -121,6 +131,7 @@ export const routerStore = async (env: RouterEnv, background?: (task: Promise<un
   syncKey: async () => env.FACTORY_SYNC_KEY?.get(),
   inbox: inbox(env),
   deploys: deploys(env),
+  sessions: sessions(env),
   queueDeploys: (changes) => env.REPO_SYNC.get(env.REPO_SYNC.idFromName("sync")).start(changes),
   ...(background && { background }),
 });

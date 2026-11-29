@@ -61,7 +61,17 @@ export {
   type Relay,
   type RelayResult,
   type Run,
+  type RunReport,
   type RunResult,
   signBuildReport,
 } from "./run.ts";
+export {
+  canResume,
+  resolveSession,
+  SESSION_PATH,
+  type SessionKey,
+  type SessionRecord,
+  type SessionStore,
+  sessionUrl,
+} from "./sessions.ts";
 export { SYNC_HEADER, signSync } from "./sync.ts";

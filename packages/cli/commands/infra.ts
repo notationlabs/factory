@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DeliveriesResult, ReplayResult, ReposResult } from "@notation/factory/router";
-import { admin } from "./operator.ts";
+import { admin, HubError } from "./operator.ts";
 import { type HubConfig, loadConfig, shell } from "./shell.ts";
 
 const hubDir = () => {
@@ -51,19 +51,41 @@ export const infraDown = async () => {
 
 const short = (ref?: string) => (ref ? ref.slice(0, 7) : undefined);
 
-/** Prints each repo's last deploy and its containers' builds, then the failed deliveries. */
+/** The admin route's answer, or `undefined` if no role grants the person its permission. */
+const ifAllowed = async <T>(call: Promise<T>) => {
+  try {
+    return await call;
+  } catch (error) {
+    if (error instanceof HubError && error.status === 403) return undefined;
+    throw error;
+  }
+};
+
+/**
+ * Prints each repo's last deploy and its containers' builds, then the failed
+ * deliveries. Each part lists only the repos where the person's roles let
+ * them see it.
+ */
 export const infraStatus = async () => {
   const router = await routerUrl();
-  const repos = await admin<ReposResult>(router, "GET", "/admin/repos");
-  const deliveries = await admin<DeliveriesResult>(router, "GET", "/admin/deliveries");
-  if (!repos.repos.length) console.log("The hub has deployed no repos.");
-  for (const { repo, status, builds } of repos.repos) {
+  const repos = await ifAllowed(admin<ReposResult>(router, "GET", "/admin/repos"));
+  const deliveries = await ifAllowed(admin<DeliveriesResult>(router, "GET", "/admin/deliveries"));
+  if (!repos && !deliveries) {
+    throw new Error("No role on the hub lets you see its deploys or its deliveries. Ask its owner for a role with deploys:read or deliveries:read.");
+  }
+  if (!repos) console.log("No role lets you see the hub's deploys.");
+  else if (!repos.repos.length) console.log("The hub has deployed no repos that you can see.");
+  for (const { repo, status, builds } of repos?.repos ?? []) {
     const from = status.ref ? ` from ${short(status.ref)}` : "";
     console.log(`${repo}: ${status.state}${from} at ${status.at}`);
     if (status.error) console.log(`  ${status.error.split("\n").join("\n  ")}`);
     for (const [container, build] of Object.entries(builds)) {
       console.log(`  ${container}: build ${build.state} at ${short(build.ref)}${build.url ? ` ${build.url}` : ""}`);
     }
+  }
+  if (!deliveries) {
+    console.log("\nNo role lets you see the hub's failed deliveries.");
+    return;
   }
   if (!deliveries.failed.length) {
     console.log("\nNo deliveries failed in the last 7 days.");

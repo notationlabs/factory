@@ -36,10 +36,10 @@ stateDiagram-v2
 | `GET /restart/callback` | Signs the person in, checks them against `from`, and restarts the run |
 | `GET /restart/started` | Confirms the restart, when the delivery has no URL to return to |
 | `POST /admin/sign-in` | Starts GitHub OAuth sign-in for the `factory` CLI |
-| `POST /admin/session` | Exchanges an OAuth code for a 4-hour operator session token |
-| `GET /admin/repos` | Lists each repository's last deploy and container builds |
-| `GET /admin/deliveries` | Lists failed deliveries retained in the inbox |
-| `POST /admin/replay` | Re-queues failed deliveries with fresh run IDs |
+| `POST /admin/session` | Exchanges an OAuth code for a 4-hour session token, for anyone who signs in |
+| `GET /admin/repos` | Lists the last deploy and container builds of each repository where a role grants `deploys:read` |
+| `GET /admin/deliveries` | Lists the failed deliveries retained in the inbox, of the repositories where a role grants `deliveries:read` |
+| `POST /admin/replay` | Re-queues failed deliveries with fresh run IDs, of the repositories where a role grants `deliveries:replay` |
 
 ## Webhook ingestion and deduplication
 

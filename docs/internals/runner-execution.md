@@ -38,6 +38,8 @@ While streaming CLI output, `replies` throttles `POST /relay` edits to every 10 
 
 Each update passes the router-signed `ReplyMessage` ID so progress overwrites the same comment throughout the run.
 
+The final relay carries a `report`: the runtime's name, the runtime's session ID, the model that the CLI reported, the worktree's `HEAD` commit, the run's duration, and the `stats` that the runtime's `parse` returned. The router records the session ID and builds the reply footer from the report. A skipped run's note carries no report.
+
 If the agent's final message is `[no reply]`, the runner sends its last relay with `silent` and `done`, and the router deletes the progress comment. Case, markdown and punctuation around the marker don't count, so `**[No reply].**` is the marker too. The runner never shows the marker as progress. A run that has notes, such as a failed save, posts its notes as the reply instead.
 
 ## Heartbeats

@@ -34,7 +34,7 @@ Because a run may wait behind an image build or in a worktree queue before start
 | `ReplyTicket` | `POST /relay` and `POST /messages` to read threads and post or edit replies; `POST /heartbeat` for heartbeats |
 | `TokenTicket` | `POST /tokens` to mint 1-hour installation tokens matching container policies |
 
-The `ReplyTicket` names its delivery and run. The router uses them to match a heartbeat to its run, and to refuse replies from a lost run.
+The `ReplyTicket` names its delivery and run. The router uses them to match a heartbeat to its run, and to refuse replies from a lost run. It also names the run's session ID, so a run's report can only change its own session's record.
 
 The router also signs each posted reply's comment ID with `router:message` over `[ticketSignature, messageId]`, preventing a compromised ticket or container from overwriting arbitrary comments on an issue.
 

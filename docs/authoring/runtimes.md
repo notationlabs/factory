@@ -41,7 +41,7 @@ The container runner loads `runtimes/<id>.ts` dynamically without `node_modules`
 | `args` | Required; builds CLI flags for print mode, permissions, model, and system prompt |
 | `input` | Optional; overrides stdin payload when the CLI lacks a system prompt flag |
 | `resume` | Required; returns extra CLI arguments to resume a saved session ID |
-| `parse` | Required; extracts `result`, `isError`, and `sessionId` from final stdout. The runner also calls it on each stdout line, and stops the CLI 30 seconds after a line it returns a result for |
+| `parse` | Required; extracts `result`, `isError`, `sessionId`, and optional `stats` from final stdout. The runner also calls it on each stdout line, and stops the CLI 30 seconds after a line it returns a result for |
 | `message` | Optional; parses an NDJSON stdout line into streaming assistant text |
 | `model` | Optional; parses an NDJSON stdout line into the active model identifier |
 | `session` | Optional; returns the session ID from an NDJSON stdout line. The runner needs it to save a new session during the run |
@@ -49,3 +49,24 @@ The container runner loads `runtimes/<id>.ts` dynamically without `node_modules`
 | `env` | Optional; extra process environment variables such as `DISABLE_AUTOUPDATER` |
 
 The runner writes `prompt`, or the return value of `input`, to `stdin` rather than passing it as a CLI flag so long threads never hit OS `ARG_MAX` limits.
+
+### Run stats
+
+`parse` can return `stats`, a `RunStats` object, for the footer that the router adds to the run's final reply. Every field is optional. Leave out what the CLI doesn't report, and the footer leaves out the matching row or summary part:
+
+```ts
+type RunStats = {
+  /** For example "Opus 5.5". */
+  modelName?: string;
+  /** The runtime CLI's version. */
+  version?: string;
+  /** The tokens in the context window at the end of the run. */
+  contextUsed?: number;
+  /** The model's context window, in tokens. */
+  contextWindow?: number;
+  turns?: number;
+  costUsd?: number;
+};
+```
+
+The runner adds the runtime's `name`, the model that `model` read, the worktree's commit and the run's duration.

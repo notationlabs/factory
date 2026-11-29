@@ -1,7 +1,9 @@
 import { ResourceGroup } from "@notation/resource";
 import type { OperatorAuth as OperatorAuthContract } from "@notation/factory";
 import * as v from "valibot";
+import { contributeRoles } from "./access.ts";
 import type { Connection } from "./connection.ts";
+import { user } from "./selectors.ts";
 
 const operatorAuthConfig = v.object({
   /**
@@ -17,7 +19,10 @@ export type OperatorAuthOptions = OperatorAuthConfig & {
   connection: Connection;
 };
 
-/** Operators sign in with GitHub, through the connection's App, and the router checks their login and id against `users`. */
+/**
+ * A shorthand for `Access` with one role, named by `id`: `users` may use
+ * `deploys:read`, `deliveries:read` and `deliveries:replay` on every repo.
+ */
 export class OperatorAuth
   extends ResourceGroup<OperatorAuthConfig>
   implements OperatorAuthContract
@@ -29,12 +34,8 @@ export class OperatorAuth
     const { users } = v.parse(operatorAuthConfig, config);
     super("github/OperatorAuth", id, config);
     this.connection = connection;
-    connection.router.store.contribute({
-      operators: {
-        provider: "github",
-        connection: connection.name,
-        users,
-      },
+    contributeRoles(connection, {
+      [id]: { who: users.map(user), can: ["deploys:read", "deliveries:read", "deliveries:replay"] },
     });
   }
 }

@@ -1,3 +1,4 @@
+export { Access, type AccessOptions } from "./access.ts";
 export type { Channel } from "./channel.ts";
 export { CodeHost, type CodeHostOptions } from "./code-host.ts";
 export { Connection, type ConnectionOptions } from "./connection.ts";

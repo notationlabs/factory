@@ -70,9 +70,10 @@ Every selector requires `from`. Pass a single rule or an array of rules built fr
 | :--- | :--- |
 | `github.collaborators()` | Matches non-bot users with `admin`, `maintain`, or `write` permission on the repo |
 | `github.user(login)` | Matches a specific non-bot GitHub login case-insensitively |
-| `github.team(slug)` | Accepted in `.factory/infra.ts`, but not evaluated by the router yet |
+| `github.user(id)` | Matches a numeric GitHub account ID, which still matches after the user renames their account |
+| `github.team("org/team-slug")` | Matches active members of the team, in an org where the hub's GitHub App is installed |
 
-Do not rely on `github.team(slug)` alone: the router does not resolve team memberships yet and skips triggers whose only match is a team check. Combine `team()` with `github.collaborators()` or `github.user(...)`, or use those selectors directly.
+`github.team()` needs the App's organization permission Members read, so each installation owner must accept the App's new permissions once. The router asks GitHub about team membership and write access, and keeps each answer for up to one minute.
 
 Bot accounts never match any `from` selector, and comments created by the hub's own GitHub App are ignored before matching so agent replies never trigger recursive loops.
 

@@ -127,4 +127,10 @@ export default class ChannelWorker extends WorkerEntrypoint<Env> {
     if (!canTrigger) throw new Error("This connection's channel can't check who may trigger an agent.");
     return canTrigger(selector, delivery, person);
   }
+
+  matchRole(who: unknown, person: Operator, repos: string[]) {
+    const { matchRole } = channel(context(this.env));
+    if (!matchRole) throw new Error("This connection's channel can't check roles.");
+    return matchRole(who, person, repos);
+  }
 }

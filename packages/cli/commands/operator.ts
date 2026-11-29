@@ -113,7 +113,21 @@ const session = async (router: string) => {
   return fresh.session;
 };
 
-/** Calls an admin route of the hub at `router`. A refused session is dropped, and the operator signs in again once. */
+/** An admin route's refusal, with the status the hub answered. */
+export class HubError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/**
+ * Calls an admin route of the hub at `router`. A refused session is dropped,
+ * and the person signs in again once. Throws a `HubError` if the hub refuses
+ * the call.
+ */
 export const admin = async <T>(router: string, method: string, path: string, body?: unknown): Promise<T> => {
   const call = async () =>
     fetch(new URL(path, router), {
@@ -130,6 +144,6 @@ export const admin = async <T>(router: string, method: string, path: string, bod
     response = await call();
   }
   const result = (await response.json().catch(() => ({}))) as T & { error?: string };
-  if (!response.ok) throw new Error(`The hub's ${method} ${path} failed: ${result.error ?? `status ${response.status}`}`);
+  if (!response.ok) throw new HubError(`The hub's ${method} ${path} failed: ${result.error ?? `status ${response.status}`}`, response.status);
   return result;
 };

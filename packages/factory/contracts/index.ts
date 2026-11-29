@@ -19,16 +19,19 @@ export type {
   TriggerEntry,
 } from "./outpost.ts";
 export type { CodeHostRunner, RunContext, RunStats, RuntimeOutput, RuntimeRunner, ToolCall } from "./runner.ts";
-export type {
-  CodeHostEntry,
-  ConnectionEntry,
-  OperatorsEntry,
-  RepoPattern,
-  Router,
-  RouterChannelOptions,
-  RouterConfig,
-  RouterConfigContribution,
-  RouterConfigStore,
+export {
+  ACCESS_PERMISSIONS,
+  type AccessPermission,
+  type CodeHostEntry,
+  type ConnectionEntry,
+  type OperatorsEntry,
+  type RepoPattern,
+  type RoleEntry,
+  type Router,
+  type RouterChannelOptions,
+  type RouterConfig,
+  type RouterConfigContribution,
+  type RouterConfigStore,
 } from "./router.ts";
 export type {
   Vault,

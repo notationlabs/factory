@@ -36,7 +36,7 @@ While streaming CLI output, `replies` throttles `POST /relay` edits to every 10 
 
 Each update passes the router-signed `ReplyMessage` ID so progress overwrites the same comment throughout the run.
 
-If the agent's final message is `[no reply]`, the runner sends its last relay with `silent` and `done`, and the router deletes the progress comment. The runner never shows `[no reply]` as progress. The run's notes, such as a failed save, are only logged.
+If the agent's final message is `[no reply]`, the runner sends its last relay with `silent` and `done`, and the router deletes the progress comment. Case, markdown and punctuation around the marker don't count, so `**[No reply].**` is the marker too. The runner never shows the marker as progress. A run that has notes, such as a failed save, posts its notes as the reply instead.
 
 ## Heartbeats
 

@@ -76,8 +76,8 @@ case "$prompt" in
     echo '{"type":"system","subtype":"init","model":"claude-opus-5-5"}'
     echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Looking."}]}}'
     sleep 0.3
-    echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"[no reply]"}]}}'
-    echo "{\\"type\\":\\"result\\",\\"result\\":\\" [no reply] \\",\\"session_id\\":\\"$session\\"}"
+    echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"**[no reply]**"}]}}'
+    echo "{\\"type\\":\\"result\\",\\"result\\":\\" [No reply]. \\",\\"session_id\\":\\"$session\\"}"
     exit 0 ;;
   *"use memory"*)
     echo "sending SIGTERM to process $$ uid 1000 \\"tsc\\": badness 900, VmRSS 3174 MiB" > "${calls}.oom.new"
@@ -900,7 +900,17 @@ test("an agent that ends with the no-reply marker posts nothing, and has the rou
   assert.equal(last.silent, true);
   assert.equal(last.done, true);
   assert.deepEqual(last.message, { id, signature: "msig" });
-  assert.ok(!replies.some((r) => r.text.includes("[no reply]")));
+  assert.ok(!replies.some((r) => /no reply/i.test(r.text)));
+});
+
+test("an agent that ends with the no-reply marker on a run with notes posts the notes", async () => {
+  state.set("worktrees/issue-66.bundle", Buffer.from("not a bundle"));
+  const conversation = "github:acme/api#66";
+  await post(run({ id: conversation, message: say(conversation, "stay quiet") }, { worktree: { branch: "issue-66" } }));
+  let last = await nextReply();
+  while (!last.done) last = await nextReply();
+  assert.equal(last.silent, undefined);
+  assert.match(last.text, /^> Factory couldn't restore this worktree's saved state/);
 });
 
 test("the system prompt tells the agent how not to reply", async () => {

@@ -84,7 +84,7 @@ const verifyLease = async (rootKey: string, token: string): Promise<LeaseGrant |
   } catch {
     return undefined;
   }
-}
+};
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -173,11 +173,26 @@ const open = async (
 
 /**
  * The grant of the request's lease token, if it is for `lease` and for the
- * session `session` or a shell, and a role still lets its person use
- * `permission` on its repo. Otherwise a response: 401 without a good token
- * for the lease, 403 without the permission, and 502 if the platform can't
- * say. A renewal or a release takes the lease token, and never the admin
- * session, so it can't need a new sign-in.
+ * session `session` or a shell. Otherwise a response: 400 without a lease,
+ * and 401 without a good token for the lease. A renewal or a release takes
+ * the lease token, and never the admin session, so it can't need a new
+ * sign-in.
+ */
+const leaseGrant = async (request: Request, store: RouterStore, lease: unknown, session: string | null) => {
+  if (!isLease(lease)) return json(400, { error: "the body needs lease" });
+  const header = request.headers.get("authorization") ?? "";
+  const token = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
+  const grant = token ? await verifyLease(await store.rootKey(), token) : undefined;
+  if (!grant || grant.lease !== lease || grant.session !== session) {
+    return json(401, { error: "send the lease token that the hub answered with the lease" });
+  }
+  return grant;
+};
+
+/**
+ * The grant as `leaseGrant` finds it, if a role still lets its person use
+ * `permission` on its repo. Otherwise also 403 without the permission, and
+ * 502 if the platform can't say.
  */
 const leaseHolder = async (
   request: Request,
@@ -186,13 +201,8 @@ const leaseHolder = async (
   lease: unknown,
   session: string | null,
 ) => {
-  if (!isLease(lease)) return json(400, { error: "the body needs lease" });
-  const header = request.headers.get("authorization") ?? "";
-  const token = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
-  const grant = token ? await verifyLease(await store.rootKey(), token) : undefined;
-  if (!grant || grant.lease !== lease || grant.session !== session) {
-    return json(401, { error: "send the lease token that the hub answered with the lease" });
-  }
+  const grant = await leaseGrant(request, store, lease, session);
+  if (grant instanceof Response) return grant;
   const channel = signInChannel(store);
   if (channel instanceof Response) return channel;
   const person = await permitted(store, { person: { login: grant.login, id: grant.id }, channel }, permission, grant.repo);
@@ -239,19 +249,36 @@ const instances = async (request: Request, url: URL, store: RouterStore) => {
   }
 };
 
+/**
+ * Renews a shell's or a resume's lease, on the repo, container and instance
+ * in the lease token. It doesn't read the session, so a renewal works after
+ * the session's record or agent changes. The runner already has the
+ * session for a lease that it holds.
+ */
+const renew = async (request: Request, store: RouterStore, permission: AccessPermission, lease: unknown, session: string | null) => {
+  const grant = await leaseHolder(request, store, permission, lease, session);
+  if (grant instanceof Response) return grant;
+  const prepared = await prepare(store, grant.repo, grant.container);
+  if (prepared instanceof Response) return prepared;
+  console.log(
+    JSON.stringify({
+      operator: grant.login,
+      repo: grant.repo,
+      container: grant.container,
+      instance: grant.instance,
+      ...(session !== null && { session }),
+      state: session === null ? "shell renewed" : "resume renewed",
+    }),
+  );
+  const renewal: ShellRequest = { repo: grant.repo, container: grant.container, name: grant.instance, lease: grant.lease, ...prepared.grant };
+  return open(store, prepared.shell, renewal, grant, session);
+};
+
 /** `POST /admin/shell`: opens a shell, or runs a command, in a container's instance, or renews its lease. */
 const shell = async (request: Request, store: RouterStore) => {
   const body = await readBody(request);
   if (body instanceof Response) return body;
-  if (body.lease !== undefined) {
-    const grant = await leaseHolder(request, store, "containers:ssh", body.lease, null);
-    if (grant instanceof Response) return grant;
-    const prepared = await prepare(store, grant.repo, grant.container);
-    if (prepared instanceof Response) return prepared;
-    console.log(JSON.stringify({ operator: grant.login, repo: grant.repo, container: grant.container, instance: grant.instance, state: "shell renewed" }));
-    const renewal: ShellRequest = { repo: grant.repo, container: grant.container, name: grant.instance, lease: grant.lease, ...prepared.grant };
-    return open(store, prepared.shell, renewal, grant, null);
-  }
+  if (body.lease !== undefined) return renew(request, store, "containers:ssh", body.lease, null);
   const { repo, container, name, command } = body;
   if (typeof repo !== "string" || typeof container !== "string") return json(400, { error: "the body needs repo and container" });
   const bad = badName(name);
@@ -295,7 +322,7 @@ const release = async (store: RouterStore, grant: LeaseGrant) => {
 const releaseShell = async (request: Request, store: RouterStore) => {
   const body = await readBody(request);
   if (body instanceof Response) return body;
-  const grant = await leaseHolder(request, store, "containers:ssh", body.lease, null);
+  const grant = await leaseGrant(request, store, body.lease, null);
   return grant instanceof Response ? grant : release(store, grant);
 };
 
@@ -337,40 +364,26 @@ const sessionFor = async (request: Request, store: RouterStore, id: string) => {
 const resume = async (request: Request, store: RouterStore, id: string) => {
   const body = await readBody(request);
   if (body instanceof Response) return body;
-  let record: SessionRecord | undefined;
-  let person: { login: string; id: string };
-  let place: { container: string; instance: string };
-  if (body.lease !== undefined) {
-    const grant = await leaseHolder(request, store, "sessions:resume", body.lease, id);
-    if (grant instanceof Response) return grant;
-    record = await store.sessions?.get(id);
-    if (!record) return json(404, { error: `The hub has no session ${id}.` });
-    person = grant;
-    place = grant;
-  } else {
-    const found = await sessionFor(request, store, id);
-    if (found instanceof Response) return found;
-    ({ record, person } = found);
-    place = record;
-  }
+  if (body.lease !== undefined) return renew(request, store, "sessions:resume", body.lease, id);
+  const found = await sessionFor(request, store, id);
+  if (found instanceof Response) return found;
+  const { record, person } = found;
   if (!record.runtimeSession) {
     return json(409, { error: `The session ${id} has no runtime session yet. Its runs haven't reported one.` });
   }
-  const { container, instance } = place;
-  const prepared = await prepare(store, record.repo, container);
+  const prepared = await prepare(store, record.repo, record.container);
   if (prepared instanceof Response) return prepared;
   const agent = prepared.outpost.agents[record.agent];
   if (!agent) return json(404, { error: `The outpost of ${record.repo} no longer has the agent ${record.agent}.` });
-  console.log(JSON.stringify({ operator: person.login, session: id, state: body.lease ? "resume renewed" : "resume" }));
+  console.log(JSON.stringify({ operator: person.login, session: id, state: "resume" }));
   return open(
     store,
     prepared.shell,
     {
       repo: record.repo,
-      container,
-      name: instance,
+      container: record.container,
+      name: record.instance,
       session: { conversation: record.conversation, agent: { ...agent, id: record.agent }, runtimeSession: record.runtimeSession },
-      ...(body.lease !== undefined && { lease: body.lease as string }),
       ...prepared.grant,
     },
     person,
@@ -382,7 +395,7 @@ const resume = async (request: Request, store: RouterStore, id: string) => {
 const releaseSession = async (request: Request, store: RouterStore, id: string) => {
   const body = await readBody(request);
   if (body instanceof Response) return body;
-  const grant = await leaseHolder(request, store, "sessions:resume", body.lease, id);
+  const grant = await leaseGrant(request, store, body.lease, id);
   return grant instanceof Response ? grant : release(store, grant);
 };
 
@@ -413,7 +426,8 @@ const releaseSession = async (request: Request, store: RouterStore, id: string) 
  *
  * *Only `repo`, `container`, `name` and `command`. The router adds the rest.
  * †With the lease token. The router takes the repo, container and instance
- * from the token, and checks the person's roles again on each request.
+ * from the token. It checks the person's roles again on each renewal, and
+ * not on a release.
  *
  * A shell or resume answer gives a lease and a lease token. The CLI asks
  * again with the lease before `leaseMs` have passed, for as long as it is
@@ -423,9 +437,7 @@ const releaseSession = async (request: Request, store: RouterStore, id: string) 
 export const containerRoutes = (request: Request, route: string, store: RouterStore): Promise<Response> | undefined => {
   const url = new URL(request.url);
   const { method } = request;
-  if (method === "GET" && route === "serves") {
-    return serves(request, url, store);
-  }
+  if (method === "GET" && route === "serves") return serves(request, url, store);
   if (method === "GET" && route === "instances") return instances(request, url, store);
   if (method === "POST" && route === "shell") return shell(request, store);
   if (method === "POST" && route === "release") return releaseShell(request, store);

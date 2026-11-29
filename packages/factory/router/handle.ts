@@ -63,6 +63,7 @@ import {
   signTicket,
   signTokenTicket,
   type TokenRequest,
+  type TokenResult,
   type Tokens,
   verifyBuildReport,
   verifyMessage,
@@ -642,7 +643,8 @@ const heartbeat = async (request: Request, store: RouterStore) => {
 
 /**
  * Mints a container's policy tokens again, if the router signed the
- * ticket. The tokens follow the outpost config that the repo has now.
+ * ticket. The tokens follow the outpost config that the repo has now. If
+ * the request sets `clone`, it also mints a read-only token for the clone.
  */
 const tokens = async (request: Request, store: RouterStore) => {
   let body: TokenRequest;
@@ -660,7 +662,11 @@ const tokens = async (request: Request, store: RouterStore) => {
   if (!outpost) return json(404, { error: `${ticket.repo} has no outpost` });
   if (!outpost.containers[ticket.container]) return json(404, { error: `the outpost has no container ${ticket.container}` });
   try {
-    return json(200, await mintTokens(store, outpost, ticket.repo, ticket.container));
+    const tokens = await mintTokens(store, outpost, ticket.repo, ticket.container);
+    if (!body.clone) return json(200, tokens);
+    // `mintTokens` threw if the hub has no code host channel.
+    const cloneToken = await codeHostChannel(store)!.channel!.token(ticket.repo, { contents: "read" });
+    return json(200, { tokens, cloneToken } satisfies TokenResult);
   } catch (error) {
     return json(502, { error: message(error) });
   }

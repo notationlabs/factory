@@ -44,8 +44,7 @@ const fakeOutpost = (answer: (path: string, body: unknown) => Response) => {
   return requests;
 };
 
-const attached = (command?: string[]) =>
-  Response.json({ id: "0123abcd", answer: { cwd: "/data/worktrees/acme-api/issue-1", envFile: "/data/shell/env", ...(command && { command }) } });
+const attached = () => Response.json({ id: "0123abcd", answer: { script: "/data/shell/leases/l-1" } });
 
 test("a request signed for one path of an outpost Worker doesn't verify for another", async () => {
   const requests = fakeOutpost(() => Response.json({ instances: [] }));
@@ -102,13 +101,14 @@ test("a shell wakes the instance through its outpost Worker, and connects with s
   assert.ok(!renewed.argv.includes("-t"));
 });
 
-test("a resume sends the session to the runner, runs its interactive command with a terminal, and its release reaches the runner", async () => {
-  const requests = fakeOutpost((path) => (path === "/shell" ? attached(["env", "CLAUDE_CONFIG_DIR=/c", "claude", "--resume", "s-1"]) : Response.json({ ok: true })));
+test("a resume sends the session to the runner, runs the lease's script with a terminal, and its release reaches the runner", async () => {
+  const requests = fakeOutpost((path) => (path === "/shell" ? attached() : Response.json({ ok: true })));
   const session = { conversation: "c1", agent: { id: "coder", runtime: "claude" }, runtimeSession: "s-1" };
   const shell = await opened(openShell(access, { repo: "acme/api", container: "dev", name: "worktree:issue-1", session, ...grant }));
   assert.deepEqual((requests[0]!.body as OutpostShell).attach.session, session);
   assert.ok(shell.argv.includes("-t"));
-  assert.match(shell.argv.at(-1)!, /'claude' '--resume' 's-1'/);
+  // The script runs the session's interface, so the remote command names the script only once.
+  assert.equal(shell.argv.at(-1)!.split("'/data/shell/leases/l-1'").length, 2);
 
   await releaseShell(access, { repo: "acme/api", container: "dev", name: "worktree:issue-1", lease: shell.lease });
   assert.deepEqual(requests[1], { path: "/release", body: { name: "worktree:issue-1", lease: shell.lease } });
@@ -134,25 +134,32 @@ test("a runner's 409 or 422 resolves to a refusal with its status", async () => 
   });
 });
 
-test("the remote command exits with a message when it can't read the credentials", { skip: process.getuid?.() === 0 }, () => {
+/** A lease's script as the runner writes it, for a worktree `dir`, reading `dir/env`. */
+const leaseScript = (dir: string, mode = 0o700) => {
+  const script = join(dir, "script");
+  const lines = [`set -a; . '${join(dir, "env")}'; set +a`, `cd '${dir}' || exit 1`, `exec "$@"`];
+  writeFileSync(script, `${lines.join("\n")}\n`, { mode });
+  return script;
+};
+
+test("the remote command exits with a message when it can't read the lease's script", { skip: process.getuid?.() === 0 }, () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "factory-shell-")));
-  const envFile = join(dir, "env");
-  writeFileSync(envFile, "export SECRET=x\n", { mode: 0o000 });
-  const result = spawnSync("sh", ["-c", remoteCommand({ cwd: dir, envFile }, ["echo", "ran"])], { encoding: "utf8" });
+  writeFileSync(join(dir, "env"), "export SECRET=x\n");
+  const result = spawnSync("sh", ["-c", remoteCommand({ script: leaseScript(dir, 0o000) }, ["echo", "ran"])], { encoding: "utf8" });
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /can't read the instance's credentials/);
 });
 
-test("the remote command reads the credentials, starts in the worktree, runs the command, and keeps its exit code", () => {
+test("the remote command runs the lease's script with the command, and keeps its exit code", () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "factory-shell-")));
-  const envFile = join(dir, "env");
-  writeFileSync(envFile, "export SECRET='it'\\''s here'\n");
-  const answer = { cwd: dir, envFile };
-  const printed = spawnSync("sh", ["-c", remoteCommand(answer, ["sh", "-c", 'printf "%s|%s" "$PWD" "$SECRET"'])], { encoding: "utf8" });
-  assert.equal(printed.stdout, `${dir}|it's here`);
+  writeFileSync(join(dir, "env"), "export SECRET='it'\\''s here'\n");
+  const answer = { script: leaseScript(dir) };
+  const printed = spawnSync("sh", ["-c", remoteCommand(answer, ["sh", "-c", 'printf "%s|%s|%s" "$PWD" "$SECRET" "$1"', "x", "it's"])], {
+    encoding: "utf8",
+  });
+  assert.equal(printed.stdout, `${dir}|it's here|it's`);
   assert.equal(spawnSync("sh", ["-c", remoteCommand(answer, ["sh", "-c", "exit 7"])]).status, 7);
-  assert.equal(spawnSync("sh", ["-c", remoteCommand({ cwd: join(dir, "missing"), envFile }, ["true"])], { stdio: "ignore" }).status, 1);
 });
 
 test("the ssh command takes the remote command as one argument", () => {

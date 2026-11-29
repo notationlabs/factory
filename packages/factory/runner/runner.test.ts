@@ -13,6 +13,8 @@ const bin = join(root, "bin");
 const data = join(root, "data");
 const home = join(root, "home");
 const calls = join(root, "calls");
+// The runner looks for a lease's processes here, as it does in /proc.
+const proc = join(root, "proc");
 const port = 40000 + Math.floor(Math.random() * 20000);
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
@@ -359,6 +361,7 @@ const startRunner = async () => {
       PATH: `${bin}:${process.env.PATH}`,
       HOME: home,
       FACTORY_DATA: data,
+      FACTORY_PROC_DIR: proc,
       FACTORY_RUNNER_PORT: String(port),
       FACTORY_STATE_URL: `${serverUrl()}/state`,
       FACTORY_MODULES_URL: `${serverUrl()}/modules`,
@@ -1233,14 +1236,17 @@ test("after the container sleeps, an attach restores the worktree, writes the cr
   assert.equal(response.status, 200);
   const answer = (await response.json()) as AttachResult;
   const worktree = join(data, "worktrees", "acme-api", "issue-80");
-  assert.deepEqual(answer, { cwd: worktree, envFile: join(data, "shell", "env") });
+  assert.deepEqual(answer, { script: join(data, "shell", "leases", "l1") });
   assert.equal(readFileSync(join(worktree, "notes.txt"), "utf8"), "draft\n");
   assert.equal(readFileSync(join(home, ".npmrc"), "utf8"), "registry=x");
-  const env = execFileSync("sh", ["-c", `. "${answer.envFile}"; printf '%s|%s|%s' "$CLAUDE_CODE_OAUTH_TOKEN" "$FACTORY_TOKEN_FILE" "$PATH"`]).toString();
-  const [token, tokenFile, path] = env.split("|");
+  const printed = 'printf "%s|" "$PWD" "$CLAUDE_CODE_OAUTH_TOKEN" "$FACTORY_TOKEN_FILE" "$PATH" "$HOME" "$USER" "$LOGNAME" "$FACTORY_LEASE"';
+  const env = execFileSync("sh", [answer.script, "sh", "-c", printed], { env: { PATH: "/usr/bin:/bin", HOME: "/root", USER: "root" } }).toString();
+  const [cwd, token, tokenFile, path, ...rest] = env.split("|");
+  assert.equal(cwd, worktree);
   assert.equal(token, "it's-secret");
   assert.equal(readFileSync(tokenFile!, "utf8"), "push-token");
   assert.ok(path!.startsWith(join(data, "bin")));
+  assert.deepEqual(rest, [home, "factory", "factory", "l1", ""]);
   assert.deepEqual(await status(), { active: 0, leases: 1 });
 
   assert.deepEqual(await (await attach({ lease: "l1", worktree: { branch: "issue-80" }, ms: 200 })).json(), answer);
@@ -1269,8 +1275,11 @@ test("a resumed session holds its worktree: runs wait and post a notice once, an
   assert.equal(response.status, 200);
   const answer = (await response.json()) as AttachResult;
   const configDir = join(data, "agents", "coder", ".claude");
-  assert.equal(answer.cwd, join(data, "worktrees", "acme-api", "issue-82"));
-  assert.deepEqual(answer.command?.filter((part) => !part.startsWith("CLAUDE_ENV_FILE=")), [
+  const worktree = join(data, "worktrees", "acme-api", "issue-82");
+  const script = readFileSync(answer.script, "utf8");
+  assert.match(script, new RegExp(`cd '${worktree}' \\|\\| exit 1`));
+  const command = /^exec ('env' .*)$/m.exec(script)![1]!.split(" ").map((part) => part.slice(1, -1));
+  assert.deepEqual(command.filter((part) => !part.startsWith("CLAUDE_ENV_FILE=")), [
     "env",
     "DISABLE_AUTOUPDATER=1",
     `CLAUDE_CONFIG_DIR=${configDir}`,
@@ -1298,17 +1307,25 @@ test("a resumed session holds its worktree: runs wait and post a notice once, an
   const written = (key: string) => writes.get(key) ?? 0;
   const [bundle, tarball] = ["worktrees/issue-82.bundle", "sessions/github-acme-api-82/coder.tar.gz"];
   const before = [written(bundle), written(tarball)];
-  writeFileSync(join(answer.cwd, "resumed.txt"), "by hand\n");
+  writeFileSync(join(worktree, "resumed.txt"), "by hand\n");
   execFileSync("sh", ["-c", `echo "by hand" >> "${transcript}"`]);
   await until(() => written(bundle) > before[0]! && written(tarball) > before[1]!);
   assert.equal(readFileSync(calls, "utf8"), calledBefore);
 
+  // A process that the connection started, which the runner finds by the lease in its environment.
+  const agentProcess = spawn("sh", [answer.script, "sleep", "100"], { stdio: "ignore" });
+  mkdirSync(join(proc, String(agentProcess.pid)), { recursive: true });
+  writeFileSync(join(proc, String(agentProcess.pid), "environ"), "HOME=/h\0FACTORY_LEASE=r1\0");
+  assert.ok(alive(agentProcess.pid!));
+
   assert.equal((await releaseLease("r1")).status, 200);
+  await until(() => !alive(agentProcess.pid!));
+  assert.ok(!existsSync(answer.script));
   const reply = await nextReplyIn(id);
   assert.equal(reply.text, "done");
   assert.equal(reply.message?.id, `m${relays - 1}`);
   assert.match(lastCall()[2]!, /--resume s-issue-82/);
-  assert.equal(readFileSync(join(answer.cwd, "resumed.txt"), "utf8"), "by hand\n");
+  assert.equal(readFileSync(join(worktree, "resumed.txt"), "utf8"), "by hand\n");
 });
 
 test("a session can't be resumed while a run is in progress in its worktree", async () => {

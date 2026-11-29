@@ -1322,6 +1322,86 @@ const ENV_FILE = join(DATA, "shell", "env");
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
+/** Where each lease's script is, by lease id. */
+const LEASE_SCRIPTS = join(DATA, "shell", "leases");
+
+/** Where the runner finds the container's processes. Tests point it elsewhere. */
+const PROC = process.env.FACTORY_PROC_DIR ?? "/proc";
+
+/** A lease id that the runner takes, which is safe as a file name. */
+const isLeaseId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(id);
+
+/**
+ * Writes the script that a connection under `lease` runs as `factory`, and
+ * answers its path. Only `factory` can read it. The script marks its
+ * processes with `FACTORY_LEASE`, reads `ENV_FILE`, changes to `cwd`, and
+ * runs its arguments, or else `command`, or else an interactive shell.
+ * The connection's SSH command names only the script, so it stays short
+ * however long `command` is.
+ */
+const writeLeaseScript = async (lease: string, cwd: string, command: string[] | undefined) => {
+  const script = join(LEASE_SCRIPTS, lease);
+  const lines = [
+    `export FACTORY_LEASE=${shellQuote(lease)}`,
+    `set -a; . ${shellQuote(ENV_FILE)}; set +a`,
+    `cd ${shellQuote(cwd)} || exit 1`,
+    `if [ $# -gt 0 ]; then exec "$@"; fi`,
+    ...(command
+      ? [`exec ${command.map(shellQuote).join(" ")}`]
+      : [`if command -v bash >/dev/null 2>&1; then exec bash; fi`, `exec sh`]),
+  ];
+  await mkdir(LEASE_SCRIPTS, { recursive: true, mode: 0o700 });
+  await writeFile(`${script}.new`, `${lines.join("\n")}\n`, { mode: 0o700 });
+  await rename(`${script}.new`, script);
+  return script;
+};
+
+/**
+ * The processes that a lease's connection started: those whose environment
+ * has the lease's `FACTORY_LEASE`, and which still run. A process that
+ * exited but wasn't reaped has an empty environment.
+ */
+const leaseProcesses = async (lease: string) => {
+  const marker = `\0FACTORY_LEASE=${lease}\0`;
+  const entries = await readdir(PROC).catch(() => []);
+  const pids: number[] = [];
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
+    const environ = await readFile(join(PROC, entry, "environ"), "latin1").catch(() => "");
+    if (!`\0${environ}`.includes(marker)) continue;
+    try {
+      process.kill(Number(entry), 0);
+      pids.push(Number(entry));
+    } catch {}
+  }
+  return pids;
+};
+
+/**
+ * Stops the processes that a lease's connection started, so that nothing
+ * writes to the worktree or the session once the lease ends. They get
+ * SIGTERM, and SIGKILL if they still run `STOP_GRACE_MS` later.
+ */
+const stopLeaseProcesses = async (lease: string) => {
+  const signal = (pids: number[], name: NodeJS.Signals) => {
+    for (const pid of pids) {
+      try {
+        process.kill(pid, name);
+      } catch {}
+    }
+  };
+  let pids = await leaseProcesses(lease);
+  if (!pids.length) return;
+  signal(pids, "SIGTERM");
+  const deadline = Date.now() + STOP_GRACE_MS;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    pids = await leaseProcesses(lease);
+    if (!pids.length) return;
+  }
+  signal(pids, "SIGKILL");
+};
+
 /** Writes `ENV_FILE`. Only `factory` can read it. */
 const writeEnvFile = async (env: Record<string, string | undefined>) => {
   const lines = Object.entries(env).flatMap(([name, value]) =>
@@ -1350,13 +1430,19 @@ const renew = (id: string, lease: Lease, ms: number) => {
   lease.timer = setTimeout(() => void release(id, "lapsed"), ms);
 };
 
-/** Ends the lease `id`, if the runner has it. */
+/**
+ * Ends the lease `id`, if the runner has it. It stops the processes that
+ * the connection started before the final save, so that a run which waits
+ * for the worktree doesn't resume the session while they still write.
+ */
 const release = async (id: string, reason: string) => {
   const lease = leases.get(id);
   if (!lease) return;
   leases.delete(id);
   clearTimeout(lease.timer);
+  await stopLeaseProcesses(id);
   await lease.end?.();
+  await rm(join(LEASE_SCRIPTS, id), { force: true });
   log({ lease: id, state: "released", reason });
 };
 
@@ -1374,11 +1460,12 @@ const release = async (id: string, reason: string) => {
  *    worktree, which restores its snapshot if it isn't checked out.
  * 3. For a session, restores its transcript, and writes the session file,
  *    so the next run resumes the same session.
- * 4. Writes the container's files, and the agent's for a session, and
- *    `ENV_FILE`.
+ * 4. Writes the container's files, and the agent's for a session,
+ *    `ENV_FILE`, and the lease's script (see `writeLeaseScript`).
  * 5. For a session, saves the worktree and the session every
  *    `SAVE_INTERVAL_MS`, and once more when the lease ends, which frees the
- *    worktree. A lease ends when it lapses, or with `/release`.
+ *    worktree. A lease ends when it lapses, or with `/release`, which
+ *    stops the connection's processes first.
  */
 const attach = async (body: Attach): Promise<AttachResult> => {
   const existing = leases.get(body.lease);
@@ -1450,8 +1537,17 @@ const attach = async (body: Attach): Promise<AttachResult> => {
       configDir,
       ...(adapter && { prefix: `~/${adapter.configDir}/`, moved: adapter.configEnv ? (adapter.homeFiles ?? []) : [] }),
     }).catch((error: unknown) => notes.push(`Factory couldn't write the container's files: ${message(error)}`));
-    await writeEnvFile({ ...body.env, PATH: `${BIN}:${process.env.PATH}`, FACTORY_TOKEN_FILE: tokenFile(body) });
-    const answer: AttachResult = { cwd: worktree.path, envFile: ENV_FILE, ...(command && { command }), ...(notes.length && { notes }) };
+    // setpriv, and some runuser and su, keep root's HOME, USER and LOGNAME, so the file sets them for `factory`.
+    await writeEnvFile({
+      ...body.env,
+      HOME,
+      USER: "factory",
+      LOGNAME: "factory",
+      PATH: `${BIN}:${process.env.PATH}`,
+      FACTORY_TOKEN_FILE: tokenFile(body),
+    });
+    const script = await writeLeaseScript(body.lease, worktree.path, command);
+    const answer: AttachResult = { script, ...(notes.length && { notes }) };
     const lease: Lease = { answer };
     if (current && owner) {
       const saves = saver({ ...owner, id: `lease:${body.lease}` }, worktree, transcripts, () => current);
@@ -1497,14 +1593,14 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === "POST" && pathname === "/attach") {
       const body = JSON.parse(await readBody(request)) as Attach;
-      if (typeof body?.lease !== "string" || typeof body.repo !== "string" || typeof body.ms !== "number") {
+      if (!isLeaseId(body?.lease) || typeof body.repo !== "string" || typeof body.ms !== "number") {
         return send(response, 400, { error: "not an attach request" });
       }
       return send(response, 200, await attach(body));
     }
     if (request.method === "POST" && pathname === "/release") {
       const body = JSON.parse(await readBody(request)) as Release;
-      if (typeof body?.lease !== "string") return send(response, 400, { error: "not a release request" });
+      if (!isLeaseId(body?.lease)) return send(response, 400, { error: "not a release request" });
       await release(body.lease, "released");
       return send(response, 200, { ok: true });
     }

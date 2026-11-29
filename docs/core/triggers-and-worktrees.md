@@ -111,7 +111,7 @@ A queued run fetches thread messages from the router only when it leaves the que
 Before dispatching to a container, the router reacts with 👀 (`eyes`) on the triggering comment or issue opening post. As the agent runs:
 
 - **Streaming edits** – The runner reads the agent's `stream-json` output, quotes the latest assistant text or `"Thinking..."` status, and edits a single reply comment at most once every 10 seconds while ignoring repeated identical text.
-- **Elapsed clock** – Each progress edit appends a `<sub>` footer with the model name and duration, refreshing every 60 seconds when the agent is quiet.
+- **Elapsed clock** – Each progress edit appends a `<sub>` footer with the model's ID and duration, refreshing every 60 seconds when the agent is quiet.
 - **Final replacement** – On completion or failure, the runner edits that same comment with the final result or error. If the container stops first, the router edits it with the lost notice. Runs time out after 2 hours, and the error says so.
 
 ### Reply footer

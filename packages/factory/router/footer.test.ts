@@ -21,7 +21,7 @@ test("the footer is a collapsed table of everything the router and the run repor
       model: "claude-opus-5-5",
       commit: "3f9c2ab1234567",
       ms: 252_000,
-      stats: { modelName: "Opus 5.5", version: "2.1.332", contextUsed: 76_000, contextWindow: 200_000, turns: 18, costUsd: 0.84 },
+      stats: { version: "2.1.332", contextUsed: 76_000, contextWindow: 200_000, turns: 18, costUsd: 0.84 },
     },
     resume: "https://router.test/s/k7m2q9",
     ssh: { container: false },
@@ -88,7 +88,7 @@ test("the footer keeps the runner's text from closing its code spans or cells", 
 test("the footer's text outside code spans can't mention anyone or make a link", () => {
   const footer = replyFooter({
     session,
-    report: { runtime: "@team [x](https://evil.test)", model: "@m", stats: { modelName: "[Opus](https://evil.test) @alice", version: "@v1" } },
+    report: { runtime: "@team [x](https://evil.test)", model: "@m", stats: { version: "@v1" } },
   });
   assert.match(footer, /\| Harness \| team x\(https:\/\/evil\.test\) v1 \|/);
   assert.match(footer, /\| Model \| m \|/);

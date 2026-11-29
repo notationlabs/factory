@@ -29,16 +29,12 @@ test("parse reads the run's stats from the init event, the main session's last m
     result: "done",
     isError: undefined,
     sessionId: "s1",
-    stats: { modelName: "Opus 5.5", version: "2.1.332", contextUsed: 76_000, contextWindow: 200_000, turns: 18, costUsd: 0.84 },
+    stats: { version: "2.1.332", contextUsed: 76_000, contextWindow: 200_000, turns: 18, costUsd: 0.84 },
   });
 });
 
 test("parse leaves out the stats that the output doesn't have", () => {
   assert.deepEqual(claude.parse(lines({ type: "result", result: "done", session_id: "s1" }))?.stats, {});
-  const dated = claude.parse(lines({ type: "system", subtype: "init", model: "claude-sonnet-4-5-20250929" }, { type: "result", result: "x" }));
-  assert.deepEqual(dated?.stats, { modelName: "Sonnet 4.5" });
-  const other = claude.parse(lines({ type: "system", subtype: "init", model: "opusplan" }, { type: "result", result: "x" }));
-  assert.deepEqual(other?.stats, {});
 });
 
 const context = { cwd: "/w", dataDir: "/data", configDir: "/c" };

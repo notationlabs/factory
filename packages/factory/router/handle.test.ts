@@ -1074,7 +1074,7 @@ test("a run's last reply gets the footer, and its report's session ID goes in th
   await advance(record, store, 0);
   const { reply } = runs[0]!;
   const id = reply.ticket.session!;
-  const report = { runtime: "Claude Code", sessionId: "runtime-1", ms: 5_000, stats: { modelName: "Opus 5.5", turns: 2 } };
+  const report = { runtime: "Claude Code", sessionId: "runtime-1", ms: 5_000, stats: { turns: 2 } };
   assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "working", report })).status, 200);
   assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "done", done: true, report })).status, 200);
   assert.equal(replies[0], "working");

@@ -604,12 +604,12 @@ test("a droid agent's messages during a run share one comment, which its final r
   const body = run({ id: conversation, message: say(conversation, "talk to me") }, { runtimes: ["droid"], agent });
   await post(body);
   const first = await nextReply();
-  assert.match(first.text, /^> Looking\.\n\n<sub>Claude Sonnet 5\.5 working • 0:0\d<\/sub>$/);
+  assert.match(first.text, /^> Looking\.\n\n<sub>claude-sonnet-5-5 working • 0:0\d<\/sub>$/);
   const thinking = await nextReply();
-  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>Claude Sonnet 5\.5 working • 0:0\d<\/sub>$/);
+  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>claude-sonnet-5-5 working • 0:0\d<\/sub>$/);
   assert.deepEqual(thinking.message, { id, signature: "msig" });
   const second = await nextReply();
-  assert.match(second.text, /^> Found it\.\n\n<sub>Claude Sonnet 5\.5 working • 0:0\d<\/sub>$/);
+  assert.match(second.text, /^> Found it\.\n\n<sub>claude-sonnet-5-5 working • 0:0\d<\/sub>$/);
   assert.deepEqual(second.message, { id, signature: "msig" });
   const final = await nextReply();
   assert.equal(final.text, "done");
@@ -878,14 +878,14 @@ test("the agent's messages during a run share one comment, which its final reply
   const body = run({ id: conversation, message: say(conversation, "talk to me") }, { worktree: { branch: "issue-5" } });
   await post(body);
   const first = await nextReply();
-  assert.match(first.text, /^> Looking\.\n\n<sub>Claude Opus 5\.5 working • 0:0\d<\/sub>$/);
+  assert.match(first.text, /^> Looking\.\n\n<sub>claude-opus-5-5 working • 0:0\d<\/sub>$/);
   assert.equal(first.message, undefined);
   // Each thought shows as "Thinking...", posted once.
   const thinking = await nextReply();
-  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>Claude Opus 5\.5 working • 0:0\d<\/sub>$/);
+  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>claude-opus-5-5 working • 0:0\d<\/sub>$/);
   assert.deepEqual(thinking.message, { id, signature: "msig" });
   const second = await nextReply();
-  assert.match(second.text, /^> Found it\.\n\n<sub>Claude Opus 5\.5 working • 0:0\d<\/sub>$/);
+  assert.match(second.text, /^> Found it\.\n\n<sub>claude-opus-5-5 working • 0:0\d<\/sub>$/);
   assert.deepEqual(second.message, { id, signature: "msig" });
   const final = await nextReply();
   assert.equal(final.text, "done");
@@ -893,7 +893,7 @@ test("the agent's messages during a run share one comment, which its final reply
   // Only the last reply carries the report, with the model that the CLI named and the worktree's commit.
   assert.equal(first.report, undefined);
   const { ms, commit, ...report } = final.report!;
-  assert.deepEqual(report, { runtime: "Claude Code", sessionId: "s-issue-5", stats: { modelName: "Opus 5.5" }, model: "claude-opus-5-5" });
+  assert.deepEqual(report, { runtime: "Claude Code", sessionId: "s-issue-5", stats: {}, model: "claude-opus-5-5" });
   assert.equal(typeof ms, "number");
   assert.match(commit!, /^[0-9a-f]{40}$/);
   // A subagent's tool calls are logged too, and a command is logged on one line.

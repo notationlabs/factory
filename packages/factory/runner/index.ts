@@ -878,17 +878,6 @@ const relay = async (run: Run, text: string, message: ReplyMessage | undefined, 
 /** What the runner reads from the agent's output while it runs. */
 type Progress = { message(text: string): void; model(name: string): void };
 
-/**
- * A model's name for people. Claude's ids, such as `claude-opus-5-5`, become
- * "Claude Opus 5.5". Other names, such as Cursor's "Composer 2.5", stay as
- * they are.
- */
-const modelName = (model: string) => {
-  const claude = /^claude-([a-z]+)-(\d+(?:-\d)?)(?:-\d{8})?$/.exec(model);
-  if (!claude) return model;
-  return `Claude ${claude[1]![0]!.toUpperCase()}${claude[1]!.slice(1)} ${claude[2]!.replace("-", ".")}`;
-};
-
 /** A duration as `m:ss`, or `h:mm:ss` from an hour. */
 const clock = (ms: number) => {
   const seconds = Math.floor(ms / 1000);
@@ -906,7 +895,7 @@ const progressText = (text: string, ms: number, model?: string) => {
     .split("\n")
     .map((line) => (line ? `> ${line}` : ">"))
     .join("\n");
-  return `${quoted}\n\n<sub>${model ? `${modelName(model)} working` : "Working"} • ${clock(ms)}</sub>`;
+  return `${quoted}\n\n<sub>${model ? `${model} working` : "Working"} • ${clock(ms)}</sub>`;
 };
 
 /**

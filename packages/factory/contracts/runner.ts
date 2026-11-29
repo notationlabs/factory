@@ -33,8 +33,6 @@ export type ToolCall = { name: string; input?: unknown };
  * adds to the run's reply. A runtime leaves out what its CLI doesn't report.
  */
 export type RunStats = {
-  /** For example "Opus 5.5". */
-  modelName?: string;
   /** The runtime CLI's version. */
   version?: string;
   /** The tokens in the context window at the end of the run. */
@@ -111,7 +109,7 @@ export type RuntimeRunner = {
   message?(line: string): string | undefined;
   /**
    * Reads one line of the CLI's output while it runs, and returns the
-   * model's name or id, if the line has it. The runner shows the model
+   * model's id, if the line has it. The runner shows the model
    * under the agent's messages.
    */
   model?(line: string): string | undefined;

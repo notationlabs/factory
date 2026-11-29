@@ -44,6 +44,8 @@ When posting a run to an outpost Worker, the deployer signs `${timestamp}.${body
 
 The outpost Worker rejects payloads older than 5 minutes (`RUN_MAX_AGE_MS`) and delegates verification to `DEPLOYER.verifyRun` over RPC so it never holds `FACTORY_ROOT_KEY`.
 
+The deployer's other requests to an outpost Worker, `POST /instances`, `POST /shell` and `POST /release`, are signed with the `outpost-access:<worker>` key over `${timestamp}.${path}.${body}`. The outpost Worker checks them with `DEPLOYER.verifyRequest`.
+
 `BuildWatch` uses the same pattern for `POST /builds`, attaching a 5-minute `BuildReport` expiry signed with `router:builds`.
 
 ## Admin sessions

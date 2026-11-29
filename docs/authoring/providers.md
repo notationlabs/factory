@@ -82,4 +82,47 @@ Bind platform secrets and runner endpoints before starting each container, witho
 
 Also inject every `Account` secret under its declared variable name, plus matching `OutpostSecret` entries filtered with `allowsRepo`. Start a run by posting its signed `Run` payload to the container.
 
+### Container access
+
+A deployer can implement three optional methods on `RemoteDeployer`, for `factory container ssh` and `factory container resume`. The router checks the person's roles before it calls them. On a deployer without them, the router answers 501.
+
+```ts
+type Instance = {
+  repo: string;
+  container: string;
+  /** `worktree:<branch>` or `scratch:<conversation>`. */
+  name: string;
+  running: boolean;
+};
+
+type ShellRequest = Omit<Instance, "running"> & {
+  /** Runs this instead of an interactive shell. */
+  command?: string[];
+  /** Restores this session's transcript, and holds the worktree, for `resume`. */
+  session?: { conversation: string; agent: string };
+  /** The lease that an earlier answer gave, which this request renews. */
+  lease?: string;
+};
+
+type ShellAccess = {
+  /** What the CLI runs on the user's machine, attached to the terminal. */
+  argv: string[];
+  env?: Record<string, string>;
+  lease: string;
+  /** When the instance may sleep again, unless the CLI asks again. */
+  leaseUntil: number;
+  notes?: string[];
+};
+
+instances?(repo: string, container: string): Promise<Instance[]>;
+shell?(request: ShellRequest, grant: ShellGrant): Promise<ShellAccess>;
+release?(request: ReleaseRequest): Promise<void>;
+```
+
+- `instances` lists the instances that have taken a run, and whether each one runs now.
+- `shell` wakes the instance with the same credentials as a run, restores its worktree, keeps it awake until `leaseUntil`, and says how to connect. `grant` is what the router adds: the container's runtimes and files, a clone token and the policy tokens, and for a resume, the agent's config and the runtime's session ID. Throw an error with a message for the person, such as when the container has no free instance.
+- `release` ends a lease when the CLI disconnects. For a resume, save the worktree and the transcript first.
+
+The runner does the work inside the container. Post an `Attach` to the runner's `POST /attach`, and a `Release` to `POST /release`, and keep the container awake while `GET /status` answers `leases` above 0. See [Container Access](../internals/container-access.md).
+
 The router marks a run lost if it gets no heartbeat for 5 minutes, counting from the first heartbeat. If your deployer holds a run while its container starts, post a heartbeat to `run.reply.heartbeat` when you take the run, and then every minute until the runner has it. If you can't deliver the run, send the failure reply with `done: true`.

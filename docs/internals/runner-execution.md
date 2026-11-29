@@ -12,6 +12,8 @@ The outpost Worker wakes the container via `startAndWaitForPorts` (passing accou
 | `branch:<repo>:<branch>` | Serializes agent execution per repository branch worktree via `execute` |
 | `scratch:<conv>` | Serializes agent execution per conversation scratch worktree via `execute` |
 
+The runner also takes `POST /attach` and `POST /release`, which start and end a connection's lease, and `GET /status`, which counts the runs it holds and its leases. A resumed session's lease takes its worktree's turn in the worktree lock. See [Container Access](./container-access.md).
+
 Each run fetches `code-host.ts` and `runtimes/<id>.ts` from `FACTORY_MODULES_URL` and caches them by content hash under `/data/modules/` so updated hub modules load without restarting the container.
 
 `codeHost.setup` runs once per module version to configure git credentials and install a `gh` wrapper in `/data/bin` that reads `FACTORY_TOKEN_FILE` per invocation.

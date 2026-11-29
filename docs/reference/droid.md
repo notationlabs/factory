@@ -59,3 +59,4 @@ When `autonomy` is omitted, Factory passes `--skip-permissions-unsafe` so unatte
 | Agent settings | Enables `showThinkingInMainView` in `settings.json` |
 | Session resume | `--session-id <sessionId>` |
 | Transcript persistence | `sessions` directory across container sleeps |
+| Reply footer stats | Turns. Droid's output has no version, cost or context window |

@@ -26,7 +26,7 @@ stateDiagram-v2
 | Route | Caller and action |
 | :--- | :--- |
 | `POST /webhook/<key>` | Verifies delivery via channel Worker and enqueues runs or redeploys |
-| `POST /relay` | Verifies `ReplyTicket` and optional message signature, then posts or edits the reply. With `silent`, posts nothing and deletes the run's message instead. Refuses replies from lost runs with 409 |
+| `POST /relay` | Verifies `ReplyTicket` and optional message signature, then posts or edits the reply. With `silent`, posts nothing and deletes the run's message instead. Refuses replies from lost runs with 409. A final reply with a `report`, for a ticket that names a session, gets the reply footer, and its runtime session ID goes in the session's record |
 | `POST /messages` | Verifies `ReplyTicket` and fetches ordered thread messages |
 | `POST /heartbeat` | Verifies `ReplyTicket` and records the run's heartbeat |
 | `POST /tokens` | Verifies `TokenTicket` and refreshes container policy tokens, and the clone token if the request sets `clone` |
@@ -53,12 +53,15 @@ Before responding 202, the router calls `store.inbox.receive(record)`. Because `
 
 ## Alarm loop and build waiting
 
-`DeliveryInbox` immediately arms an alarm to run `advance(record, store)`. On its first pass, `advance` executes four steps:
+`DeliveryInbox` immediately arms an alarm to run `advance(record, store)`. On its first pass, `advance` executes five steps:
 
 1. Acknowledges the triggering post once through the channel Worker.
 2. Re-reads the current outpost configuration and resolves `deployer.worktree`.
-3. Mints a fresh `cloneToken` and per-policy installation tokens.
-4. Invokes `deployer.run(run)` to queue execution on the outpost container.
+3. Gives the agent's session in the conversation its session ID, or keeps the one it has, and records the run's container and instance. The `ReplyTicket` names the session.
+4. Mints a fresh `cloneToken` and per-policy installation tokens.
+5. Invokes `deployer.run(run)` to queue execution on the outpost container.
+
+A session ID is 6 characters, taken from a SHA-256 hash of the repo, the conversation and the agent. Two dispatches for the same session get the same ID without a lock. If another session already holds the ID, the router hashes again with an attempt number. `resolveSession(store, id)` in `packages/factory/router/sessions.ts` returns the session's record. If the store fails, the run starts without a session ID, and its reply gets no footer.
 
 If an outpost container is still on its initial build, its placeholder Worker returns HTTP 503. On the first wait, `waitForBuild` posts a booting notice to the thread and schedules the next alarm 30 seconds later (`BUILD_POLL_MS`). Subsequent alarms skip token minting while `BuildWatch` reports a queued or active build.
 

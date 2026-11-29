@@ -887,6 +887,12 @@ test("the agent's messages during a run share one comment, which its final reply
   const final = await nextReply();
   assert.equal(final.text, "done");
   assert.deepEqual(final.message, { id, signature: "msig" });
+  // Only the last reply carries the report, with the model that the CLI named and the worktree's commit.
+  assert.equal(first.report, undefined);
+  const { ms, commit, ...report } = final.report!;
+  assert.deepEqual(report, { runtime: "Claude Code", sessionId: "s-issue-5", stats: { modelName: "Opus 5.5" }, model: "claude-opus-5-5" });
+  assert.equal(typeof ms, "number");
+  assert.match(commit!, /^[0-9a-f]{40}$/);
   // A subagent's tool calls are logged too, and a command is logged on one line.
   assert.deepEqual(toolLogs(body.id), [
     { run: body.id, worktree: "issue-5", tool: "Bash", argument: "npm test -- --watch=false" },

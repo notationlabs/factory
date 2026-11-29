@@ -1084,12 +1084,16 @@ test("a run's last reply gets the footer, and its report's session ID goes in th
   assert.equal(sessions.records.get(id)?.runtimeSession, "runtime-1");
 });
 
-test("a reply whose ticket names no session gets no footer", async () => {
+test("a last reply gets no footer if its ticket names no session, or it has no report", async () => {
   const replies: string[] = [];
-  const s: RouterStore = { ...runStore({ ...accepted(), reply: async (_thread, text) => void replies.push(text) }, {}), sessions: memorySessions() };
+  const sessions = memorySessions();
+  const s: RouterStore = { ...runStore({ ...accepted(), reply: async (_thread, text) => void replies.push(text) }, {}), sessions };
   const ticket = { connection: "fake/main", thread: { repo: "acme/api" }, expires: Date.now() + 60_000 };
-  await relay(s, { ticket, signature: await signTicket(ROOT_KEY, ticket), text: "done", done: true });
-  assert.deepEqual(replies, ["done"]);
+  await relay(s, { ticket, signature: await signTicket(ROOT_KEY, ticket), text: "done", done: true, report: {} });
+  await sessions.put({ id: "k7m2q9", repo: "acme/api", conversation: "c1", agent: "coder", container: "dev", instance: "scratch:c1" });
+  const named = { ...ticket, session: "k7m2q9" };
+  await relay(s, { ticket: named, signature: await signTicket(ROOT_KEY, named), text: "skipped", done: true });
+  assert.deepEqual(replies, ["done", "skipped"]);
 });
 
 test("a silent last reply still notes its session ID, and posts no footer", async () => {

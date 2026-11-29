@@ -605,8 +605,9 @@ const answered = (channel: RemoteChannel, delivery: Delivery<unknown>, run: stri
  *    run's progress or the router's waiting message. If the channel can't
  *    delete it, it replaces it with `SILENT_NOTE`.
  * 5. With `done`, for a ticket that names a session, notes the runtime's
- *    session ID that the report has in the session's record, and adds the
- *    footer to the end of the reply, unless it's silent.
+ *    session ID that the report has in the session's record. If the relay
+ *    has a report, adds the footer to the end of the reply, unless it's
+ *    silent. A skipped run's note has no report.
  */
 const relay = async (request: Request, store: RouterStore) => {
   const found = await ticketed<Relay>(request, store);
@@ -627,7 +628,8 @@ const relay = async (request: Request, store: RouterStore) => {
     return json(409, { error: "the router marked the run lost", lost: true });
   }
   const session = done === true && typeof ticket.session === "string" ? await sessionRecord(store, ticket.session, body.report) : undefined;
-  const posted = session && silent !== true ? `${text}\n\n${await footerOf(store, session, body.report, record, run, new URL(request.url).origin)}` : text;
+  const reported = body.report !== null && typeof body.report === "object";
+  const posted = session && reported && silent !== true ? `${text}\n\n${await footerOf(store, session, body.report, record, run, new URL(request.url).origin)}` : text;
   const id = silent === true ? await removeReply(channel, ticket.thread, message?.id, run) : await channel.reply(ticket.thread, posted, message?.id);
   const beat = done === true ? { done: true } : typeof id === "string" ? { message: id, reply: true } : undefined;
   if (named && beat) {

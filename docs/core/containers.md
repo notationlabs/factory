@@ -173,7 +173,7 @@ Supported permission keys are listed below:
 | `actions`, `actions_variables`, `checks`, `statuses` | Workflows, Actions variables, check runs, and commit statuses |
 | `deployments`, `metadata` | Deployments and repository metadata |
 
-Before each run, the router mints one token per policy plus a read-only clone token for the outpost repo. The runner writes policy tokens atomically to `/data/github/<policy>`, sets `FACTORY_TOKEN_FILE` to the token file matching the run's repo, and refreshes tokens via `/tokens` every 30 minutes during long runs.
+Before each run, the router mints one token per policy plus a read-only clone token for the outpost repo. The runner writes policy tokens atomically to `/data/github/<policy>`, sets `FACTORY_TOKEN_FILE` to the token file matching the run's repo, and refreshes tokens via `/tokens` every 30 minutes during long runs. Before each run starts, the runner gets new tokens and a new clone token from `/tokens`.
 
 GitHub's runner setup configures a global `git` credential helper and a `/data/bin/gh` wrapper – when `gh` is installed – that read `FACTORY_TOKEN_FILE` on each invocation so refreshed tokens take effect immediately.
 

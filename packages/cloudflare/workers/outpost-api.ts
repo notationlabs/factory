@@ -34,7 +34,7 @@ export const instanceName = (run: Pick<Run, "worktree" | "conversation">) =>
  */
 export const STATE_INSTANCE = "outpost";
 
-/** How long a run waits for a free container instance before it fails. GitHub's clone token in the run lasts an hour. */
+/** How long a run waits for a free container instance before it fails. */
 export const CAPACITY_WAIT_MS = 30 * 60 * 1000;
 
 /** How long a run waits between tries to get a container instance. */

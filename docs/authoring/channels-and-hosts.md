@@ -34,11 +34,12 @@ Export `channel(ctx: ChannelContext): Channel<E>` from a dedicated module path r
 | Method | Behavior |
 | :--- | :--- |
 | `receive` | Required; verifies signatures and returns `accepted`, `source`, `ignored`, or `rejected` |
-| `match` | Required; evaluates `selector.match` and returns an `AuthorCheck` or `undefined`; also gets the selectors of the outpost's triggers on all the provider's connections for the delivery's scope, which GitHub uses to tell when a comment is addressed to another agent |
+| `match` | Required; evaluates `selector.match` and returns an `AuthorCheck` or `undefined`; also gets the selectors of the outpost's triggers on all the provider's connections for the delivery's scope, which GitHub uses to tell when a comment mentions another agent |
 | `sync` | Required; updates the platform webhook URL and secret to point at `url` |
 | `conversation` | Required for runs; returns `Conversation` context and thread reference |
 | `messages` | Required for runs; fetches ordered `ThreadMessage` entries for a thread |
 | `reply` | Optional; posts or edits replies with hidden agent markers when shared |
+| `remove` | Optional; deletes a message that an earlier reply posted, when the agent ends a run with no reply. Without it, the router replaces the message with a short note |
 | `acknowledge` | Optional; adds an acknowledgment reaction on the incoming post; also gets the selectors of the triggers that start runs, which GitHub uses to add listen labels |
 | `answered` | Optional; shows that the incoming post has been answered, once a run's last reply or failure notice is posted. GitHub removes its 👀 reaction |
 | `read` | Code hosts; fetches `.factory/` files at a commit ref or default branch |

@@ -349,19 +349,23 @@ export class OutpostContainer extends Container<Env> {
   async shell(request: OutpostShell): Promise<OutpostShellResult> {
     const place = instanceWorktree(request.name);
     if (!place) throw new Error(`${request.name} isn't an instance name.`);
-    // A sleeping container has no leases.
-    if (request.renew && !this.ctx.container?.running) return { lapsed: true };
-    const env = await this.env.DEPLOYER.credentials(request.runtimes, request.attach.repo);
-    try {
-      await this.startAndWaitForPorts({
-        startOptions: { envVars: env },
-        cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
-      });
-    } catch (error) {
-      if (isCapacityError(error)) throw new Error(shellCapacityFailure(request.container, Number(this.env.MAX_INSTANCES)));
-      throw error;
+    let env: Record<string, string> = {};
+    if (request.renew) {
+      // A sleeping container has no leases. A running one renews the lease without the credentials, which it already has.
+      if (!this.ctx.container?.running) return { lapsed: true };
+    } else {
+      env = await this.env.DEPLOYER.credentials(request.runtimes, request.attach.repo);
+      try {
+        await this.startAndWaitForPorts({
+          startOptions: { envVars: env },
+          cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
+        });
+      } catch (error) {
+        if (isCapacityError(error)) throw new Error(shellCapacityFailure(request.container, Number(this.env.MAX_INSTANCES)));
+        throw error;
+      }
+      await this.noteSelf(request.name);
     }
-    await this.noteSelf(request.name);
     const attach: Attach = { ...request.attach, ...place, lease: request.lease, ...(request.renew && { renew: true }), ms: LEASE_MS, env };
     const response = await this.containerFetch("http://runner/attach", {
       method: "POST",

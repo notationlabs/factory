@@ -143,7 +143,7 @@ The router adds a footer to the end of each run's final reply. The footer is one
 - **Container** is the container and the instance, as `worktree:<branch>` or `scratch:<conversation>`.
 - **Session ID** is the session's short ID. See [Session IDs](#session-ids).
 
-The router adds the footer, not the agent. A silent run, and a run that was skipped because an earlier run read its messages, get no footer.
+The router adds the footer, not the agent. It removes `@`, `[` and `]` from the model's name and the runtime's name and version, so they can't mention anyone or make a link. If the reply is longer than GitHub allows, the reply is cut and the footer is kept whole. A silent run, and a run that was skipped because an earlier run read its messages, get no footer.
 
 ### Session IDs
 

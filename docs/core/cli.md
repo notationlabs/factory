@@ -167,7 +167,9 @@ Open the agent's interactive interface on a session, in the session's worktree:
 factory container resume [<session>] [--repo <owner/name>] [--hub <url>]
 ```
 
-`<session>` is a session ID, such as `k7m2q9`, or a session URL, such as `https://<router>/s/k7m2q9`. The footer of each reply shows both. A URL names its hub, so the CLI doesn't look for one. Without `<session>`, the CLI lists the repository's sessions that can be resumed, and asks which one to use.
+`<session>` is a session ID, such as `k7m2q9`, or a session URL, such as `https://<router>/s/k7m2q9`. The footer of each reply shows both. A URL names its hub, so the CLI doesn't look for one. Without `<session>`, the CLI lists the repository's sessions that can be resumed, the one with the latest run first, with how long ago that run was. It asks which one to use.
+
+The CLI runs the command that the hub answers with, so it uses the hub of a session URL only if you chose that hub: it is `--hub`, `hub` in `.factory/config.ts`, or a hub that you have signed in to before with `factory infra sign-in`. For another hub, the command fails and names the hub. If you trust it, run `factory infra sign-in <url>` with the hub's URL, and run the command again. This stops a session URL in an issue from running commands on your machine or from asking you to sign in to a hub that you don't know.
 
 The hub restores the worktree and the agent's transcript before you attach. While you are attached, new runs in the worktree wait, and each one posts a notice once. The worktree and the transcript are saved every minute and when you disconnect, and the next run continues from your session.
 
@@ -190,7 +192,7 @@ An outpost repository doesn't name its hub. The CLI uses the first of these:
 
 1. The `--hub <url>` flag.
 2. `hub` in `.factory/config.ts`.
-3. The hub that says it serves the repository, out of the hubs that you have a cached session for. A hub says so only if a role on it grants `containers:ssh` or `sessions:resume` on the repository.
+3. The hub that says it serves the repository, out of the hubs that you have a cached session for. A hub says so only if one of its roles lets you use `containers:ssh` or `sessions:resume` on the repository.
 
 The CLI asks cached hubs without opening the browser. If no hub serves the repository, the command fails and says to sign in with `factory infra sign-in <url>`. If more than one does, it fails and says to pass `--hub`.
 

@@ -103,17 +103,19 @@ Needs `containers:ssh` on the repository.
 factory container resume [<session>] [--repo <owner/name>] [--hub <url>]
 ```
 
-`<session>` is a session ID or a URL of the form `https://<router>/s/<id>`, whose origin is the hub. Without `<session>`, the CLI lists the sessions from `GET /admin/sessions` that are `resumable` and asks for a number.
+`<session>` is a session ID or a URL of the form `https://<router>/s/<id>`, whose origin is the hub. The CLI uses that origin only if it is the origin of `--hub` or of `hub` in `.factory/config.ts`, or has an entry in `~/.config/notation-factory/sessions.json`, expired or not. Otherwise it fails before it calls the hub, and says to run `factory infra sign-in <origin>` if you trust it. Without `<session>`, the CLI lists the sessions from `GET /admin/sessions` that are `resumable`, newest first, with the age of each one's last run, and asks for a number.
+
+The CLI sends each renewal and the release with the `container` and `instance` of the first `ResumeAccess` answer.
 
 Needs `sessions:resume` on the session's repository.
 
 ### Hub discovery
 
-The container commands use the first of `--hub`, then `hub` in `.factory/config.ts`, then the one hub with an unexpired cached session whose `GET /admin/serves` answers `serves: true`. A hub answers `serves: false` unless a role in its config grants `containers:ssh` or `sessions:resume` on the repository. Cached hubs are asked in parallel, without opening the browser. A hub that fails to answer counts as not serving the repository. No serving hub, or more than one, is an error.
+The container commands use the first of `--hub`, then `hub` in `.factory/config.ts`, then the one hub with an unexpired cached session whose `GET /admin/serves` answers `serves: true`. A hub answers `serves: false` unless a role in its config lets the signed-in person use `containers:ssh` or `sessions:resume` on the repository. Cached hubs are asked in parallel, without opening the browser. A hub that fails to answer counts as not serving the repository. No serving hub, or more than one, is an error.
 
 ### Leases
 
-The CLI runs `argv` with `env` added and inherited stdio. It renews the lease at half the time left until `leaseUntil`, with at least 10 seconds between attempts, and keeps retrying after a failed renewal. If a renewal answers 410, the instance no longer has the lease: the CLI stops renewing, sends SIGTERM to the command, says that the session was detached, and doesn't release the lease. It ignores SIGINT while the command runs, since the terminal sends it to the command, and passes SIGTERM and SIGHUP to the command. When the command exits, it waits for a renewal in flight, releases the lease, and exits with the command's exit code, or 128 plus the signal number.
+The CLI runs `argv` with `env` added and inherited stdio. It counts each answer's `leaseMs` from when the answer arrives, and renews the lease at half the time left, with at least 10 seconds between attempts, and keeps retrying after a failed renewal. If a renewal answers 410, the instance no longer has the lease: the CLI stops renewing, sends SIGTERM to the command, says that the session was detached, and doesn't release the lease. It ignores SIGINT while the command runs, since the terminal sends it to the command, and passes SIGTERM and SIGHUP to the command. When the command exits, it waits for a renewal in flight, releases the lease, and exits with the command's exit code, or 128 plus the signal number.
 
 ## Config files and sessions
 

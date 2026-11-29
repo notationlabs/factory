@@ -41,7 +41,7 @@ The container runner loads `runtimes/<id>.ts` dynamically without `node_modules`
 | `args` | Required; builds CLI flags for print mode, permissions, model, and system prompt |
 | `input` | Optional; overrides stdin payload when the CLI lacks a system prompt flag |
 | `resume` | Required; returns extra CLI arguments to resume a saved session ID |
-| `interactive` | Optional; returns `{ argv, env? }`, the command that opens the CLI's interactive interface on a session ID, for `factory container resume`. The runner runs it in the session's worktree with `configEnv`. Without it, `resume` fails with a message that names the runtime |
+| `interactive` | Optional; `interactive(sessionId, agent, { cwd, dataDir, configDir, systemPrompt? })` returns `{ argv, env? }`, or a promise of it: the command that opens the CLI's interactive interface on a session ID, for `factory container resume`. Pass the agent's model, effort and settings as `args` does, where the interactive CLI takes them. `systemPrompt` is the agent's own `systemPrompt` from `.factory/`, without the runner's prompt, which is for headless runs. The runner runs the command in the session's worktree with `configEnv`. Without it, `resume` fails with a message that names the runtime |
 | `parse` | Required; extracts `result`, `isError`, `sessionId`, and optional `stats` from final stdout. The runner also calls it on each stdout line, and stops the CLI 30 seconds after a line it returns a result for |
 | `message` | Optional; parses an NDJSON stdout line into streaming assistant text |
 | `model` | Optional; parses an NDJSON stdout line into the active model identifier |

@@ -38,7 +38,7 @@ Export `channel(ctx: ChannelContext): Channel<E>` from a dedicated module path r
 | `sync` | Required; updates the platform webhook URL and secret to point at `url` |
 | `conversation` | Required for runs; returns `Conversation` context and thread reference |
 | `messages` | Required for runs; fetches ordered `ThreadMessage` entries for a thread |
-| `reply` | Optional; posts or edits replies with hidden agent markers when shared |
+| `reply` | Optional; posts or edits replies with hidden agent markers when shared. `reply(thread, text, message?, footer?)` puts `footer` after `text`. If the post is too long for the platform, shorten `text` and keep `footer` whole |
 | `remove` | Optional; deletes a message that an earlier reply posted, when the agent ends a run with no reply. Without it, the router replaces the message with a short note |
 | `acknowledge` | Optional; adds an acknowledgment reaction on the incoming post; also gets the selectors of the triggers that start runs, and of all the outpost's triggers on the provider, which GitHub uses to add and remove listen labels |
 | `answered` | Optional; shows that the incoming post has been answered, once a run's last reply or failure notice is posted. GitHub removes its 👀 reaction |

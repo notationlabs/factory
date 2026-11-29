@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ThreadMessage } from "../router/channel.ts";
-import type { Heartbeat, MessagesRequest, Relay, Run, TokenRequest } from "../router/run.ts";
+import type { Attach, AttachResult, Heartbeat, MessagesRequest, Relay, Run, TokenRequest } from "../router/run.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-runner-")));
 const bin = join(root, "bin");
@@ -1190,9 +1190,135 @@ test("a skipped run that posts nothing posts its done heartbeat, again if the ro
   assert.equal(replies.filter((r) => r.ticket.run === skipped.id).length, 0);
 });
 
+const attach = (body: Partial<Attach> & { lease: string }) =>
+  fetch(`http://127.0.0.1:${port}/attach`, {
+    method: "POST",
+    body: JSON.stringify({
+      ms: 60_000,
+      repo: "acme/api",
+      files: { "~/.npmrc": "npmrc" },
+      cloneToken: "clone-token",
+      tokens: [{ policy: "code", repo: "acme/api", token: "push-token" }],
+      env: { CLAUDE_CODE_OAUTH_TOKEN: "it's-secret" },
+      ...body,
+    } satisfies Attach),
+  });
+
+/** The next reply in the conversation `id`. Replies in other conversations stay for the tests that wait for them. */
+const nextReplyIn = (id: string) =>
+  new Promise<Relay>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("no reply")), 20_000);
+    const check = () => {
+      const index = replies.findIndex((r) => (r.ticket.thread as { conversation: string }).conversation === id);
+      if (index < 0) return void (waiting = check);
+      waiting = undefined;
+      clearTimeout(timer);
+      resolve(replies.splice(index, 1)[0]!);
+    };
+    check();
+  });
+
+const releaseLease = (lease: string) => fetch(`http://127.0.0.1:${port}/release`, { method: "POST", body: JSON.stringify({ lease }) });
+
+const status = async () => (await (await fetch(`http://127.0.0.1:${port}/status`)).json()) as { active: number; leases: number };
+
+test("after the container sleeps, an attach restores the worktree, writes the credentials for a shell, and holds a lease until it lapses or is released", async () => {
+  const id = "github:acme/api#80";
+  await post(run({ id, message: say(id, "edit the code") }, { worktree: { branch: "issue-80" } }));
+  assert.equal((await nextReplyIn(id)).text, "done");
+  await sleepContainer();
+  await startRunner();
+
+  const response = await attach({ lease: "l1", worktree: { branch: "issue-80" } });
+  assert.equal(response.status, 200);
+  const answer = (await response.json()) as AttachResult;
+  const worktree = join(data, "worktrees", "acme-api", "issue-80");
+  assert.deepEqual(answer, { cwd: worktree, envFile: join(data, "shell", "env") });
+  assert.equal(readFileSync(join(worktree, "notes.txt"), "utf8"), "draft\n");
+  assert.equal(readFileSync(join(home, ".npmrc"), "utf8"), "registry=x");
+  const env = execFileSync("sh", ["-c", `. "${answer.envFile}"; printf '%s|%s|%s' "$CLAUDE_CODE_OAUTH_TOKEN" "$FACTORY_TOKEN_FILE" "$PATH"`]).toString();
+  const [token, tokenFile, path] = env.split("|");
+  assert.equal(token, "it's-secret");
+  assert.equal(readFileSync(tokenFile!, "utf8"), "push-token");
+  assert.ok(path!.startsWith(join(data, "bin")));
+  assert.deepEqual(await status(), { active: 0, leases: 1 });
+
+  assert.deepEqual(await (await attach({ lease: "l1", worktree: { branch: "issue-80" }, ms: 200 })).json(), answer);
+  await until(() => output.includes('"lease":"l1","state":"released","reason":"lapsed"'));
+  assert.deepEqual(await status(), { active: 0, leases: 0 });
+
+  await attach({ lease: "l2", conversation: "github:acme/api#81" });
+  assert.equal((await status()).leases, 1);
+  assert.equal((await releaseLease("l2")).status, 200);
+  assert.deepEqual(await status(), { active: 0, leases: 0 });
+});
+
+test("a resumed session holds its worktree: runs wait and post a notice once, and the session is saved while attached and when released", async () => {
+  const id = "github:acme/api#82";
+  await post(run({ id, message: say(id, "go") }, { worktree: { branch: "issue-82" } }));
+  assert.equal((await nextReplyIn(id)).text, "done");
+  await sleepContainer();
+  await startRunner();
+
+  const agent = { id: "coder", runtime: "claude", model: "claude-opus-5-5" };
+  const session = { conversation: id, agent, runtimeSession: "s-issue-82" };
+  const response = await attach({ lease: "r1", worktree: { branch: "issue-82" }, session });
+  assert.equal(response.status, 200);
+  const answer = (await response.json()) as AttachResult;
+  const configDir = join(data, "agents", "coder", ".claude");
+  assert.equal(answer.cwd, join(data, "worktrees", "acme-api", "issue-82"));
+  assert.deepEqual(answer.command?.filter((part) => !part.startsWith("CLAUDE_ENV_FILE=")), [
+    "env",
+    "DISABLE_AUTOUPDATER=1",
+    `CLAUDE_CONFIG_DIR=${configDir}`,
+    "claude",
+    "--resume",
+    "s-issue-82",
+  ]);
+  const transcript = join(configDir, "projects", "-p-issue-82", "s-issue-82.jsonl");
+  assert.match(readFileSync(transcript, "utf8"), /go/);
+
+  assert.equal((await attach({ lease: "r2", worktree: { branch: "issue-82" }, session })).status, 409);
+
+  const waiting = run({ id, message: say(id, "after you") }, { worktree: { branch: "issue-82" } });
+  const calledBefore = readFileSync(calls, "utf8");
+  await post(waiting);
+  const notice = await nextReplyIn(id);
+  assert.match(notice.text, /^> Someone has this worktree's session open with `factory container resume`/);
+  assert.equal(notice.done, undefined);
+
+  // The person's work in the session is saved while they're attached.
+  const written = (key: string) => writes.get(key) ?? 0;
+  const [bundle, tarball] = ["worktrees/issue-82.bundle", "sessions/github-acme-api-82/coder.tar.gz"];
+  const before = [written(bundle), written(tarball)];
+  writeFileSync(join(answer.cwd, "resumed.txt"), "by hand\n");
+  execFileSync("sh", ["-c", `echo "by hand" >> "${transcript}"`]);
+  await until(() => written(bundle) > before[0]! && written(tarball) > before[1]!);
+  assert.equal(readFileSync(calls, "utf8"), calledBefore);
+
+  assert.equal((await releaseLease("r1")).status, 200);
+  const reply = await nextReplyIn(id);
+  assert.equal(reply.text, "done");
+  assert.equal(reply.message?.id, `m${relays - 1}`);
+  assert.match(lastCall()[2]!, /--resume s-issue-82/);
+  assert.equal(readFileSync(join(answer.cwd, "resumed.txt"), "utf8"), "by hand\n");
+});
+
+test("a session can't be resumed while a run is in progress in its worktree", async () => {
+  const id = "github:acme/api#83";
+  const running = run({ id, message: say(id, "wait for it") }, { worktree: { branch: "issue-83" } });
+  await post(running);
+  await until(() => output.includes(`"run":"${running.id}"`) && output.includes('"state":"started"'));
+  const session = { conversation: id, agent: { id: "coder", runtime: "claude" }, runtimeSession: "s-issue-83" };
+  const response = await attach({ lease: "r3", worktree: { branch: "issue-83" }, session });
+  assert.equal(response.status, 409);
+  assert.match(((await response.json()) as { error: string }).error, /A run is in progress/);
+  await nextReplyIn(id);
+});
+
 test("status counts the runs that are running or queued", async () => {
   const response = await fetch(`http://127.0.0.1:${port}/status`);
-  assert.deepEqual(await response.json(), { active: 0 });
+  assert.deepEqual(await response.json(), { active: 0, leases: 0 });
 });
 
 test("when the container stops during a run, the runner tells the router that the run stopped", async () => {

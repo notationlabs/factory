@@ -9,12 +9,15 @@ import { pathToFileURL } from "node:url";
 import type { CodeHostRunner, RunStats, RuntimeRunner } from "../contracts/runner.ts";
 import type { ThreadMessage } from "../router/channel.ts";
 import type {
+  Attach,
+  AttachResult,
   Heartbeat,
   HeartbeatResult,
   MessagesRequest,
   MessagesResult,
   Relay,
   RelayResult,
+  Release,
   ReplyMessage,
   Run,
   RunReport,
@@ -277,6 +280,10 @@ const serial = () => {
 const repoLock = serial();
 /** Runs one run at a time in each worktree. */
 const worktreeLock = serial();
+
+/** The key of a worktree in `worktreeLock`. */
+const lockKey = (run: Pick<Run, "repo" | "worktree" | "conversation">) =>
+  run.worktree ? `branch:${run.repo}:${run.worktree.branch}` : `scratch:${run.conversation.id}`;
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
 
@@ -942,6 +949,10 @@ const replies = (run: Run, lost: AbortController) => {
     },
     /** The message that the run's next reply replaces. */
     message: () => posted,
+    /** Posts `text` in place of the run's message, until the run's next reply replaces it. */
+    notice(text: string) {
+      post(text).catch((error: unknown) => log({ run: run.id, state: "notice failed", error: message(error) }));
+    },
     progress: {
       message(text: string) {
         if (isNoReply(text) || text === (pending ?? shown)) return;
@@ -1127,7 +1138,7 @@ const execute = async (entry: Held) => {
     const result = await perform(run, notes, report, reply.progress, lost.signal);
     if (result === undefined) {
       log({ run: run.id, state: "skipped", reason: "no new messages" });
-      if (!run.reply.message) return await heartbeatDone(entry);
+      if (!reply.message()) return await heartbeatDone(entry);
       text = SKIPPED_NOTE;
       skipped = true;
     } else if (isNoReply(result)) {
@@ -1248,7 +1259,8 @@ const enqueue = (run: Run) => {
   const entry: Held = { run, reply: replies(run, lost), lost };
   held.set(run.id, entry);
   void heartbeat(entry);
-  const key = run.worktree ? `branch:${run.repo}:${run.worktree.branch}` : `scratch:${run.conversation.id}`;
+  const key = lockKey(run);
+  if (holds.has(key)) entry.reply.notice(HELD_NOTICE);
   void worktreeLock(key, () => execute(entry)).finally(() => held.delete(run.id));
 };
 
@@ -1269,10 +1281,177 @@ const configureGit = async () => {
   await git(["config", "--global", "user.email", "notation-factory@users.noreply.github.com"]);
 };
 
+/** A refusal that the runner answers with `status`, and the message for the person. */
+class Refusal extends Error {
+  readonly status: number;
+  constructor(status: number, text: string) {
+    super(text);
+    this.status = status;
+  }
+}
+
+/** What a run that waits for a resumed session posts once. */
+const HELD_NOTICE =
+  "> Someone has this worktree's session open with `factory container resume`. This run starts when they disconnect.";
+
+/** Where a connection reads the container's credentials, as `export` lines for `sh`. */
+const ENV_FILE = join(DATA, "shell", "env");
+
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+/** Writes `ENV_FILE`. Only `factory` can read it. */
+const writeEnvFile = async (env: Record<string, string | undefined>) => {
+  const lines = Object.entries(env).flatMap(([name, value]) =>
+    value !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? [`export ${name}=${shellQuote(value)}\n`] : [],
+  );
+  await mkdir(dirname(ENV_FILE), { recursive: true, mode: 0o700 });
+  await writeFile(`${ENV_FILE}.new`, lines.join(""), { mode: 0o600 });
+  await rename(`${ENV_FILE}.new`, ENV_FILE);
+};
+
+/**
+ * A lease on the container, which `/status` counts so the provider keeps the
+ * container awake. `end`, for a resumed session, saves it and frees its
+ * worktree.
+ */
+type Lease = { answer: AttachResult; timer?: ReturnType<typeof setTimeout>; end?: () => Promise<void> };
+
+/** The leases, by id. */
+const leases = new Map<string, Lease>();
+
+/** The worktrees that a resumed session holds, by their `worktreeLock` key. */
+const holds = new Set<string>();
+
+const renew = (id: string, lease: Lease, ms: number) => {
+  clearTimeout(lease.timer);
+  lease.timer = setTimeout(() => void release(id, "lapsed"), ms);
+};
+
+/** Ends the lease `id`, if the runner has it. */
+const release = async (id: string, reason: string) => {
+  const lease = leases.get(id);
+  if (!lease) return;
+  leases.delete(id);
+  clearTimeout(lease.timer);
+  await lease.end?.();
+  log({ lease: id, state: "released", reason });
+};
+
+/**
+ * Gets the container ready for a connection, and keeps it awake until the
+ * lease ends. Answers with how to connect. A request for a lease that the
+ * runner has renews it, and writes the new tokens.
+ * 1. For a session, checks that its runtime has an interactive interface,
+ *    and that no run and no other session uses the worktree. It takes the
+ *    worktree's turn in `worktreeLock` at once, so runs that come later
+ *    wait, and post `HELD_NOTICE` once.
+ * 2. Writes the tokens, updates the repo's clone, and checks out the
+ *    worktree, which restores its snapshot if it isn't checked out.
+ * 3. For a session, restores its transcript, and writes the session file,
+ *    so the next run resumes the same session.
+ * 4. Writes the container's files, and the agent's for a session, and
+ *    `ENV_FILE`.
+ * 5. For a session, saves the worktree and the session every
+ *    `SAVE_INTERVAL_MS`, and once more when the lease ends, which frees the
+ *    worktree. A lease ends when it lapses, or with `/release`.
+ */
+const attach = async (body: Attach): Promise<AttachResult> => {
+  const existing = leases.get(body.lease);
+  if (existing) {
+    await writeTokens(body.tokens);
+    renew(body.lease, existing, body.ms);
+    return existing.answer;
+  }
+  const { session } = body;
+  const like = {
+    id: `lease:${body.lease}`,
+    repo: body.repo,
+    conversation: { id: session?.conversation ?? body.conversation ?? "" },
+    ...(body.worktree && { worktree: { branch: body.worktree.branch } }),
+    cloneToken: body.cloneToken,
+    tokens: body.tokens,
+    files: body.files ?? {},
+    agent: session?.agent ?? { id: "", runtime: "" },
+  } as Run;
+  const key = lockKey(like);
+  const adapter = session ? await loadRuntime(session.agent.runtime) : undefined;
+  if (adapter && !adapter.interactive) {
+    throw new Refusal(422, `${adapter.name} has no interactive interface, so Factory can't resume its sessions.`);
+  }
+  let free: (() => void) | undefined;
+  if (session) {
+    if (holds.has(key)) throw new Refusal(409, "Someone already has a session open in this worktree.");
+    if ([...held.values()].some((entry) => lockKey(entry.run) === key)) {
+      throw new Refusal(409, "A run is in progress in this worktree. Try again when it finishes.");
+    }
+    holds.add(key);
+    void worktreeLock(key, () => new Promise<void>((resolve) => (free = resolve)));
+  }
+  const unhold = () => {
+    holds.delete(key);
+    free?.();
+  };
+  try {
+    const notes: string[] = [];
+    const worktree = worktreeOf(like);
+    await writeTokens(body.tokens);
+    const repo = await fetchRepo(like, await loadCodeHost());
+    await checkout(like, repo, worktree, notes);
+    const configDir = adapter ? configDirOf(like, adapter) : HOME;
+    const transcripts = adapter ? join(configDir, adapter.transcripts) : "";
+    let command: string[] | undefined;
+    let current: Session | undefined;
+    if (adapter && session) {
+      await restoreSession(like, transcripts).catch((error: unknown) =>
+        notes.push(`Factory couldn't restore the session's transcript: ${message(error)}`),
+      );
+      const saved = await readSession(like);
+      current = { id: session.runtimeSession, cwd: worktree.path, seen: saved?.cwd === worktree.path ? saved.seen : {} };
+      await writeSession(like, current);
+      const interactive = adapter.interactive!(session.runtimeSession);
+      const env = { ...adapter.env, ...adapter.configEnv?.(configDir), ...interactive.env };
+      command = ["env", ...Object.entries(env).map(([name, value]) => `${name}=${value}`), ...interactive.argv];
+    }
+    await writeFiles([like.files, ...(session ? [agentFiles(like)] : [])], {
+      worktree: worktree.path,
+      configDir,
+      // Without an agent, every file goes under the home.
+      prefix: adapter ? `~/${adapter.configDir}/` : "~/\0",
+      moved: adapter?.configEnv ? (adapter.homeFiles ?? []) : [],
+    }).catch((error: unknown) => notes.push(`Factory couldn't write the container's files: ${message(error)}`));
+    await writeEnvFile({ ...body.env, PATH: `${BIN}:${process.env.PATH}`, FACTORY_TOKEN_FILE: tokenFile(like) });
+    const answer: AttachResult = { cwd: worktree.path, envFile: ENV_FILE, ...(command && { command }), ...(notes.length && { notes }) };
+    const lease: Lease = { answer };
+    if (current) {
+      const saves = saver(like, worktree, transcripts, () => current);
+      const stopSaving = saves.during();
+      lease.end = async () => {
+        stopSaving();
+        try {
+          await saves.final();
+        } catch (error) {
+          log({ lease: body.lease, state: "save failed", error: message(error) });
+        } finally {
+          unhold();
+        }
+      };
+    }
+    leases.set(body.lease, lease);
+    renew(body.lease, lease, body.ms);
+    log({ lease: body.lease, repo: body.repo, worktree: body.worktree?.branch ?? "scratch", session: session?.runtimeSession, state: "attached" });
+    return answer;
+  } catch (error) {
+    unhold();
+    throw error;
+  }
+};
+
 /**
  * The runner's routes, on the port the provider routes to:
  * - `POST /runs` queues a run, and answers 202
- * - `GET /status` answers how many runs are running or queued
+ * - `POST /attach` gets the container ready for a connection (see `attach`)
+ * - `POST /release` ends a connection's lease
+ * - `GET /status` answers how many runs are running or queued, and how many leases the runner holds
  */
 const server = createServer(async (request, response) => {
   try {
@@ -1285,10 +1464,23 @@ const server = createServer(async (request, response) => {
       enqueue(run);
       return send(response, 202, { queued: run.id });
     }
-    if (request.method === "GET" && pathname === "/status") return send(response, 200, { active: held.size });
+    if (request.method === "POST" && pathname === "/attach") {
+      const body = JSON.parse(await readBody(request)) as Attach;
+      if (typeof body?.lease !== "string" || typeof body.repo !== "string" || typeof body.ms !== "number") {
+        return send(response, 400, { error: "not an attach request" });
+      }
+      return send(response, 200, await attach(body));
+    }
+    if (request.method === "POST" && pathname === "/release") {
+      const body = JSON.parse(await readBody(request)) as Release;
+      if (typeof body?.lease !== "string") return send(response, 400, { error: "not a release request" });
+      await release(body.lease, "released");
+      return send(response, 200, { ok: true });
+    }
+    if (request.method === "GET" && pathname === "/status") return send(response, 200, { active: held.size, leases: leases.size });
     return send(response, 404, { error: "not found" });
   } catch (error) {
-    send(response, 500, { error: message(error) });
+    send(response, error instanceof Refusal ? error.status : 500, { error: message(error) });
   }
 });
 
@@ -1299,8 +1491,12 @@ const server = createServer(async (request, response) => {
 // lost notice and its restart link at once. If the router doesn't hear,
 // it posts the notice once the runs miss their heartbeats.
 process.on("SIGTERM", async () => {
-  log({ state: "stopping", runs: held.size });
-  const lost = [...held.values()].map(({ run, reply }) => postHeartbeat(run, reply.message(), "stopped"));
+  log({ state: "stopping", runs: held.size, leases: leases.size });
+  const lost = [
+    ...[...held.values()].map(({ run, reply }) => postHeartbeat(run, reply.message(), "stopped")),
+    // A resumed session is saved before the container stops.
+    ...[...leases.keys()].map((id) => release(id, "stopping")),
+  ];
   const timeout = new Promise((resolve) => setTimeout(resolve, STOP_REPLY_TIMEOUT_MS));
   await Promise.race([Promise.allSettled(lost), timeout]);
   process.exit(0);

@@ -46,13 +46,21 @@ The outpost Worker rejects payloads older than 5 minutes (`RUN_MAX_AGE_MS`) and 
 
 `BuildWatch` uses the same pattern for `POST /builds`, attaching a 5-minute `BuildReport` expiry signed with `router:builds`.
 
-## Operator sessions
+## Admin sessions
 
-Operators authenticate through `/admin/sign-in` and `/admin/session` using GitHub OAuth. After resolving the user's login and numeric ID, the channel immediately revokes the OAuth access token.
+People authenticate through `/admin/sign-in` and `/admin/session` using GitHub OAuth. After resolving the user's login and numeric ID, the channel immediately revokes the OAuth access token.
 
-The router checks `github.OperatorAuth.users` by case-insensitive login or numeric ID, then signs a 4-hour session token formatted as `<login>.<id>.<expires>.<sig>` using `SESSION_TTL_MS`.
+The router signs a 4-hour session token for anyone who signs in, formatted as `<login>.<id>.<expires>.<sig>` using `SESSION_TTL_MS`. The session alone allows nothing.
 
-Every `/admin/*` call verifies that signature and re-checks `users` live against the current router config, so removing a user revokes active sessions on the next request.
+Every `/admin/*` call verifies that signature, and then checks the person against the roles in the current router config (`operators.roles`, which `github.Access` and `github.OperatorAuth` contribute):
+
+1. The router keeps the roles whose `can` includes the route's permission, such as `deploys:read` for `GET /admin/repos`.
+2. For each of those roles, it calls the channel's `matchRole(who, person, repos)`. `repos` are the repos that the request is about, inside the role's `repos`. The channel answers `all` for a match that doesn't depend on the repo, such as a user or a team member, and the subset of `repos` where a repo-dependent match holds, such as write access for `collaborators()`.
+3. The router answers 403 if no role matches, and filters lists to the repos that the matching roles cover.
+
+Removing a person from a role revokes their access on the next request. The GitHub channel caches write access and team membership for up to one minute (`MEMBERSHIP_TTL_MS` in `packages/github/router/membership.ts`).
+
+Routes outside `/admin/*` that act on one repo call `authorize(request, store, permission, repo)` from `@notation/factory/router`. It resolves to the signed-in `Operator`, or to a 401, 403 or 502 response. `grantsAnywhere(store, permission, repo)` answers whether any role grants a permission on a repo, from the config alone.
 
 ## Restart links
 

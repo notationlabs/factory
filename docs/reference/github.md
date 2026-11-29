@@ -1,12 +1,12 @@
 # `@notation/factory-github`
 
-Integrates GitHub Apps as Notation Factory webhook connections, repository code hosts, policy token minters, and operator authentication.
+Integrates GitHub Apps as Notation Factory webhook connections, repository code hosts, policy token minters, and hub access.
 
 ## Entrypoints
 
 | Import path | Included exports |
 | :--- | :--- |
-| `@notation/factory-github` | `Connection`, `CodeHost`, `OperatorAuth`, `Policy`, `collaborators`, `team`, `user`, event types |
+| `@notation/factory-github` | `Connection`, `CodeHost`, `Access`, `OperatorAuth`, `Policy`, `collaborators`, `team`, `user`, event types |
 | `factory-outpost` | Condition on `@notation/factory-github` exporting `Connection.get`, `Policy`, `collaborators`, `team`, `user`, and event and selector types |
 | `@notation/factory-github/app` | CLI App utilities: `OPERATOR_CALLBACK_URL`, `createApp`, `appSlug`, `appVisibility`, `readApp`, `requestAppDeletion`, `requestAppChange`, `requestCallbackUrl` |
 | `@notation/factory-github/router` | `channel`, `webhookSecret`, `verifySignature`, `mentions`, `CHANNEL_SECRETS`, `CHANNEL_VALUES` |
@@ -23,7 +23,7 @@ const gh = new github.Connection("gh", { router, org: "acme" });
 
 Pass optional `org` to create the App under a GitHub organization instead of your personal account. Call `github.Connection.get(name)` inside `.factory/infra.ts` to obtain a `ConnectionRef`.
 
-The App always holds these permissions: `contents`, `issues`, `pull_requests`, `actions_variables` and `checks` at `write`, and `metadata`, `actions`, `deployments` and `statuses` at `read`. Pass optional `permissions` to give the App more, or to raise one to `write`. An outpost's `Policy` can only get permissions the App holds, so this list is the most any outpost can ask for:
+The App always holds these permissions: `contents`, `issues`, `pull_requests`, `actions_variables` and `checks` at `write`, and `metadata`, `actions`, `deployments`, `statuses` and the organization permission `members` at `read`. Pass optional `permissions` to give the App more, or to raise one to `write`. An outpost's `Policy` can only get permissions the App holds, so this list is the most any outpost can ask for:
 
 ```ts [factory.infra.ts]
 const gh = new github.Connection("gh", {
@@ -35,7 +35,7 @@ const gh = new github.Connection("gh", {
 
 GitHub has no API to change an App's permissions. When `permissions` adds to the App, the next deploy prints what to set on the App's permissions page and waits for you to save it. Then accept the new permissions on each installation.
 
-The App needs two redirect URLs: `http://127.0.0.1:47219/callback` for operator sign-in, and `<router>/restart/callback` for restart links. GitHub has no API to add a redirect URL. For an App created before restart links, the next deploy prints the router's URL and opens the App's settings. Add it with **Add Redirect URL** and save. Keep the CLI's URL. Until you do, restart links fail at GitHub with a `redirect_uri` error.
+The App needs two redirect URLs: `http://127.0.0.1:47219/callback` for CLI sign-in, and `<router>/restart/callback` for restart links. GitHub has no API to add a redirect URL. For an App created before restart links, the next deploy prints the router's URL and opens the App's settings. Add it with **Add Redirect URL** and save. Keep the CLI's URL. Until you do, restart links fail at GitHub with a `redirect_uri` error.
 
 ### `CodeHost`
 
@@ -50,9 +50,54 @@ new github.CodeHost("github", {
 
 Omit `repo` on a pattern in `allow` to allow all installed repositories under `owner`.
 
+### `Access`
+
+Declares who may do what on the hub. People sign in to the hub with GitHub, through the connection's App:
+
+```ts [factory.infra.ts]
+new github.Access("access", {
+  connection: gh,
+  roles: {
+    admin: {
+      who: github.user("alice"),
+      can: ["deploys:read", "deliveries:read", "deliveries:replay"],
+    },
+    maintainer: {
+      who: [github.team("acme/core"), github.user(1234567)],
+      can: ["containers:ssh", "sessions:resume"],
+      repos: [{ owner: "acme" }],
+    },
+    contributor: {
+      who: github.collaborators(),
+      can: ["sessions:resume"],
+    },
+  },
+});
+```
+
+Each role has three fields:
+
+- `who` takes the same author sets as a trigger's `from`. See [Author sets](#author-sets-from). `collaborators()` matches people with write access to the repo that the request is about.
+- `can` lists permissions from the table below.
+- `repos` takes the same `{ owner, repo? }` patterns as `CodeHost`'s `allow`. Without `repos`, the role covers every repo that the hub serves.
+
+| Permission | Allows |
+| :--- | :--- |
+| `deploys:read` | `factory infra status`: each repo's last deploy and its containers' builds |
+| `deliveries:read` | `factory infra status`: failed deliveries |
+| `deliveries:replay` | `factory infra replay` |
+| `containers:ssh` | `factory container ssh` |
+| `sessions:resume` | `factory container resume` |
+
+A person may do something if any role matches them, the permission and the repo. Nothing is allowed by default. For example, in the hub above, a person with write access to `acme/web` may resume sessions in `acme/web`, but can't run `factory infra status`.
+
+A role scoped by `repos` or by `collaborators()` sees only its repos' deploys and deliveries, and replays only their deliveries. For `collaborators()`, those repos are the repos that the hub has deployed or has failed deliveries for, where the person has write access.
+
+Anyone with a GitHub account can sign in. The router checks each request against the roles in the router's config, so a change to the roles applies on the next request. The router keeps GitHub's answers about write access and team membership for up to one minute.
+
 ### `OperatorAuth`
 
-Authorizes GitHub logins (matched case-insensitively) or numeric GitHub account IDs for `factory infra` admin commands:
+A shorthand for `Access` with one role. The role lets `users` use `deploys:read`, `deliveries:read` and `deliveries:replay` on every repo:
 
 ```ts [factory.infra.ts]
 new github.OperatorAuth("operators", {
@@ -60,6 +105,8 @@ new github.OperatorAuth("operators", {
   users: ["alice", 123456],
 });
 ```
+
+Each of `users` is a GitHub login, matched without case, or a numeric account ID. The role is named after the `OperatorAuth`'s ID, so a hub can declare both `OperatorAuth` and `Access` on one connection.
 
 ## Outpost classes and selectors
 
@@ -120,4 +167,7 @@ A run started by a mention adds the trigger's `listen` label to the issue. `list
 | :--- | :--- |
 | `github.collaborators()` | Matches non-bot users with `admin`, `maintain`, or `write` role on the repository |
 | `github.user(login)` | Matches a specific GitHub login case-insensitively |
-| `github.team(slug)` | Accepted in config, but currently skipped by the router and starts no runs |
+| `github.user(id)` | Matches a numeric GitHub account ID, which still matches after the user renames their account |
+| `github.team("org/team-slug")` | Matches active members of the team. The App must be installed in the org |
+
+`team()` needs the App's organization permission Members read. The `Connection` asks for it, so after an upgrade the next deploy asks you to add it to the App, and each installation owner must accept it. Until they do, `team()` matches no one in their org. The same author sets work in an `Access` role's `who`.

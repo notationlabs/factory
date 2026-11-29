@@ -60,6 +60,30 @@ export const repoToken = async (
   return token;
 };
 
+/**
+ * Whether `login` is an active member of `team`, as `org/team-slug`. A team
+ * in an org where the App isn't installed has no members that the App can
+ * see. Asking needs the App's organization permission Members read.
+ */
+export const isTeamMember = async ({ appId, privateKey }: AppAuth, team: string, login: string) => {
+  const [org = "", slug = ""] = team.split("/");
+  const jwt = await appJwt(appId, privateKey);
+  const found = await github("GET", `/orgs/${encodeURIComponent(org)}/installation`, jwt);
+  if (found.status === 404) return false;
+  const installation = (await (await ok(found, `GET /orgs/${org}/installation`)).json()) as { id: number };
+  const { token } = (await (
+    await ok(
+      await github("POST", `/app/installations/${installation.id}/access_tokens`, jwt, { body: { permissions: { members: "read" } } }),
+      `POST /app/installations/${installation.id}/access_tokens with members: read`,
+    )
+  ).json()) as { token: string };
+  const path = `/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(slug)}/memberships/${encodeURIComponent(login)}`;
+  const response = await github("GET", path, token);
+  if (response.status === 404) return false;
+  const { state } = (await (await ok(response, `GET ${path}`)).json()) as { state: string };
+  return state === "active";
+};
+
 /** Roles that let a user push to a repo. */
 export const PUSH_ROLES = new Set(["admin", "maintain", "write"]);
 

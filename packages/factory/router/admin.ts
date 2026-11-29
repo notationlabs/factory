@@ -1,9 +1,8 @@
-import type { OperatorsEntry } from "../contracts/router.ts";
 import type { BuildCheck, FactoryStatus, Operator } from "./channel.ts";
 import type { FailedDelivery } from "./deliveries.ts";
 import { deriveKey, hmacHex, timingSafeEqual } from "./keys.ts";
 
-/** How long an operator's admin session lasts. */
+/** How long an admin session lasts. */
 export const SESSION_TTL_MS = 4 * 60 * 60 * 1000;
 
 /** The latest build of a container's image, as the deployer last reported it. */
@@ -35,11 +34,11 @@ export type DeployLog = {
   repos(): Promise<string[]>;
 };
 
-/** `POST /admin/sign-in`: `state` comes back to the operator's browser with the code. */
+/** `POST /admin/sign-in`: `state` comes back to the person's browser with the code. */
 export type SignInRequest = { state: string };
 export type SignInResult = { url: string };
 
-/** `POST /admin/session`: the code that the sign-in page sent to the operator's browser. */
+/** `POST /admin/session`: the code that the sign-in page sent to the person's browser. */
 export type SessionRequest = { code: string };
 /** `operator` is who signed in, such as a GitHub login. `expires` is a time in milliseconds. */
 export type SessionResult = { session: string; operator: string; expires: number };
@@ -69,7 +68,7 @@ const encodePart = (part: string) => encodeURIComponent(part).replaceAll(".", "%
  * A session token for an operator: `<login>.<id>.<expires>.<signature>`,
  * with the login and id URI-encoded so that neither can hold a dot. The
  * token carries both, so that each request can check them against the
- * operator auth again.
+ * roles again.
  */
 export const signSession = async (rootKey: string, { login, id, expires }: Session) => {
   const body = `${encodePart(login)}.${encodePart(id)}.${expires}`;
@@ -83,18 +82,4 @@ export const verifySession = async (rootKey: string, token: string, now = Date.n
   if (!timingSafeEqual(signature, await hmacHex(await sessionKey(rootKey), `${login}.${id}.${expires}`))) return undefined;
   const session = { login: decodeURIComponent(login), id: decodeURIComponent(id), expires: Number(expires) };
   return session.expires > now ? session : undefined;
-};
-
-/**
- * Whether the hub's operator auth lets `operator` in. Each of `users` is a
- * GitHub login, compared without case, or a numeric account id.
- */
-export const isOperator = (operators: OperatorsEntry | undefined, { login, id }: Operator) => {
-  const users = operators?.users;
-  return (
-    Array.isArray(users) &&
-    users.some((entry) =>
-      typeof entry === "number" ? String(entry) === id : String(entry).toLowerCase() === login.toLowerCase(),
-    )
-  );
 };

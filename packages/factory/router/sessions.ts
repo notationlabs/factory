@@ -91,10 +91,3 @@ export const noteRuntimeSession = async (store: SessionStore, id: string, runtim
 
 /** What the session ID `id` resolves to, if the hub has it. */
 export const resolveSession = async (store: RouterStore, id: string) => store.sessions?.get(id);
-
-/**
- * Whether a role grants `sessions:resume` on `repo`, so a reply's footer
- * shows the command that resumes its session. Roles don't exist yet, so it
- * is false for every repo.
- */
-export const canResume = async (_store: RouterStore, _repo: string) => false;

@@ -1,11 +1,11 @@
 import type { OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
-import type { RepoPattern, RouterConfig } from "../contracts/router.ts";
+import type { AccessPermission, RepoPattern, RouterConfig } from "../contracts/router.ts";
 import { allowsRepo } from "../lib/repos.ts";
+import { type Grant, grantOf, granted } from "./access.ts";
 import {
   type ContainerBuild,
   type DeliveriesResult,
   type DeployLog,
-  isOperator,
   type ReplayRequest,
   type ReplayResult,
   type ReposResult,
@@ -74,7 +74,7 @@ import {
   verifyTokenTicket,
 } from "./run.ts";
 import { replyFooter } from "./footer.ts";
-import { assignSession, canResume, instanceName, noteRuntimeSession, type SessionRecord, type SessionStore, sessionUrl } from "./sessions.ts";
+import { assignSession, instanceName, noteRuntimeSession, type SessionRecord, type SessionStore, sessionUrl } from "./sessions.ts";
 import { SYNC_HEADER, verifySync } from "./sync.ts";
 
 /** The KV key that the deployer stores a repo's outpost config under. `repo` is `owner/name`. */
@@ -190,7 +190,6 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
     if (!listens(outpost, trigger, entry.provider, name, delivery)) continue;
     const author = await channel.match(trigger.match, delivery, selectors);
     if (!author) continue;
-    // Team checks need a call to the platform, which the router doesn't make yet.
     if (author.result !== "allowed") {
       matches.push({ trigger: id, author });
       continue;
@@ -673,7 +672,7 @@ const footerOf = async (
   const trigger = record?.dispatches.find((d) => d.run === run)?.trigger;
   const selector = trigger ? outpost?.triggers?.[trigger]?.match : undefined;
   const mention = (selector as { mention?: unknown } | undefined)?.mention;
-  const resume = await canResume(store, session.repo).catch(() => false);
+  const resume = grantsAnywhere(store, "sessions:resume", session.repo);
   return replyFooter({
     session,
     agent: outpost?.agents?.[session.agent],
@@ -1086,11 +1085,11 @@ const readJson = async <T>(request: Request): Promise<T | Response> => {
   return json(400, { error: "the body isn't a JSON object" });
 };
 
-/** The channel that signs operators in, for an operator auth that signs in through a connection's platform. */
+/** The channel that signs people in, for an operator auth that signs in through a connection's platform. */
 const signInChannel = (store: RouterStore) => {
   const operators = store.config.operators;
   if (!operators) return json(404, { error: "the hub has no operator auth" });
-  // Only GitHub sign-in is built. `isOperator` relies on this check.
+  // Only GitHub sign-in is built.
   if (operators.provider !== "github") {
     return json(501, { error: `the router can't sign operators in with ${operators.provider} yet` });
   }
@@ -1100,7 +1099,7 @@ const signInChannel = (store: RouterStore) => {
   return channel;
 };
 
-/** Answers the page that signs an operator in, which sends their browser back to the CLI's callback. */
+/** Answers the page that signs a person in, which sends their browser back to the CLI's callback. */
 const signIn = async (request: Request, store: RouterStore) => {
   const body = await readJson<SignInRequest>(request);
   if (body instanceof Response) return body;
@@ -1115,7 +1114,10 @@ const signIn = async (request: Request, store: RouterStore) => {
   }
 };
 
-/** Exchanges a sign-in code for an admin session, if the operator auth lets the operator in. */
+/**
+ * Exchanges a sign-in code for an admin session. Anyone who can sign in to
+ * the platform gets one. Each request with it is checked against the roles.
+ */
 const session = async (request: Request, store: RouterStore) => {
   const body = await readJson<SessionRequest>(request);
   if (body instanceof Response) return body;
@@ -1128,9 +1130,6 @@ const session = async (request: Request, store: RouterStore) => {
   } catch (error) {
     return json(401, { error: message(error) });
   }
-  if (!isOperator(store.config.operators, operator)) {
-    return json(403, { error: `${operator.login} isn't one of the hub's operators` });
-  }
   const expires = Date.now() + SESSION_TTL_MS;
   const session = await signSession(await store.rootKey(), { ...operator, expires });
   const result: SessionResult = { session, operator: operator.login, expires };
@@ -1138,64 +1137,124 @@ const session = async (request: Request, store: RouterStore) => {
   return json(200, result);
 };
 
-/** The operator of the request's admin session, or a 401. The operator must still be in the operator auth. */
-const operatorOf = async (request: Request, store: RouterStore) => {
+/** The person of the request's admin session, and the channel that checks their roles, or a 401. */
+const signedIn = async (request: Request, store: RouterStore) => {
   const header = request.headers.get("authorization") ?? "";
   const token = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
   const found = token ? await verifySession(await store.rootKey(), token) : undefined;
-  if (!found || !isOperator(store.config.operators, found)) {
-    return json(401, { error: "sign in as an operator" });
-  }
-  return found.login;
+  if (!found) return json(401, { error: "sign in to the hub" });
+  const channel = signInChannel(store);
+  if (channel instanceof Response) return channel;
+  return { person: { login: found.login, id: found.id }, channel };
 };
 
-/** Lists each repo's last deploy, and its containers' latest builds. */
-const listRepos = async (store: RouterStore) => {
+/** Signed in, as `signedIn` finds them. */
+type SignedIn = { person: Operator; channel: RemoteChannel };
+
+/**
+ * Where the signed-in person has `permission`, as `grantOf` finds it, or a
+ * 403 if no role grants it to them on any repo, or a 502 if the platform
+ * can't say.
+ */
+const grantFor = async (store: RouterStore, { person, channel }: SignedIn, permission: AccessPermission, repos: string[]) => {
+  let grant: Grant;
+  try {
+    grant = await grantOf(store.config.operators, channel, person, permission, repos);
+  } catch (error) {
+    return json(502, { error: `the hub couldn't check ${person.login}'s roles: ${message(error)}` });
+  }
+  if (!grant.any) return json(403, { error: `no role lets ${person.login} use ${permission}` });
+  return grant;
+};
+
+/**
+ * The person of the request's admin session, if a role lets them do
+ * `permission` on `repo`. Otherwise a response: 401 without a good session,
+ * 403 without the permission, and 502 if the platform can't say.
+ */
+export const authorize = async (request: Request, store: RouterStore, permission: AccessPermission, repo: string) => {
+  const found = await signedIn(request, store);
+  if (found instanceof Response) return found;
+  const grant = await grantFor(store, found, permission, [repo]);
+  if (grant instanceof Response) return grant;
+  if (!grant.covers(repo)) return json(403, { error: `no role lets ${found.person.login} use ${permission} on ${repo}` });
+  return found.person;
+};
+
+/** Whether any role grants `permission` on `repo`, to anyone. It makes no call to the platform. */
+export const grantsAnywhere = (store: RouterStore, permission: AccessPermission, repo: string) =>
+  granted(store.config.operators, permission, repo);
+
+/** Lists the last deploy, and the containers' latest builds, of each repo where the person has `deploys:read`. */
+const listRepos = async (store: RouterStore, found: SignedIn) => {
   if (!store.deploys) return json(501, { error: "the router keeps no deploys" });
-  const result: ReposResult = { repos: await store.deploys.list() };
+  const repos = await store.deploys.list();
+  const grant = await grantFor(store, found, "deploys:read", repos.map((r) => r.repo));
+  if (grant instanceof Response) return grant;
+  const result: ReposResult = { repos: repos.filter((r) => grant.covers(r.repo)) };
   result.repos.sort((a, b) => a.repo.localeCompare(b.repo));
   return json(200, result);
 };
 
-const listDeliveries = async (store: RouterStore) => {
+/** Lists the failed deliveries of the repos where the person has `deliveries:read`. */
+const listDeliveries = async (store: RouterStore, found: SignedIn) => {
   const failed = await store.inbox.failed();
-  failed.sort((a, b) => a.received - b.received);
-  const result: DeliveriesResult = { failed };
+  const grant = await grantFor(store, found, "deliveries:read", failed.map((d) => d.repo));
+  if (grant instanceof Response) return grant;
+  const result: DeliveriesResult = { failed: failed.filter((d) => grant.covers(d.repo)) };
+  result.failed.sort((a, b) => a.received - b.received);
   return json(200, result);
 };
 
-/** Replays one failed delivery, or every one. Runs reply to this router's origin. */
-const replay = async (request: Request, store: RouterStore, operator: string) => {
+/**
+ * Replays one failed delivery, or every one of the repos where the person
+ * has `deliveries:replay`. Runs reply to this router's origin.
+ */
+const replay = async (request: Request, store: RouterStore, found: SignedIn) => {
   const body = await readJson<ReplayRequest>(request);
   if (body instanceof Response) return body;
   const { inbox } = store;
   if ((body.connection === undefined) !== (body.id === undefined)) {
     return json(400, { error: "name both connection and id, or neither" });
   }
-  const targets =
-    body.connection !== undefined && body.id !== undefined
-      ? [{ connection: body.connection, id: body.id }]
-      : (await inbox.failed()).map(({ connection, id }) => ({ connection, id }));
-  const { origin } = new URL(request.url);
   const result: ReplayResult = { replayed: [], skipped: [] };
-  for (const target of targets) {
-    const replayed = await inbox.replay(target.connection, target.id, origin);
-    result[replayed ? "replayed" : "skipped"].push(target);
+  const failed = (await inbox.failed()).map(({ connection, id, repo }) => ({ connection, id, repo }));
+  let targets: { connection: string; id: string; repo?: string }[] = failed;
+  if (body.connection !== undefined && body.id !== undefined) {
+    const { connection, id } = body;
+    targets = [{ connection, id, repo: failed.find((d) => d.connection === connection && d.id === id)?.repo }];
   }
-  console.log(JSON.stringify({ operator, ...result }));
+  const grant = await grantFor(store, found, "deliveries:replay", targets.flatMap((t) => t.repo ?? []));
+  if (grant instanceof Response) return grant;
+  const named = body.id !== undefined ? targets[0] : undefined;
+  if (named?.repo !== undefined && !grant.covers(named.repo)) {
+    return json(403, { error: `no role lets ${found.person.login} use deliveries:replay on ${named.repo}` });
+  }
+  const { origin } = new URL(request.url);
+  for (const { connection, id, repo } of targets) {
+    // The inbox would skip a delivery that it no longer has as failed.
+    if (repo === undefined) {
+      result.skipped.push({ connection, id });
+      continue;
+    }
+    if (!grant.covers(repo)) continue;
+    const replayed = await inbox.replay(connection, id, origin);
+    result[replayed ? "replayed" : "skipped"].push({ connection, id });
+  }
+  console.log(JSON.stringify({ operator: found.person.login, ...result }));
   return json(200, result);
 };
 
-/** The routes under `/admin/`. Signing in needs no session. The others need an operator's admin session. */
+/** The routes under `/admin/`. Signing in needs no session. The others need an admin session, and check its person's roles. */
 const admin = async (request: Request, route: string, store: RouterStore) => {
   const { method } = request;
   if (method === "POST" && route === "sign-in") return signIn(request, store);
   if (method === "POST" && route === "session") return session(request, store);
-  const operator = await operatorOf(request, store);
-  if (operator instanceof Response) return operator;
-  if (method === "GET" && route === "repos") return listRepos(store);
-  if (method === "GET" && route === "deliveries") return listDeliveries(store);
-  if (method === "POST" && route === "replay") return replay(request, store, operator);
+  const found = await signedIn(request, store);
+  if (found instanceof Response) return found;
+  if (method === "GET" && route === "repos") return listRepos(store, found);
+  if (method === "GET" && route === "deliveries") return listDeliveries(store, found);
+  if (method === "POST" && route === "replay") return replay(request, store, found);
   return json(404, { error: "not found" });
 };
 
@@ -1204,7 +1263,7 @@ const admin = async (request: Request, route: string, store: RouterStore) => {
  * the sync key. `POST /relay`, `POST /messages`, `POST /heartbeat`
  * and `POST /tokens` take tickets that the router signed when it started a
  * run. `POST /builds` takes reports that the deployer signed. The routes
- * under `/admin/` are for operators. `GET /restart`, `GET
+ * under `/admin/` check the signed-in person against the roles. `GET /restart`, `GET
  * /restart/callback` and `GET /restart/started` are the pages of a lost
  * run's restart link, which the router signed.
  */

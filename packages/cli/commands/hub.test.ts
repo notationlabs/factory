@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ServesResult } from "@notation/factory/router";
-import { findHub, type HubSources, parseSession } from "./hub.ts";
+import { chosenHub, findHub, type HubSources, parseSession } from "./hub.ts";
 
 const REPO = "acme/web";
 
@@ -74,4 +74,15 @@ test("a session is a bare ID or a session URL", () => {
   assert.throws(() => parseSession("https://router.test/admin/k7m2q9"), /isn't a session URL/);
   assert.throws(() => parseSession("https://router.test/s/"), /isn't a session URL/);
   assert.throws(() => parseSession("k7m/2q9"), /isn't a session ID/);
+});
+
+test("a session URL's hub is used only if it is --hub, hub in .factory/config.ts, or a hub signed in to before", () => {
+  const none = { known: [] };
+  assert.equal(chosenHub("https://flag.test", { ...none, flag: "https://flag.test/path" }), "https://flag.test");
+  assert.equal(chosenHub("https://config.test", { ...none, config: "https://config.test" }), "https://config.test");
+  assert.equal(chosenHub("https://known.test", { known: ["https://known.test"] }), "https://known.test");
+  assert.throws(
+    () => chosenHub("https://evil.test", { flag: "https://flag.test", known: ["https://known.test"] }),
+    /names the hub https:\/\/evil\.test, which you haven't signed in to.*run `factory infra sign-in https:\/\/evil\.test`/,
+  );
 });

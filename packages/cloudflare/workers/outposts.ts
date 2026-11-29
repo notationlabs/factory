@@ -8,7 +8,7 @@ import { deleteRepo, ensureRepo, repoToken } from "../lib/artifacts.ts";
 import { cloudflare, cloudflareOrNone } from "../lib/cloudflare-api.ts";
 import { deleteOutpostWorker } from "../lib/outpost-workers.ts";
 import type { StartedBuild } from "./build-watch.ts";
-import { CONTAINER_CLASS, RUN_HEADERS } from "./outpost-api.ts";
+import { CONTAINER_CLASS, OUTPOST_HEADERS } from "./outpost-api.ts";
 import outpostBundle from "./outpost.gen.ts";
 import { imageSource, instanceType, type RuntimeAccount, sshConfig } from "./outpost-source.ts";
 import type { OutpostAccess } from "./shell.ts";
@@ -326,7 +326,7 @@ export const postRun = async (env: OutpostsEnv, run: Run): Promise<RunResult> =>
   try {
     response = await fetch(url, {
       method: "POST",
-      headers: { "content-type": "application/json", [RUN_HEADERS.timestamp]: timestamp, [RUN_HEADERS.signature]: signature },
+      headers: { "content-type": "application/json", [OUTPOST_HEADERS.timestamp]: timestamp, [OUTPOST_HEADERS.signature]: signature },
       body,
     });
     text = await response.text();

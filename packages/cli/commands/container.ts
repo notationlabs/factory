@@ -1,9 +1,17 @@
 import { createInterface } from "node:readline/promises";
 import type { Instance, ReleaseRequest, ShellAccess, ShellRequest } from "@notation/factory";
-import { type InstancesResult, instanceName, type ServesResult, type SessionInfo, type SessionsResult } from "@notation/factory/router";
-import { findHub, parseSession } from "./hub.ts";
+import {
+  type InstancesResult,
+  instanceName,
+  type ResumeAccess,
+  type ResumeLease,
+  type ServesResult,
+  type SessionInfo,
+  type SessionsResult,
+} from "@notation/factory/router";
+import { chosenHub, findHub, parseSession } from "./hub.ts";
 import { connect } from "./lease.ts";
-import { admin, adminIfSignedIn, signedInHubs } from "./operator.ts";
+import { admin, adminIfSignedIn, knownHubs, signedInHubs } from "./operator.ts";
 import { outpostConfig, outpostDir, outpostRepo } from "./repo.ts";
 import type { OutpostCliConfig } from "./shell.ts";
 
@@ -94,6 +102,15 @@ const outpost = async (given?: string): Promise<{ repo: string; config: OutpostC
   return { repo: await outpostRepo(dir, given ?? config.repo), config };
 };
 
+/** `.factory/config.ts`, or no config outside an outpost or when it can't be read. */
+const configIfAny = async (): Promise<OutpostCliConfig> => {
+  try {
+    return await outpostConfig(await outpostDir());
+  } catch {
+    return {};
+  }
+};
+
 const servesPath = (repo: string) => `/admin/serves?repo=${encodeURIComponent(repo)}`;
 
 const hubFor = async (repo: string, flag: string | undefined, config: OutpostCliConfig) =>
@@ -158,11 +175,21 @@ export const containerSsh = async (args: SshArgs) => {
   );
 };
 
+/** How long ago `at` was, such as `3h ago`. */
+export const age = (at: number, now: number) => {
+  const minutes = Math.max(0, Math.round((now - at) / 60_000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
+};
+
 /** The session to resume, and its hub: from `<session>`, or picked from the repo's sessions. */
 const findSession = async (args: ResumeArgs): Promise<{ hub: string; session: SessionInfo }> => {
   const parsed = args.session ? parseSession(args.session) : undefined;
   if (parsed?.hub) {
-    return { hub: parsed.hub, session: await admin<SessionInfo>(parsed.hub, "GET", `/admin/sessions/${parsed.id}`) };
+    const hub = chosenHub(parsed.hub, { flag: args.hub, config: (await configIfAny()).hub, known: await knownHubs() });
+    return { hub, session: await admin<SessionInfo>(hub, "GET", `/admin/sessions/${parsed.id}`) };
   }
   const { repo, config } = await outpost(args.repo);
   const { hub } = await hubFor(repo, args.hub, config);
@@ -174,7 +201,7 @@ const findSession = async (args: ResumeArgs): Promise<{ hub: string; session: Se
   const session = await choose(
     "Which session?",
     resumable,
-    (s) => `${s.id}  ${s.agent} in ${s.container}, ${s.instance}`,
+    (s) => `${s.id}  ${s.agent} in ${s.container}, ${s.instance}${s.at ? `, last run ${age(s.at, Date.now())}` : ""}`,
     "pass the session's ID or URL",
   );
   return { hub, session };
@@ -189,10 +216,12 @@ export const containerResume = async (args: ResumeArgs) => {
   if (!session.resumable) throw new Error(`The session ${session.id} can't be resumed yet, because its runs haven't reported the agent's session.`);
   const path = `/admin/sessions/${encodeURIComponent(session.id)}`;
   console.error(`Resuming ${session.id}, ${session.agent} in ${session.container}, ${session.instance}…`);
-  const access = await admin<ShellAccess>(hub, "POST", `${path}/resume`, {});
+  const access = await admin<ResumeAccess>(hub, "POST", `${path}/resume`, {});
+  // Renewals and the release go to the instance that the lease was opened on, even if the session's runs move.
+  const held = (lease: string): ResumeLease => ({ lease, container: access.container, instance: access.instance });
   process.exitCode = await connect(
     access,
-    (lease) => admin<ShellAccess>(hub, "POST", `${path}/resume`, { lease }),
-    (lease) => admin(hub, "POST", `${path}/release`, { lease }),
+    (lease) => admin<ShellAccess>(hub, "POST", `${path}/resume`, held(lease)),
+    (lease) => admin(hub, "POST", `${path}/release`, held(lease)),
   );
 };

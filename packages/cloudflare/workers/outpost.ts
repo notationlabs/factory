@@ -16,7 +16,6 @@ import {
   type OutpostRelease,
   type OutpostShell,
   type OutpostShellResult,
-  RUN_HEADERS,
   shellCapacityFailure,
   STATE_INSTANCE,
   within,
@@ -63,6 +62,9 @@ const PENDING = "pending/";
 
 /** The prefix of each instance that the `STATE_INSTANCE` object has a record of, as `{ id, at }` under `instance/<name>`. */
 const INSTANCES = "instance/";
+
+/** How long the `STATE_INSTANCE` object keeps the record of an instance that no run or connection uses. */
+const INSTANCE_RECORD_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** The port that the runner listens on. */
 const RUNNER_PORT = 8080;
@@ -315,10 +317,20 @@ export class OutpostContainer extends Container<Env> {
     await this.ctx.storage.put(`${INSTANCES}${name}`, { id, at: Date.now() });
   }
 
-  /** On the `STATE_INSTANCE` object: the instances that it has a record of. */
+  /**
+   * On the `STATE_INSTANCE` object: the instances that it has a record of.
+   * It deletes the records of instances that no run or connection has used
+   * for `INSTANCE_RECORD_MS`.
+   */
   async instances() {
     const records = (await this.ctx.storage.list({ prefix: INSTANCES })) as Map<string, { id: string; at: number }>;
-    return [...records].map(([key, { id, at }]) => ({ name: key.slice(INSTANCES.length), id, at }));
+    const since = Date.now() - INSTANCE_RECORD_MS;
+    const stale = [...records].filter(([, { at }]) => !(at >= since)).map(([key]) => key);
+    // storage.delete takes at most 128 keys at once.
+    for (let i = 0; i < stale.length; i += 128) await this.ctx.storage.delete(stale.slice(i, i + 128));
+    return [...records]
+      .filter(([, { at }]) => at >= since)
+      .map(([key, { id, at }]) => ({ name: key.slice(INSTANCES.length), id, at }));
   }
 
   /** Whether this instance's container runs now. */
@@ -363,6 +375,7 @@ export class OutpostContainer extends Container<Env> {
       try {
         error = (JSON.parse(text) as { error: string }).error ?? error;
       } catch {}
+      if (response.status === 409 || response.status === 422) return { refused: response.status, error };
       throw new Error(error);
     }
     console.log(JSON.stringify({ instance: request.name, lease: request.lease, attached: true }));
@@ -454,8 +467,8 @@ export default {
       }
     }
     if (request.method !== "POST" || pathname !== "/runs") return new Response("not found", { status: 404 });
-    const timestamp = request.headers.get(RUN_HEADERS.timestamp) ?? "";
-    const signature = request.headers.get(RUN_HEADERS.signature) ?? "";
+    const timestamp = request.headers.get(OUTPOST_HEADERS.timestamp) ?? "";
+    const signature = request.headers.get(OUTPOST_HEADERS.signature) ?? "";
     const body = await request.text();
     const age = Date.now() - Number(timestamp);
     if (!(age >= -RUN_MAX_AGE_MS && age <= RUN_MAX_AGE_MS)) return new Response("stale", { status: 401 });

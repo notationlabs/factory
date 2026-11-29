@@ -6,8 +6,8 @@ import { HubError } from "./operator.ts";
 /** Renewals are at least this far apart, including retries after a failed one. */
 export const MIN_RENEW_MS = 10_000;
 
-/** How long to wait before renewing a lease that lasts until `leaseUntil`: half the time that's left, so a failed renewal has time for retries. */
-export const renewDelay = (leaseUntil: number, now: number) => Math.max(MIN_RENEW_MS, Math.floor((leaseUntil - now) / 2));
+/** How long to wait before renewing a lease that lasts until `until`: half the time that's left, so a failed renewal has time for retries. */
+export const renewDelay = (until: number, now: number) => Math.max(MIN_RENEW_MS, Math.floor((until - now) / 2));
 
 export type LeaseKeeper = {
   /** Stops renewing, and waits for a renewal in flight. */
@@ -15,29 +15,31 @@ export type LeaseKeeper = {
 };
 
 /**
- * Renews `access`'s lease with `renew` before it lapses, until `stop`. A
+ * Renews `access`'s lease with `renew` before it lapses, until `stop`. Each
+ * answer's `leaseMs` counts from when the answer arrived, so the hub's clock
+ * doesn't matter. A
  * failed renewal is retried, and each failure is reported with `warn`. If
  * the hub answers 410, the instance no longer has the lease, so it stops
  * renewing and calls `lapsed`.
  */
 export const keepLease = (
-  access: Pick<ShellAccess, "lease" | "leaseUntil">,
-  renew: (lease: string) => Promise<Pick<ShellAccess, "leaseUntil">>,
+  access: Pick<ShellAccess, "lease" | "leaseMs">,
+  renew: (lease: string) => Promise<Pick<ShellAccess, "leaseMs">>,
   lapsed: () => void,
   warn: (message: string) => void = (message) => console.error(`factory: ${message}`),
 ): LeaseKeeper => {
   const { lease } = access;
-  let { leaseUntil } = access;
+  let until = Date.now() + access.leaseMs;
   let stopped = false;
   let inFlight: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const schedule = () => {
-    timer = setTimeout(tick, renewDelay(leaseUntil, Date.now()));
+    timer = setTimeout(tick, renewDelay(until, Date.now()));
   };
   const tick = () => {
     inFlight = renew(lease).then(
       (renewed) => {
-        leaseUntil = renewed.leaseUntil;
+        until = Date.now() + renewed.leaseMs;
       },
       (error) => {
         if (error instanceof HubError && error.status === 410) {
@@ -45,7 +47,7 @@ export const keepLease = (
           lapsed();
           return;
         }
-        const late = Date.now() >= leaseUntil ? " The lease has lapsed, so the instance may sleep." : "";
+        const late = Date.now() >= until ? " The lease has lapsed, so the instance may sleep." : "";
         warn(`Couldn't renew the lease: ${error instanceof Error ? error.message : error}.${late} Trying again.`);
       },
     );

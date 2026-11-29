@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseChoice, parseResumeArgs, parseSshArgs } from "./container.ts";
+import { age, parseChoice, parseResumeArgs, parseSshArgs } from "./container.ts";
 
 test("ssh takes its flags, and the command after --", () => {
   assert.deepEqual(parseSshArgs([]), {});
@@ -40,4 +40,12 @@ test("a choice is a number from 1 to the count", () => {
   assert.equal(parseChoice("1.5", 3), undefined);
   assert.equal(parseChoice("", 3), undefined);
   assert.equal(parseChoice("two", 3), undefined);
+});
+
+test("the session picker says how long ago each session's last run was", () => {
+  const now = 100 * 24 * 60 * 60_000;
+  assert.equal(age(now - 10_000, now), "just now");
+  assert.equal(age(now - 5 * 60_000, now), "5m ago");
+  assert.equal(age(now - 3 * 60 * 60_000, now), "3h ago");
+  assert.equal(age(now - 3 * 24 * 60 * 60_000, now), "3d ago");
 });

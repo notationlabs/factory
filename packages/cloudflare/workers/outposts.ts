@@ -10,7 +10,8 @@ import { deleteOutpostWorker } from "../lib/outpost-workers.ts";
 import type { StartedBuild } from "./build-watch.ts";
 import { CONTAINER_CLASS, RUN_HEADERS } from "./outpost-api.ts";
 import outpostBundle from "./outpost.gen.ts";
-import { imageSource, instanceType, type RuntimeAccount } from "./outpost-source.ts";
+import { imageSource, instanceType, type RuntimeAccount, sshConfig } from "./outpost-source.ts";
+import type { OutpostAccess } from "./shell.ts";
 import { commitSource } from "./source-commit.ts";
 import { type OutpostSettings, OutpostSettingsSchema } from "./outpost-settings.ts";
 import type { KVNamespace, SecretsStoreSecret } from "./types.ts";
@@ -103,6 +104,7 @@ const outpostSource = (
         max_instances: settings.maxInstances,
         instance_type: instanceType(container),
         ...(settings.regions && { constraints: { regions: settings.regions } }),
+        ...sshConfig(settings.authorizedKeys),
       },
     ],
     durable_objects: { bindings: [{ name: "OUTPOSTS", class_name: CONTAINER_CLASS }] },
@@ -291,6 +293,18 @@ const subdomain = async (env: OutpostsEnv, settings: OutpostSettings) => {
   );
   await env.FACTORY_KV.put(key, subdomain);
   return subdomain;
+};
+
+/** How the deployer reaches the outpost Worker of a repo's container, for requests other than runs. */
+export const outpostAccess = async (env: OutpostsEnv, repo: string, container: string): Promise<OutpostAccess> => {
+  const settings = await settingsOf(env);
+  const worker = await outpostWorkerName(settings, repo, container);
+  return {
+    accountId: settings.accountId,
+    worker,
+    url: `https://${worker}.${await subdomain(env, settings)}.workers.dev`,
+    rootKey: await env.FACTORY_ROOT_KEY.get(),
+  };
 };
 
 /**

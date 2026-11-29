@@ -76,7 +76,7 @@ The deployer implements `instances`, `shell` and `release`, which `factory conta
 - The deployer lists the instances that have taken a run from a record that each instance writes, since Durable Objects can't be listed.
 - A shell or resume wakes the instance with the same credentials as a run, and restores its worktree. A lease keeps it awake for 5 minutes, and the CLI renews it while it is connected. An SSH connection alone doesn't keep a container awake.
 - If the container already runs `maxInstances` instances, the command fails and says so.
-- The CLI connects with `ssh -o "ProxyCommand=wrangler containers ssh %h" cloudchamber@<Durable Object ID>`. It needs OpenSSH, `wrangler login` with write access to the account's containers, and the person's public key in `authorizedKeys`.
+- The CLI connects with `ssh -o "ProxyCommand=wrangler containers ssh %h" cloudchamber@<Durable Object ID>`. It needs OpenSSH, `wrangler` on the `PATH`, since `ssh` runs the ProxyCommand through the shell, `wrangler login` with write access to the account's containers, and the person's public key in `authorizedKeys`.
 
 A role lets someone wake an instance and get the command. To connect, they also need access to the Cloudflare account. Changing `authorizedKeys` rebuilds every outpost container.
 

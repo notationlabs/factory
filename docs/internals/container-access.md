@@ -106,5 +106,6 @@ ssh -o "ProxyCommand=wrangler containers ssh %h" -o StrictHostKeyChecking=no \
 
 - `-t` is there for an interactive shell or a resume, and left out when the person gives a command, so its output can be piped.
 - If the session runs as root, the remote command becomes `factory` with `runuser`, `setpriv` or `su`, whichever the image has. Without any of them, it exits with a message. It then runs the lease's script with `sh`, with the person's command as its arguments. If it can't read the script, because the session runs as another user, it exits with a message and runs nothing.
+- For an interactive shell or interface, `runuser` and `su` run with `--pty`, and the command sets `TERM`, which the SSH session leaves unset. The SSH session's terminal isn't the controlling terminal of the process that `runuser` starts, so without a new terminal bash has no job control and full-screen interfaces can't take the terminal. `setpriv` has no `--pty`, so on an image with only `setpriv` an interactive shell has no job control.
 - `env` has `CLOUDFLARE_ACCOUNT_ID`, so that wrangler doesn't ask which account to use.
 - `argv` goes through `ssh` rather than `wrangler containers ssh` alone, because wrangler drops the remote command's exit code.

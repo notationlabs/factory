@@ -130,6 +130,9 @@ export const signedInHubs = async () => {
     .map(([origin]) => origin);
 };
 
+/** The origins of the hubs that have a cached session, whether or not it has expired. */
+export const knownHubs = async () => Object.keys(await readSessions());
+
 /** An admin route's refusal, with the status the hub answered. */
 export class HubError extends Error {
   readonly status: number;

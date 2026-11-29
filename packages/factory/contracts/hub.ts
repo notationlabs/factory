@@ -76,11 +76,22 @@ export type ShellAccess = {
   env?: Record<string, string>;
   /** Names the lease, which the CLI renews by asking again with it, and ends with `release`. */
   lease: string;
-  /** When the instance may sleep again, unless the CLI asks again. In ms since the epoch. */
-  leaseUntil: number;
+  /**
+   * How long the lease keeps the instance awake, in ms from when the CLI gets
+   * the answer, unless the CLI asks again. It is a duration, so the CLI's
+   * clock doesn't have to agree with the provider's.
+   */
+  leaseMs: number;
   /** What the instance couldn't restore, such as a worktree snapshot. */
   notes?: string[];
 };
+
+/**
+ * Why the instance refused a connection, which the router answers with
+ * `refused` as the status: 409 when a run or another session uses the
+ * worktree, and 422 when the session's runtime has no interactive interface.
+ */
+export type ShellRefusal = { refused: 409 | 422; error: string };
 
 /** Ends a lease before it lapses, when the CLI disconnects. */
 export type ReleaseRequest = Omit<Instance, "running"> & { lease: string };

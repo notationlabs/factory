@@ -1,3 +1,4 @@
+import type { ShellRefusal } from "@notation/factory";
 import type { Attach, AttachResult, Run } from "@notation/factory/router";
 
 /** What an outpost Worker calls on the hub's deployer, over its service binding. */
@@ -15,11 +16,8 @@ export type DeployerService = {
   putState(container: string, key: string, body: ReadableStream | null, length: number): Promise<void>;
 };
 
-/** The headers that the deployer signs a run with. */
-export const RUN_HEADERS = { timestamp: "x-factory-timestamp", signature: "x-factory-signature" } as const;
-
-/** The headers that the deployer signs its other requests to an outpost Worker with. */
-export const OUTPOST_HEADERS = RUN_HEADERS;
+/** The headers that the deployer signs its requests to an outpost Worker with, runs and the others alike. */
+export const OUTPOST_HEADERS = { timestamp: "x-factory-timestamp", signature: "x-factory-signature" } as const;
 
 /** How long a connection's lease keeps an instance awake, unless the CLI asks again. */
 export const LEASE_MS = 5 * 60 * 1000;
@@ -45,9 +43,10 @@ export type OutpostShell = {
 /**
  * The outpost Worker's answer to `POST /shell`: the instance's Durable
  * Object ID, and the runner's answer. `lapsed` answers a renewal of a lease
- * that the runner no longer has.
+ * that the runner no longer has, and a `ShellRefusal` passes on the runner's
+ * 409 or 422.
  */
-export type OutpostShellResult = { id: string; answer: AttachResult } | { lapsed: true };
+export type OutpostShellResult = { id: string; answer: AttachResult } | { lapsed: true } | ShellRefusal;
 
 /** What the deployer posts to an outpost Worker's `POST /release`. */
 export type OutpostRelease = { name: string; lease: string };

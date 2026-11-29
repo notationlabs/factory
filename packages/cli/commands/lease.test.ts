@@ -19,10 +19,10 @@ test("keepLease renews the same lease before it lapses, and stops", async (t) =>
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
   const renewed: string[] = [];
   const keeper = keepLease(
-    { lease: "l0", leaseUntil: 5 * MINUTE },
+    { lease: "l0", leaseMs: 5 * MINUTE },
     async (lease) => {
       renewed.push(lease);
-      return { leaseUntil: Date.now() + 5 * MINUTE };
+      return { leaseMs: 5 * MINUTE };
     },
     () => assert.fail("not lapsed"),
   );
@@ -41,12 +41,29 @@ test("keepLease renews the same lease before it lapses, and stops", async (t) =>
   assert.deepEqual(renewed, ["l0", "l0"]);
 });
 
+test("keepLease counts each lease's length from when the answer arrives, whatever the hub's clock says", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 * MINUTE });
+  const at: number[] = [];
+  const keeper = keepLease(
+    { lease: "l0", leaseMs: 4 * MINUTE },
+    async () => {
+      at.push(Date.now());
+      return { leaseMs: 4 * MINUTE };
+    },
+    () => assert.fail("not lapsed"),
+  );
+  t.mock.timers.tick(2 * MINUTE);
+  await flush();
+  assert.deepEqual(at, [1_000_002 * MINUTE]);
+  await keeper.stop();
+});
+
 test("keepLease stops, and calls lapsed, when the hub answers 410", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
   let tries = 0;
   let lapsed = 0;
   const keeper = keepLease(
-    { lease: "l0", leaseUntil: 5 * MINUTE },
+    { lease: "l0", leaseMs: 5 * MINUTE },
     async () => {
       tries++;
       throw new HubError("gone", 410);
@@ -69,11 +86,11 @@ test("keepLease retries a failed renewal sooner, and warns", async (t) => {
   const warnings: string[] = [];
   let fail = true;
   const keeper = keepLease(
-    { lease: "l0", leaseUntil: 5 * MINUTE },
+    { lease: "l0", leaseMs: 5 * MINUTE },
     async () => {
       at.push(Date.now());
       if (fail) throw new Error("the hub is down");
-      return { leaseUntil: Date.now() + 5 * MINUTE };
+      return { leaseMs: 5 * MINUTE };
     },
     () => assert.fail("not lapsed"),
     (message) => warnings.push(message),
@@ -95,10 +112,10 @@ test("stop waits for a renewal in flight", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
   let finish!: () => void;
   const keeper = keepLease(
-    { lease: "l0", leaseUntil: 5 * MINUTE },
+    { lease: "l0", leaseMs: 5 * MINUTE },
     () =>
       new Promise((resolve) => {
-        finish = () => resolve({ leaseUntil: 10 * MINUTE });
+        finish = () => resolve({ leaseMs: 10 * MINUTE });
       }),
     () => {},
   );
@@ -129,7 +146,7 @@ test("runAttached adds env, and resolves with the command's exit code", async ()
 test("connect releases the lease when the command exits, and when it can't start", async () => {
   const released: string[] = [];
   const renew = async () => assert.fail("no renewal in time");
-  const access = { argv: [process.execPath, "-e", "process.exit(3)"], lease: "l0", leaseUntil: Date.now() + 5 * MINUTE };
+  const access = { argv: [process.execPath, "-e", "process.exit(3)"], lease: "l0", leaseMs: 5 * MINUTE };
   assert.equal(await connect(access, renew, async (lease) => released.push(lease)), 3);
   await assert.rejects(connect({ ...access, argv: ["factory-no-such-program"] }, renew, async (lease) => released.push(lease)));
   assert.deepEqual(released, ["l0", "l0"]);

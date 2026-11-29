@@ -15,6 +15,7 @@ export type {
   OperatorAuth,
   ReleaseRequest,
   ShellAccess,
+  ShellRefusal,
   ShellRequest,
 } from "./hub.ts";
 export type {
@@ -27,7 +28,7 @@ export type {
   Runtime,
   TriggerEntry,
 } from "./outpost.ts";
-export type { CodeHostRunner, Interactive, RunContext, RunStats, RuntimeOutput, RuntimeRunner, ToolCall } from "./runner.ts";
+export type { CodeHostRunner, Interactive, InteractiveContext, RunContext, RunStats, RuntimeOutput, RuntimeRunner, ToolCall } from "./runner.ts";
 export {
   ACCESS_PERMISSIONS,
   type AccessPermission,

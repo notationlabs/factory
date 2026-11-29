@@ -48,6 +48,21 @@ export const findHub = async (repo: string, sources: HubSources): Promise<FoundH
   throw new Error(`More than one hub serves ${repo}: ${serving.map((s) => s.hub).join(", ")}. Pass --hub <url>, or set hub in .factory/config.ts.`);
 };
 
+/**
+ * The hub of a session URL, if the person chose it: it is `--hub`, `hub` in
+ * `.factory/config.ts`, or a hub that they signed in to before, as `known`
+ * lists them. The CLI runs the commands that a hub answers with, and signs
+ * in to it, so a URL alone, such as one pasted from an issue, can't pick a
+ * hub. Throws for another hub.
+ */
+export const chosenHub = (hub: string, chosen: { flag?: string; config?: string; known: string[] }) => {
+  const named = [chosen.flag, chosen.config].flatMap((url) => (url ? [origin(url)] : []));
+  if (named.includes(hub) || chosen.known.includes(hub)) return hub;
+  throw new Error(
+    `The session URL names the hub ${hub}, which you haven't signed in to. The CLI runs commands that the hub sends, so it only uses a hub that you chose. If you trust ${hub}, run \`factory infra sign-in ${hub}\` and try again.`,
+  );
+};
+
 /** A session's ID, and its hub if `arg` is a session URL such as `https://<router>/s/k7m2q9`. */
 export const parseSession = (arg: string): { id: string; hub?: string } => {
   if (arg.includes("://")) {

@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import type { ShellAccess, ShellRequest } from "@notation/factory";
+import type { ShellAccess, ShellRefusal, ShellRequest } from "@notation/factory";
 import { OUTPOST_HEADERS, type OutpostShell } from "./outpost-api.ts";
 import { listInstances, type OutpostAccess, openShell, releaseShell, remoteCommand, sshArgv, verifyOutpostRequest } from "./shell.ts";
 
@@ -18,9 +18,9 @@ const grant: Pick<ShellRequest, "runtimes" | "files" | "cloneToken" | "tokens"> 
 };
 
 /** `openShell`'s answer, which these tests expect to connect. */
-const opened = async (answer: Promise<ShellAccess | "lapsed">) => {
+const opened = async (answer: Promise<ShellAccess | ShellRefusal | "lapsed">) => {
   const result = await answer;
-  assert.notEqual(result, "lapsed");
+  assert.ok(result !== "lapsed" && !("refused" in result));
   return result as ShellAccess;
 };
 
@@ -65,7 +65,6 @@ test("instances come from the outpost Worker's record, and a Worker that is stil
 
 test("a shell wakes the instance through its outpost Worker, and connects with ssh through wrangler to its Durable Object ID", async () => {
   const requests = fakeOutpost(() => attached());
-  const before = Date.now();
   const shell = await opened(openShell(access, { repo: "acme/api", container: "dev", name: "worktree:issue-1", ...grant }));
   const body = requests[0]!.body as OutpostShell;
   assert.equal(requests[0]!.path, "/shell");
@@ -91,7 +90,7 @@ test("a shell wakes the instance through its outpost Worker, and connects with s
     "--",
   ]);
   assert.deepEqual(shell.env, { CLOUDFLARE_ACCOUNT_ID: "acct" });
-  assert.ok(shell.leaseUntil >= before + 4 * 60 * 1000);
+  assert.equal(shell.leaseMs, 5 * 60 * 1000);
 
   const renewed = await opened(
     openShell(access, { repo: "acme/api", container: "dev", name: "worktree:issue-1", command: ["ls"], lease: shell.lease, ...grant }),
@@ -125,6 +124,24 @@ test("a shell fails with the outpost's message, such as when the container is at
 test("a renewal of a lease that the runner no longer has resolves to lapsed", async () => {
   fakeOutpost(() => Response.json({ lapsed: true }));
   assert.equal(await openShell(access, { repo: "acme/api", container: "dev", name: "worktree:issue-1", lease: "l1", ...grant }), "lapsed");
+});
+
+test("a runner's 409 or 422 resolves to a refusal with its status", async () => {
+  fakeOutpost(() => Response.json({ refused: 409, error: "A run is in progress in this worktree." }));
+  assert.deepEqual(await openShell(access, { repo: "acme/api", container: "dev", name: "worktree:issue-1", ...grant }), {
+    refused: 409,
+    error: "A run is in progress in this worktree.",
+  });
+});
+
+test("the remote command exits with a message when it can't read the credentials", { skip: process.getuid?.() === 0 }, () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "factory-shell-")));
+  const envFile = join(dir, "env");
+  writeFileSync(envFile, "export SECRET=x\n", { mode: 0o000 });
+  const result = spawnSync("sh", ["-c", remoteCommand({ cwd: dir, envFile }, ["echo", "ran"])], { encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /can't read the instance's credentials/);
 });
 
 test("the remote command reads the credentials, starts in the worktree, runs the command, and keeps its exit code", () => {

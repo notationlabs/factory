@@ -51,17 +51,9 @@ const parseLine = (line: string): StreamEvent | undefined => {
 
 const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
 
-/** A model's name for people: `claude-opus-5-5` becomes "Opus 5.5". Undefined for an id of another form. */
-const modelName = (model: string) => {
-  const match = /^claude-([a-z]+)-(\d+)(?:-(\d))?(?:-\d{8})?(?:\[.*\])?$/.exec(model);
-  if (!match) return undefined;
-  const [, family, major, minor] = match;
-  return `${family![0]!.toUpperCase()}${family!.slice(1)} ${major}${minor ? `.${minor}` : ""}`;
-};
-
 /**
- * The run's stats from Claude Code's output. The init event has the model
- * and the CLI's version. The result has the turns, the cost and each model's
+ * The run's stats from Claude Code's output. The init event has the CLI's
+ * version, and the model whose context window counts. The result has the turns, the cost and each model's
  * context window. The context in use is the last request's input and
  * output, from the main session's last assistant message.
  */
@@ -73,11 +65,9 @@ const stats = (events: StreamEvent[], result: StreamEvent): RunStats => {
   const used = last
     ? (last.input_tokens ?? 0) + (last.cache_creation_input_tokens ?? 0) + (last.cache_read_input_tokens ?? 0) + (last.output_tokens ?? 0)
     : undefined;
-  const name = init?.model ? modelName(init.model) : undefined;
   const turns = count(result.num_turns);
   const cost = count(result.total_cost_usd);
   return {
-    ...(name && { modelName: name }),
     ...(init?.claude_code_version && { version: init.claude_code_version }),
     ...(used && { contextUsed: used }),
     ...(window && { contextWindow: window }),

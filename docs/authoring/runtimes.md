@@ -57,8 +57,6 @@ The runner writes `prompt`, or the return value of `input`, to `stdin` rather th
 
 ```ts
 type RunStats = {
-  /** For example "Opus 5.5". */
-  modelName?: string;
   /** The runtime CLI's version. */
   version?: string;
   /** The tokens in the context window at the end of the run. */

@@ -86,13 +86,8 @@ const cursor: RuntimeRunner = {
     for (let i = lines.length - 1; i >= 0; i--) {
       const event = parseLine(lines[i]!);
       if (event?.type !== "result") continue;
-      // The init event names the model for people, such as "Composer 2.5".
       // The CLI reports no version, turns, cost or context.
-      const model = lines
-        .slice(0, i)
-        .map(parseLine)
-        .find((e) => e?.type === "system" && e.subtype === "init")?.model;
-      return { result: event.result, isError: event.is_error, sessionId: event.session_id, stats: model ? { modelName: model } : {} };
+      return { result: event.result, isError: event.is_error, sessionId: event.session_id, stats: {} };
     }
     return undefined;
   },

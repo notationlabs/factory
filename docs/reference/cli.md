@@ -33,7 +33,7 @@ factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
 
 ### `factory infra status`
 
-Calls `GET /admin/repos` and `GET /admin/deliveries` against `router` in `factory.config.ts`, printing each repository's latest deploy status, each container's latest image build, and failed deliveries from the last 7 days.
+Calls `GET /admin/repos` and `GET /admin/deliveries` against `router` in `factory.config.ts`, printing each repository's latest deploy status, each container's latest image build, and failed deliveries from the last 7 days. The router answers only the repos where a role grants `deploys:read` or `deliveries:read`, so either list may be empty.
 
 ### `factory infra replay`
 
@@ -43,7 +43,7 @@ Retries failed deliveries via `POST /admin/replay` against `router` in `factory.
 factory infra replay [<connection>/<id>]
 ```
 
-Omitting the argument replays every currently failed delivery. When naming a specific `<delivery>` that is no longer marked failed, the command exits with status `1`.
+Omitting the argument replays every currently failed delivery. When naming a specific `<delivery>` that is no longer marked failed, or that is in a repo where no role grants `deliveries:replay`, the router answers it as skipped, and the command exits with status `1`.
 
 ### `factory infra down`
 
@@ -109,11 +109,11 @@ Needs `sessions:resume` on the session's repository.
 
 ### Hub discovery
 
-The container commands use the first of `--hub`, then `hub` in `.factory/config.ts`, then the one hub with an unexpired cached session whose `GET /admin/serves` answers `serves: true`. Cached hubs are asked in parallel, without opening the browser. A hub that fails to answer counts as not serving the repository. No serving hub, or more than one, is an error.
+The container commands use the first of `--hub`, then `hub` in `.factory/config.ts`, then the one hub with an unexpired cached session whose `GET /admin/serves` answers `serves: true`. A hub answers `serves: false` unless a role in its config grants `containers:ssh` or `sessions:resume` on the repository. Cached hubs are asked in parallel, without opening the browser. A hub that fails to answer counts as not serving the repository. No serving hub, or more than one, is an error.
 
 ### Leases
 
-The CLI runs `argv` with `env` added and inherited stdio. It renews the lease at half the time left until `leaseUntil`, with at least 10 seconds between attempts, and keeps retrying after a failed renewal. It ignores SIGINT while the command runs, since the terminal sends it to the command, and passes SIGTERM and SIGHUP to the command. When the command exits, it waits for a renewal in flight, releases the lease, and exits with the command's exit code, or 128 plus the signal number.
+The CLI runs `argv` with `env` added and inherited stdio. It renews the lease at half the time left until `leaseUntil`, with at least 10 seconds between attempts, and keeps retrying after a failed renewal. If a renewal answers 410, the instance no longer has the lease: the CLI stops renewing, sends SIGTERM to the command, says that the session was detached, and doesn't release the lease. It ignores SIGINT while the command runs, since the terminal sends it to the command, and passes SIGTERM and SIGHUP to the command. When the command exits, it waits for a renewal in flight, releases the lease, and exits with the command's exit code, or 128 plus the signal number.
 
 ## Config files and sessions
 

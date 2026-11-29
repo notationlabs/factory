@@ -92,7 +92,7 @@ export const infraReplay = async ({ delivery }: { delivery?: string }) => {
   }
   const { replayed, skipped } = await admin<ReplayResult>(router, "POST", "/admin/replay", body ?? {});
   for (const d of replayed) console.log(`Replaying ${d.connection}/${d.id}.`);
-  for (const d of skipped) console.log(`${d.connection}/${d.id} is no longer a failed delivery, so it wasn't replayed.`);
-  if (!replayed.length && !skipped.length) console.log("No deliveries failed in the last 7 days.");
+  for (const d of skipped) console.log(`${d.connection}/${d.id} wasn't replayed. It is no longer a failed delivery, or no role lets you replay it.`);
+  if (!replayed.length && !skipped.length) console.log("No deliveries that you may replay failed in the last 7 days.");
   if (skipped.length && delivery) process.exitCode = 1;
 };

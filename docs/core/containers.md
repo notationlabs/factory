@@ -95,15 +95,15 @@ The deployer appends Factory's runtime layers to the end of every Dockerfile –
 3. Installs `earlyoom` via `apt-get` if it is not already present and the image has `apt-get`.
 4. Copies each listed runtime's `setup.sh` into `/tmp/factory-runtimes/`, executes them as `root`, and removes the directory.
 5. Creates the `factory` user with home `/data/home` if absent and assigns ownership of `/data`.
-6. Switches to `USER factory`, sets `HOME=/data/home` and `WORKDIR /data/home`, and exposes port `8080`.
+6. Stays as `root`, sets `HOME=/data/home` and `WORKDIR /data/home`, and exposes port `8080`.
 
-The outpost Worker overrides the image entrypoint and command to fetch `http://runner.factory/runner.ts` at startup and listen on port `8080`. Any user, working directory, home path, entrypoint, or command set in a custom Dockerfile is replaced.
+The outpost Worker overrides the image entrypoint and command. The entrypoint starts as `root`, lowers its OOM score, and becomes the `factory` user. Then it fetches `http://runner.factory/runner.ts` and runs it, and the runner listens on port `8080`. Any user, working directory, home path, entrypoint, or command set in a custom Dockerfile is replaced.
 
 ## Memory limits and earlyoom
 
 A container that runs out of memory can stop responding for many minutes before the kernel kills a process. During that time the run can't save its work or reply. To prevent this, the runner starts [earlyoom](https://github.com/rfjakob/earlyoom). When less than 10% of memory is available, earlyoom kills the process with the highest OOM score.
 
-The agent's processes have a higher OOM score than the runner, so earlyoom kills a process such as `tsc` before the runner. The run's reply then ends with a note:
+The runner has a lower OOM score than any other process, so earlyoom kills another process first. The agent's processes and the processes that other users start, such as Docker's containers, have the same score, so earlyoom kills whichever of them uses the most memory. The run's reply then ends with a note:
 
 > earlyoom stopped `tsc` (3.1 GiB) because the container was out of memory.
 

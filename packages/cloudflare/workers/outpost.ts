@@ -69,6 +69,33 @@ const RUNNER_HOST = "runner.factory";
 const RUNNER_FILE = "/tmp/factory-runner.ts";
 
 /**
+ * The runner's OOM score adjustment. Only root can lower a score, so the
+ * entrypoint sets it before it becomes `factory`. The processes the runner
+ * starts inherit it, and the runner raises the agents' processes to 0.
+ */
+const RUNNER_OOM_SCORE_ADJ = -900;
+
+/**
+ * The container's entrypoint, which the image starts as root. It lowers its
+ * OOM score and becomes `factory`, then fetches the runner and runs it in
+ * the same process. It carries on at the default score if the kernel
+ * refuses the lower one. Claude Code refuses to skip permissions as root,
+ * so the entrypoint stops if it can't become `factory`.
+ */
+const ENTRYPOINT = `
+if (process.getuid() === 0) {
+  try {
+    (await import("node:fs")).writeFileSync("/proc/self/oom_score_adj", "${RUNNER_OOM_SCORE_ADJ}");
+  } catch {}
+  process.initgroups("factory", "factory");
+  process.setgid("factory");
+  process.setuid("factory");
+}
+await Bun.write(${JSON.stringify(RUNNER_FILE)}, await fetch("http://${RUNNER_HOST}/runner.ts"));
+await import(${JSON.stringify(RUNNER_FILE)});
+`;
+
+/**
  * Serves the runner at `/runner.ts`, so an image needs only bun to run it,
  * and the hub's runner modules, which the deployer has, at their paths.
  */
@@ -168,11 +195,7 @@ const heartbeat = async (run: Run): Promise<"ok" | "lost" | "retry"> => {
  */
 export class OutpostContainer extends Container<Env> {
   defaultPort = RUNNER_PORT;
-  entrypoint = [
-    "bun",
-    "-e",
-    `await Bun.write(${JSON.stringify(RUNNER_FILE)}, await fetch("http://${RUNNER_HOST}/runner.ts")); await import(${JSON.stringify(RUNNER_FILE)});`,
-  ];
+  entrypoint = ["bun", "-e", ENTRYPOINT];
 
   constructor(ctx: ConstructorParameters<typeof Container>[0], env: Env) {
     super(ctx, env);

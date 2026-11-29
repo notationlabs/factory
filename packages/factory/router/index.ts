@@ -66,12 +66,15 @@ export type {
 export { deriveKey, hmacHex, timingSafeEqual } from "./keys.ts";
 export { allowsRepo } from "../lib/repos.ts";
 export {
+  type Attach,
+  type AttachResult,
   type BuildReport,
   type Heartbeat,
   type HeartbeatResult,
   LOST_AFTER_MS,
   type Relay,
   type RelayResult,
+  type Release,
   type Run,
   type RunReport,
   type RunResult,

@@ -234,3 +234,37 @@ export const isBranchName = (name: string) =>
   !name.endsWith("/") &&
   !name.endsWith(".lock") &&
   name.length <= 200;
+
+/**
+ * What the provider posts to the runner's `POST /attach` before someone
+ * connects to the container: what the runner restores, and for how long.
+ * The worktree is `worktree`'s branch, or else `conversation`'s scratch
+ * worktree. `env` is the credentials that a run's container gets. With
+ * `session`, the runner restores the session's transcript, and holds the
+ * worktree until the lease ends. A second request with the same `lease`
+ * renews it, and writes the new tokens.
+ */
+export type Attach = {
+  lease: string;
+  /** How long the lease lasts from now. */
+  ms: number;
+  repo: string;
+  worktree?: { branch: string };
+  conversation?: string;
+  files: ContainerEntry["files"];
+  cloneToken: string;
+  tokens: Tokens;
+  env: Record<string, string>;
+  session?: { conversation: string; agent: { id: string } & AgentEntry; runtimeSession: string };
+};
+
+/**
+ * What the runner answers to an `Attach`. A connection runs as `factory`,
+ * sources `envFile`, and starts in `cwd`. `command` is the runtime's
+ * interactive interface, for a session. `notes` say what couldn't be
+ * restored.
+ */
+export type AttachResult = { cwd: string; envFile: string; command?: string[]; notes?: string[] };
+
+/** What the provider posts to the runner's `POST /release`, when a connection ends. */
+export type Release = { lease: string };

@@ -12,6 +12,8 @@ type StreamEvent = {
   finalText?: string;
   message?: string;
   session_id?: string;
+  numTurns?: number;
+  num_turns?: number;
   toolName?: string;
   parameters?: unknown;
 };
@@ -85,7 +87,16 @@ const droid: RuntimeRunner = {
     const lines = stdout.split("\n");
     for (let i = lines.length - 1; i >= 0; i--) {
       const event = parseLine(lines[i]!);
-      if (event?.type === "completion") return { result: event.finalText, sessionId: event.session_id };
+      // Droid reports no version, cost or context window. Its usage is the
+      // whole run's, not the context in use, so only the turns are kept.
+      if (event?.type === "completion") {
+        const turns = event.numTurns ?? event.num_turns;
+        return {
+          result: event.finalText,
+          sessionId: event.session_id,
+          stats: typeof turns === "number" ? { turns } : {},
+        };
+      }
       if (event?.type === "error") return { result: event.message, isError: true, sessionId: event.session_id };
     }
     return undefined;

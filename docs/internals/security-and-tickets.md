@@ -50,7 +50,7 @@ The deployer's other requests to an outpost Worker, `POST /instances`, `POST /sh
 
 ## Service requests
 
-A request from a container to a hub service at `<name>.factory` carries no key or ticket. The outpost Worker's outbound handler drops every `x-factory-*` header that the container sent, and sets `x-factory-repo` and `x-factory-container` from its Worker's `REPO` and `CONTAINER` vars. Each outpost Worker runs one repo's container, and the deployer sets the vars when it builds the Worker. The handler forwards the request to the router's `ServiceGateway` entrypoint over a service binding. That entrypoint has no public URL, so the router trusts the headers, and forwards the request to the service's binding. A service's Worker must have `url: false`, so that only bindings reach it. `cloudflare.Service`'s type rejects a Worker with a URL. See [Services](../authoring/services.md).
+A request from a container to a hub service at `<name>.factory` carries no key or ticket. The router's `ServiceGateway` entrypoint and the services' Workers have no public URL, so only a service binding reaches them. The outpost Worker sets the sender headers, so the router and the services trust them. See [Services](../authoring/services.md).
 
 ## Admin sessions
 

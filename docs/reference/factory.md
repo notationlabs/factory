@@ -79,7 +79,7 @@ Exports marked hub-only below are omitted when `@notation/factory` resolves unde
 | `scopedName(name, max)` | Computes a Notation physical name capped at `max` characters |
 | `single(items, ctx)` | Unwraps a single contribution or throws `ContributionConflictError` |
 | `Service` | Contract of a hub service: `{ readonly name: string }` |
-| `SERVICE_HEADERS` | The headers that name a service request's sender: `x-factory-repo` and `x-factory-container` |
+| `isServiceName(name)` | Hub-only check that `name` is a lowercase DNS label other than `state` and `runner` |
 
 ## `@notation/factory/router`
 
@@ -108,8 +108,7 @@ Exports marked hub-only below are omitted when `@notation/factory` resolves unde
 | `signBuildReport` | Signs a `BuildReport` payload for the `/builds` route |
 | `signSync` | Signs a `POST /sync` header value with timestamp and origin |
 | `SYNC_HEADER` | Header name `x-factory-sync` carrying signed sync credentials |
-| `SERVICE_HEADERS` | The same as the export of `@notation/factory`, for Workers |
-| `isServiceName(name)` | Whether `name` is a lowercase DNS label other than `state` and `runner` |
+| `SERVICE_HEADERS` | The headers that name a service request's sender: `x-factory-repo` and `x-factory-container` |
 | `RouterStore` | Storage and binding interface required by the router |
 | `Inbox` | Delivery persistence, retries and heartbeats interface |
 | `DeployLog` | Persistence interface for latest repository deploy results |

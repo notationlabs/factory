@@ -21,6 +21,9 @@ export type DurableObjectNamespace<T> = {
   get(id: unknown): T;
 };
 
+/** A service binding. */
+export type Fetcher = { fetch(request: Request): Promise<Response> };
+
 export type SecretsStoreSecret = { get(): Promise<string> };
 
 export type R2Bucket = {

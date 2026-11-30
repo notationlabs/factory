@@ -1,9 +1,8 @@
-import { isServiceName, SERVICE_HEADERS } from "@notation/factory/router";
+import { SERVICE_HEADERS } from "@notation/factory/router";
+import type { Fetcher } from "./types.ts";
 
 /** Where services' hosts end: a container reaches the service `drafts` at `drafts.factory`. */
 export const SERVICE_SUFFIX = ".factory";
-
-export type Fetcher = { fetch(request: Request): Promise<Response> };
 
 /** The router Worker's binding of the service `name`, such as `SERVICE_DRAFTS`. */
 export const serviceBinding = (name: string) => `SERVICE_${name.toUpperCase().replaceAll("-", "_")}`;
@@ -20,17 +19,13 @@ export const fromSender = (request: Request, repo: string, container: string) =>
   return new Request(request, { headers });
 };
 
-const isFetcher = (value: unknown): value is Fetcher =>
-  typeof value === "object" && value !== null && typeof (value as Fetcher).fetch === "function";
-
 /**
  * Forwards a request to `<name>.factory` to the binding `serviceBinding(name)`,
- * as it is. It answers 404 when the binding is missing or has no `fetch`.
+ * as it is. It answers 404 when `env` has no such binding.
  */
-export const forwardToService = async (request: Request, binding: (name: string) => unknown) => {
+export const forwardToService = async (request: Request, env: Record<string, unknown>) => {
   const { hostname } = new URL(request.url);
-  const name = hostname.endsWith(SERVICE_SUFFIX) ? hostname.slice(0, -SERVICE_SUFFIX.length) : "";
-  const target = isServiceName(name) ? binding(serviceBinding(name)) : undefined;
-  if (!isFetcher(target)) return new Response(`The hub has no service at ${hostname}.`, { status: 404 });
+  const target = env[serviceBinding(hostname.slice(0, -SERVICE_SUFFIX.length))] as Partial<Fetcher> | undefined;
+  if (typeof target?.fetch !== "function") return new Response(`The hub has no service at ${hostname}.`, { status: 404 });
   return target.fetch(request);
 };

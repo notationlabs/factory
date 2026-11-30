@@ -7,18 +7,17 @@ export {
   type Selector,
 } from "./channel.ts";
 export type { Connection, ConnectionRef } from "./connection.ts";
-export {
-  type Account,
-  type CodeHost,
-  type Deployer,
-  type Instance,
-  type OperatorAuth,
-  type ReleaseRequest,
-  SERVICE_HEADERS,
-  type Service,
-  type ShellAccess,
-  type ShellRefusal,
-  type ShellRequest,
+export type {
+  Account,
+  CodeHost,
+  Deployer,
+  Instance,
+  OperatorAuth,
+  ReleaseRequest,
+  Service,
+  ShellAccess,
+  ShellRefusal,
+  ShellRequest,
 } from "./hub.ts";
 export type {
   Agent,

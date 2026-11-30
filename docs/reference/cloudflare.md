@@ -41,7 +41,6 @@ Takes `{ vault: Vault }` and automatically attaches `RouterSync` on deploy.
 | `syncKey` | Vault secret holding the 32-byte deploy sync key |
 | `bind(secret, name?)` | Binds a `VaultSecret` onto the router Worker and returns its binding name |
 | `channel(options)` | Attaches a connection's channel Worker as a router service binding |
-| `service(name, worker)` | Binds a hub service's Worker as `SERVICE_<name>` |
 
 The router Worker exports a `ServiceGateway` entrypoint, which each outpost Worker binds as `SERVICES`. The entrypoint forwards each request to `<name>.factory` to the binding `SERVICE_<name>`.
 

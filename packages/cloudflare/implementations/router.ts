@@ -185,7 +185,9 @@ export class Router extends ResourceGroup implements RouterContract {
 
   /**
    * Binds a hub service's Worker as `SERVICE_<name>`, which the router's
-   * `ServiceGateway` forwards `<name>.factory` to.
+   * `ServiceGateway` forwards `<name>.factory` to. Declare a service with
+   * `new cloudflare.Service`, which refuses a duplicate name.
+   * @internal
    */
   service(name: string, worker: PrivateWorker) {
     if (!isServiceName(name)) {

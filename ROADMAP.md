@@ -64,6 +64,7 @@ In priority order.
   - Implement the channel contract for Slack.
 - [ ] **GitHub:** adopt an existing App by its slug, so a recreated hub keeps the App and its installations. GitHub returns a private key only when it creates an App, so adoption needs a key that you generate on the App's settings page.
 - [ ] **Tests:** fakes for GitHub, Cloudflare and Claude, and an end-to-end test that runs a hub and an outpost in one process, from a webhook to a reply.
+- [ ] **Publish compiled code:** the packages ship their TypeScript source, and Node won't strip types from files under `node_modules`. So a hub's tests can't import Factory with `node --test`, and `factory infra` runs Notation on bun. Publish each package as JavaScript with type declarations.
 
 ## Depends on Notation features
 

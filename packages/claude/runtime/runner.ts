@@ -27,7 +27,7 @@ async function skipPrompts(configDir: string, cwd: string) {
     .then((text) => JSON.parse(text) as Record<string, any>)
     .catch(() => ({}) as Record<string, any>);
   config.hasCompletedOnboarding = true;
-  config.theme ??= "dark";
+  config.theme ??= "auto";
   config.projects = { ...config.projects, [cwd]: { ...config.projects?.[cwd], hasTrustDialogAccepted: true } };
   await writeFile(path, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
 }

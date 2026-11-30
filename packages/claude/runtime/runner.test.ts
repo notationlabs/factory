@@ -82,7 +82,7 @@ test("interactive marks onboarding as done and the worktree as trusted, and keep
   await claude.interactive?.("s1", { id: "coder", runtime: "claude" }, { ...context, configDir: fresh });
   assert.deepEqual(JSON.parse(readFileSync(join(fresh, ".claude.json"), "utf8")), {
     hasCompletedOnboarding: true,
-    theme: "dark",
+    theme: "auto",
     projects: { "/w": { hasTrustDialogAccepted: true } },
   });
 });

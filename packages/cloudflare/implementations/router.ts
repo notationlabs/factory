@@ -3,6 +3,7 @@ import { type OutputRef, ResourceGroup } from "@notation/resource";
 import type { CodeHost } from "@notation/factory";
 import {
   bindingName,
+  isServiceName,
   RandomKey,
   type RandomKeyInstance,
   RecordedKey,
@@ -12,7 +13,6 @@ import {
   scopedName,
   type VaultSecret,
 } from "@notation/factory";
-import { isServiceName } from "@notation/factory/router";
 import { kvJson, type KVJsonGroup } from "@notation/cloudflare/kv";
 import { kv, r2 } from "@notation/cloudflare/resources";
 import {
@@ -185,9 +185,7 @@ export class Router extends ResourceGroup implements RouterContract {
 
   /**
    * Binds a hub service's Worker as `SERVICE_<name>`, which the router's
-   * `ServiceGateway` forwards `<name>.factory` to. A second
-   * `cloudflare.Service` with the same name fails before it gets here, since
-   * Notation refuses a duplicate group id (`Duplicate cloudflare/Service id`).
+   * `ServiceGateway` forwards `<name>.factory` to.
    */
   service(name: string, worker: PrivateWorker) {
     if (!isServiceName(name)) {

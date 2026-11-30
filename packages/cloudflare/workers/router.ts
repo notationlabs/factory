@@ -18,7 +18,7 @@ export default {
  */
 export class ServiceGateway extends WorkerEntrypoint<RouterEnv> {
   async fetch(request: Request) {
-    return forwardToService(request, (binding) => this.env[binding]);
+    return forwardToService(request, this.env);
   }
 }
 

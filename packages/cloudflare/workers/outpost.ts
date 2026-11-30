@@ -20,7 +20,8 @@ import {
   STATE_INSTANCE,
   within,
 } from "./outpost-api.ts";
-import { type Fetcher, fromSender, SERVICE_SUFFIX } from "./services.ts";
+import { fromSender, SERVICE_SUFFIX } from "./services.ts";
+import type { Fetcher } from "./types.ts";
 
 // Outbound interception calls the handlers through this entrypoint.
 export { ContainerProxy } from "@cloudflare/containers";

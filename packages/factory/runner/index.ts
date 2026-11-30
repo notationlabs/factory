@@ -1499,6 +1499,12 @@ const attach = async (body: Attach): Promise<AttachResult> => {
     const owner = session && { conversation: place.conversation, agent: session.agent };
     const configDir = adapter && owner ? configDirOf(owner, adapter) : HOME;
     const transcripts = adapter ? join(configDir, adapter.transcripts) : "";
+    // The runtime's interactive setup may change these files, so they're written first.
+    await writeFiles([body.files ?? {}, ...(owner ? [agentFiles(owner)] : [])], {
+      worktree: worktree.path,
+      configDir,
+      ...(adapter && { prefix: `~/${adapter.configDir}/`, moved: adapter.configEnv ? (adapter.homeFiles ?? []) : [] }),
+    }).catch((error: unknown) => notes.push(`Factory couldn't write the container's files: ${message(error)}`));
     let command: string[] | undefined;
     let current: Session | undefined;
     if (adapter && session && owner) {
@@ -1521,11 +1527,6 @@ const attach = async (body: Attach): Promise<AttachResult> => {
       const env = { ...adapter.env, ...adapter.configEnv?.(configDir), ...interactive.env };
       command = ["env", ...Object.entries(env).map(([name, value]) => `${name}=${value}`), ...interactive.argv];
     }
-    await writeFiles([body.files ?? {}, ...(owner ? [agentFiles(owner)] : [])], {
-      worktree: worktree.path,
-      configDir,
-      ...(adapter && { prefix: `~/${adapter.configDir}/`, moved: adapter.configEnv ? (adapter.homeFiles ?? []) : [] }),
-    }).catch((error: unknown) => notes.push(`Factory couldn't write the container's files: ${message(error)}`));
     // setpriv, and some runuser and su, keep root's HOME, USER and LOGNAME, so the file sets them for `factory`.
     await writeEnvFile({
       ...body.env,

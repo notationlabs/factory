@@ -21,6 +21,6 @@
   },
   "dependencies": {
     "@notation/factory-github": "workspace:*",
-    "@notation/resource": "0.28.1"
+    "@notation/resource": "0.29.0"
   }
 }

@@ -48,6 +48,10 @@ The deployer's other requests to an outpost Worker, `POST /instances`, `POST /sh
 
 `BuildWatch` uses the same pattern for `POST /builds`, attaching a 5-minute `BuildReport` expiry signed with `router:builds`.
 
+## Service requests
+
+A request from a container to a hub service at `<name>.factory` carries no key or ticket. The router's `ServiceGateway` entrypoint and the services' Workers have no public URL, so only a service binding reaches them. The outpost Worker sets the sender headers, so the router and the services trust them. See [Services](../authoring/services.md).
+
 ## Admin sessions
 
 People authenticate through `/admin/sign-in` and `/admin/session` using GitHub OAuth. After resolving the user's login and numeric ID, the channel immediately revokes the OAuth access token.

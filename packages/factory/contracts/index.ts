@@ -14,6 +14,7 @@ export type {
   Instance,
   OperatorAuth,
   ReleaseRequest,
+  Service,
   ShellAccess,
   ShellRefusal,
   ShellRequest,

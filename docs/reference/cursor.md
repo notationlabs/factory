@@ -52,4 +52,6 @@ const coder = new cursor.Agent("cursor-coder", {
 | Command flags | `-p --output-format stream-json --force --trust --sandbox disabled --disable-auto-update` |
 | Config directory | `CURSOR_CONFIG_DIR` set to `/data/agents/<agent>/.cursor` |
 | Session resume | `--resume <sessionId>` |
+| Interactive resume | `agent --resume <sessionId>` with the agent's `--model` and `--mode`. The runner merges the agent's `settings` into `cli-config.json` first. `factory container resume` runs it in the session's worktree |
 | Transcript persistence | `chats` directory across container sleeps |
+| Reply footer stats | None. The CLI's output has no version, turns, cost or context |

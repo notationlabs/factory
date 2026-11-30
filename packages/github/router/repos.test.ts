@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
-import { readDir, sourceChanges } from "./repos.ts";
+import { commentText, forgetTokens, isTeamMember, readDir, sharedRepoToken, sourceChanges } from "./repos.ts";
 
 const repository = { full_name: "acme/api", default_branch: "main" };
 
@@ -76,4 +76,118 @@ test("reading a directory notes which of its files the repo marks executable", a
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("a comment that is too long is cut before its footer, which stays whole", () => {
+  assert.equal(commentText("hello", "footer"), "hello\n\nfooter");
+  assert.equal(commentText("hello"), "hello");
+  const text = commentText("x".repeat(70_000), "| Session ID | `k7m2q9` |");
+  assert.equal(text.length, 65_536);
+  assert.ok(text.endsWith("x\n\n…(cut)\n\n| Session ID | `k7m2q9` |"));
+});
+
+const testKey = () =>
+  generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  }).privateKey;
+
+/**
+ * Runs `body` with a GitHub whose token mints answer `mint`, and counts the
+ * mints and the installation lookups. A membership check answers `member`.
+ */
+const withMints = async (
+  mint: () => Response,
+  body: (mints: () => number, lookups: () => number) => Promise<void>,
+  member: () => Response = () => Response.json({ state: "active" }),
+) => {
+  const realFetch = globalThis.fetch;
+  let mints = 0;
+  let lookups = 0;
+  forgetTokens();
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const { pathname } = new URL(String(input instanceof Request ? input.url : input));
+    if (pathname.endsWith("/installation")) {
+      lookups++;
+      return Response.json({ id: 7 });
+    }
+    if (pathname.endsWith("/access_tokens")) {
+      mints++;
+      return mint();
+    }
+    if (pathname.includes("/memberships/")) return member();
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+  try {
+    await body(() => mints, () => lookups);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+};
+
+test("the repos and teams of one installation share its token until 5 minutes before it expires", async () => {
+  const auth = { appId: "123", privateKey: testKey() };
+  let expires = Date.now() + 60 * 60 * 1000;
+  await withMints(
+    () => Response.json({ token: `t${expires}`, expires_at: new Date(expires).toISOString() }),
+    async (mints) => {
+      const first = await sharedRepoToken(auth, "acme/api", { metadata: "read" });
+      assert.equal(await sharedRepoToken(auth, "acme/web", { metadata: "read" }), first);
+      assert.equal(mints(), 1);
+      assert.equal(await isTeamMember(auth, "acme/core", "bob"), true);
+      assert.equal(await isTeamMember(auth, "acme/ops", "carol"), true);
+      assert.equal(mints(), 2);
+      forgetTokens();
+      expires = Date.now() + 4 * 60 * 1000;
+      await sharedRepoToken(auth, "acme/api", { metadata: "read" });
+      await sharedRepoToken(auth, "acme/api", { metadata: "read" });
+      assert.equal(mints(), 4, "a token that expires within 5 minutes isn't reused");
+    },
+  );
+});
+
+test("a team check on an installation without Members read says that the permission is missing, and isn't kept", async () => {
+  const auth = { appId: "123", privateKey: testKey() };
+  let granted = false;
+  await withMints(
+    () =>
+      granted
+        ? Response.json({ token: "t", expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString() })
+        : new Response("The permissions requested are not granted to this installation.", { status: 422 }),
+    async () => {
+      await assert.rejects(isTeamMember(auth, "acme/core", "bob"), /doesn't have the organization permission Members read/);
+      granted = true;
+      assert.equal(await isTeamMember(auth, "acme/core", "bob"), true);
+    },
+  );
+});
+
+test("a repo's and an org's installation IDs are looked up once and kept", async () => {
+  const auth = { appId: "123", privateKey: testKey() };
+  await withMints(
+    () => Response.json({ token: "t", expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString() }),
+    async (_mints, lookups) => {
+      await sharedRepoToken(auth, "acme/api", { metadata: "read" });
+      await sharedRepoToken(auth, "acme/api", { metadata: "read" });
+      await isTeamMember(auth, "acme/core", "bob");
+      await isTeamMember(auth, "acme/ops", "bob");
+      assert.equal(lookups(), 2);
+    },
+  );
+});
+
+test("a cached token that GitHub answers 401 to is minted again", async () => {
+  const auth = { appId: "123", privateKey: testKey() };
+  let revoked = true;
+  await withMints(
+    () => Response.json({ token: "t", expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString() }),
+    async (mints) => {
+      await assert.rejects(isTeamMember(auth, "acme/core", "bob"), /status 401/);
+      revoked = false;
+      assert.equal(await isTeamMember(auth, "acme/core", "bob"), true);
+      assert.equal(mints(), 2);
+    },
+    () => (revoked ? new Response("Bad credentials", { status: 401 }) : Response.json({ state: "active" })),
+  );
 });

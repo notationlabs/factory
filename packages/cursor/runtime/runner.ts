@@ -23,6 +23,23 @@ const parseLine = (line: string): StreamEvent | undefined => {
   }
 };
 
+/** Merges `settings` into the CLI's one config for the user, which it reads from `configDir`. */
+const writeSettings = async (settings: Record<string, unknown>, configDir: string) => {
+  const path = join(configDir, "cli-config.json");
+  await mkdir(dirname(path), { recursive: true });
+  let current: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) current = parsed as Record<string, unknown>;
+  } catch {
+    // The CLI creates the file itself when it has never run.
+  }
+  await writeFile(
+    path,
+    `${JSON.stringify({ version: 1, editor: { vimMode: false }, permissions: { allow: [], deny: [] }, ...current, ...settings }, null, 2)}\n`,
+  );
+};
+
 /** How the runner runs Cursor Agent. Containers import it with no packages, so it imports only Node's. */
 const cursor: RuntimeRunner = {
   command: "agent",
@@ -47,33 +64,7 @@ const cursor: RuntimeRunner = {
     ];
     if (typeof agent.model === "string") args.push("--model", agent.model);
     if (agent.mode === "plan" || agent.mode === "ask") args.push("--mode", agent.mode);
-    if (agent.settings && typeof agent.settings === "object") {
-      // The CLI reads one config for the user, which a run merges for itself.
-      const path = join(configDir, "cli-config.json");
-      await mkdir(dirname(path), { recursive: true });
-      let current: Record<string, unknown> = {};
-      try {
-        const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) current = parsed as Record<string, unknown>;
-      } catch {
-        // The CLI creates the file itself when it has never run.
-      }
-      const settings = agent.settings as Record<string, unknown>;
-      await writeFile(
-        path,
-        `${JSON.stringify(
-          {
-            version: 1,
-            editor: { vimMode: false },
-            permissions: { allow: [], deny: [] },
-            ...current,
-            ...settings,
-          },
-          null,
-          2,
-        )}\n`,
-      );
-    }
+    if (agent.settings && typeof agent.settings === "object") await writeSettings(agent.settings as Record<string, unknown>, configDir);
     return args;
   },
   // Print mode reads the prompt from stdin when it has no prompt argument.
@@ -81,13 +72,22 @@ const cursor: RuntimeRunner = {
   // then the agent's, come before the conversation's messages.
   input: ({ prompt, systemPrompt }) => `${systemPrompt}\n\n${prompt}`,
   resume: (sessionId) => ["--resume", sessionId],
+  interactive: async (sessionId, agent, { configDir }) => {
+    const argv = ["agent", "--resume", sessionId];
+    if (typeof agent.model === "string") argv.push("--model", agent.model);
+    if (agent.mode === "plan" || agent.mode === "ask") argv.push("--mode", agent.mode);
+    if (agent.settings && typeof agent.settings === "object") await writeSettings(agent.settings as Record<string, unknown>, configDir);
+    return { argv };
+  },
   // A run that succeeds ends with a result event. A run that fails writes
   // the error to stderr and exits non-zero, with no result event.
   parse: (stdout) => {
     const lines = stdout.split("\n");
     for (let i = lines.length - 1; i >= 0; i--) {
       const event = parseLine(lines[i]!);
-      if (event?.type === "result") return { result: event.result, isError: event.is_error, sessionId: event.session_id };
+      if (event?.type !== "result") continue;
+      // The CLI reports no version, turns, cost or context.
+      return { result: event.result, isError: event.is_error, sessionId: event.session_id, stats: {} };
     }
     return undefined;
   },

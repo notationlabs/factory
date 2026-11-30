@@ -61,6 +61,7 @@ On Cloudflare, the router and deployer share one KV namespace and one R2 bucket 
 | `deploys/*` | Last deploy status per repository |
 | `builds/*` | Latest build state per container |
 | `deliveries/failed/*` | Failed deliveries kept for 7 days |
+| `sessions/*` | What each session ID names, by its ID |
 | `outpost-workers/*` | Outpost Worker names per repository |
 | `outpost-source/*` | Source hashes for build deduplication |
 | `outpost-settings/*` | Deployer settings per hub |

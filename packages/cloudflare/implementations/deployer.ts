@@ -24,7 +24,7 @@ import { COMPATIBILITY_DATE, workerBundle } from "./code.ts";
 import { ArtifactsNamespace, type ArtifactsNamespaceInstance } from "../resources/artifacts.ts";
 import { BuildsToken, type BuildsTokenInstance } from "../resources/builds-token.ts";
 import { OutpostWorkers } from "../resources/outpost-workers.ts";
-import { OutpostSettingsSchema } from "../workers/outpost-settings.ts";
+import { AuthorizedKeySchema, OutpostSettingsSchema } from "../workers/outpost-settings.ts";
 import type { Router } from "./router.ts";
 import {
   assertCloudflareSecret,
@@ -67,6 +67,14 @@ const deployerConfig = v.object({
     v.pipe(v.number(), v.integer("maxInstances is a whole number."), v.minValue(1, "maxInstances is at least 1.")),
     5,
   ),
+  /**
+   * The SSH keys that may connect to outpost containers, for `factory
+   * container ssh` and `factory container resume`. Each is `{ name,
+   * publicKey }`, and only ssh-ed25519 keys are accepted. Without keys, the
+   * containers have SSH turned off. Connecting also needs `wrangler login`
+   * with write access to the account's containers.
+   */
+  authorizedKeys: v.optional(v.array(AuthorizedKeySchema)),
 });
 export type DeployerConfig = v.InferInput<typeof deployerConfig>;
 
@@ -171,6 +179,7 @@ export class Deployer
       regions,
       sleepAfter,
       maxInstances,
+      authorizedKeys,
       accountId = process.env.CLOUDFLARE_ACCOUNT_ID,
     } = v.parse(deployerConfig, config);
     if (!accountId) {
@@ -257,6 +266,7 @@ export class Deployer
           sleepAfter,
           maxInstances,
           ...(regions && { regions }),
+          ...(authorizedKeys?.length && { authorizedKeys }),
         },
       }),
     );

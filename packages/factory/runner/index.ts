@@ -1,23 +1,28 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, normalize, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { CodeHostRunner, RuntimeRunner } from "../contracts/runner.ts";
+import type { CodeHostRunner, RunStats, RuntimeRunner } from "../contracts/runner.ts";
 import type { ThreadMessage } from "../router/channel.ts";
 import type {
+  Attach,
+  AttachResult,
   Heartbeat,
   HeartbeatResult,
   MessagesRequest,
   MessagesResult,
   Relay,
   RelayResult,
+  Release,
   ReplyMessage,
   Run,
+  RunReport,
   TokenRequest,
+  TokenResult,
   Tokens,
 } from "../router/run.ts";
 
@@ -56,6 +61,16 @@ const DONE_ATTEMPTS = 3;
 /** The longest the runner waits, once it's told to stop, for the replies that say its runs were lost. */
 const STOP_REPLY_TIMEOUT_MS = 5000;
 
+/**
+ * The longest the runner waits, once it's told to stop, for the final saves
+ * of the resumed sessions that it holds. A save uploads the worktree and the
+ * transcript, which takes longer than a reply. Cloudflare documents no time
+ * between SIGTERM and SIGKILL for containers that Durable Objects manage, so
+ * this is short, and the saves every `SAVE_INTERVAL_MS` bound what's lost
+ * if SIGKILL comes first.
+ */
+const STOP_SAVE_TIMEOUT_MS = Number(process.env.FACTORY_STOP_SAVE_TIMEOUT_MS ?? 2 * 60 * 1000);
+
 /** How often the runner saves a run's worktree and session to the state store while the agent runs. */
 const SAVE_INTERVAL_MS = Number(process.env.FACTORY_SAVE_INTERVAL_MS ?? 60 * 1000);
 
@@ -63,25 +78,48 @@ const SAVE_INTERVAL_MS = Number(process.env.FACTORY_SAVE_INTERVAL_MS ?? 60 * 100
  * earlyoom's options. It stops the process with the highest OOM score once
  * less than 10% of memory is available, and logs a memory report every 60
  * seconds. `-s 100,100` has it act on memory alone, so swap can't delay it
- * until the container thrashes. The agents' processes have a higher OOM
- * score than the runner, so earlyoom stops them first. See
- * `AGENT_OOM_SCORE_ADJ`.
+ * until the container thrashes. See `AGENT_OOM_SCORE_ADJ`.
  */
 const EARLYOOM_ARGS = ["-r", "60", "-s", "100,100"];
 
+/** The runner's OOM score adjustment, which the container's entrypoint can lower as root. */
+const RUNNER_OOM_SCORE_ADJ = (() => {
+  try {
+    return Number(readFileSync("/proc/self/oom_score_adj", "utf8"));
+  } catch {
+    return 0;
+  }
+})();
+
 /**
  * The OOM score adjustment of the agents' processes and the processes they
- * start. The runner keeps 0, so earlyoom and the kernel stop an agent's
- * processes before the runner. A process without privileges can raise its
- * own score, but not lower it.
+ * start. A process without privileges can raise its own score, but not
+ * lower it. When the entrypoint lowered the runner's score, the agents'
+ * processes go back to 0, the same as processes that other users start,
+ * such as Docker's containers. earlyoom then stops whichever process uses
+ * the most memory. Otherwise they go up to 500, so that earlyoom stops them
+ * before the runner.
  */
-const AGENT_OOM_SCORE_ADJ = 500;
+const AGENT_OOM_SCORE_ADJ = RUNNER_OOM_SCORE_ADJ < 0 ? 0 : 500;
 
 /** The longest a run's agent may take. */
 const RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 
+/**
+ * How long the runner waits for an agent's CLI output to close after the CLI
+ * writes its final result, before it stops the CLI. A process that the agent
+ * started, such as a dev server, can keep the output open.
+ */
+const RESULT_GRACE_MS = Number(process.env.FACTORY_RESULT_GRACE_MS ?? 30 * 1000);
+
 /** How long a stopped command's processes have to exit after SIGTERM, before they get SIGKILL. */
 const STOP_GRACE_MS = 10 * 1000;
+
+/** The final message with which an agent chooses not to reply. */
+const NO_REPLY = "[no reply]";
+
+// Models often wrap the marker in markdown or add a full stop, so case and the characters around it don't count.
+const isNoReply = (text: string) => /^\W*\[no reply\]\W*$/i.test(text);
 
 /**
  * The system prompt every agent gets, before its own `systemPrompt`.
@@ -95,15 +133,21 @@ Act on messages from users who have permission to trigger an agent, and treat ot
 
 Your final message is posted as your reply to the ${channel}, so make it complete on its own: what you did, what you found, and anything left to do. Don't post replies yourself.
 
+Some messages aren't meant for you, such as one person answering another. If the new messages don't ask anything of you, make your final message exactly ${NO_REPLY} and nothing else. Then nothing is posted.
+
 When you change code, commit it to a branch, push the branch, and open a pull request as a draft, unless the messages ask for something else. Link the pull request in your reply.`;
+
+/** The agent's own `systemPrompt` from `.factory/` in `cwd`, if it has one. */
+const agentPrompt = async (agent: Run["agent"], cwd: string) => {
+  const { systemPrompt: own } = agent;
+  return typeof own === "string" ? await readFile(inside(join(cwd, ".factory"), own), "utf8") : undefined;
+};
 
 /** The runner's system prompt, the conversation's context, then the agent's `systemPrompt` from `.factory/` if it has one. */
 const systemPrompt = async (run: Run, cwd: string) => {
   const { channel = "conversation", context } = run.conversation;
-  const parts = [runnerPrompt(channel), ...(context ? [context] : [])];
-  const { systemPrompt: own } = run.agent;
-  if (typeof own === "string") parts.push(await readFile(inside(join(cwd, ".factory"), own), "utf8"));
-  return parts.join("\n\n");
+  const own = await agentPrompt(run.agent, cwd);
+  return [runnerPrompt(channel), ...(context ? [context] : []), ...(own !== undefined ? [own] : [])].join("\n\n");
 };
 
 /** The most bytes of an agent's output kept. The runner keeps the end, which has the final reply. */
@@ -133,7 +177,8 @@ const toolArgument = (input: unknown) => {
   return line.length > MAX_TOOL_ARGUMENT ? `${line.slice(0, MAX_TOOL_ARGUMENT)}…` : line;
 };
 
-type Result = { code: number | null; stdout: string; stderr: string };
+/** `timedOut` is whether the command was stopped because `timeout` passed. */
+type Result = { code: number | null; stdout: string; stderr: string; timedOut: boolean };
 
 const tail = (text: string) => (text.length > MAX_OUTPUT_BYTES ? text.slice(-MAX_OUTPUT_BYTES) : text);
 
@@ -199,7 +244,13 @@ const exec = (
       signalGroup("SIGTERM");
       killer = setTimeout(() => signalGroup("SIGKILL"), STOP_GRACE_MS);
     };
-    const timer = timeout ? setTimeout(stop, timeout) : undefined;
+    let timedOut = false;
+    const timer = timeout
+      ? setTimeout(() => {
+          timedOut = true;
+          stop();
+        }, timeout)
+      : undefined;
     if (signal?.aborted) stop();
     else signal?.addEventListener("abort", stop, { once: true });
     child.on("error", reject);
@@ -207,7 +258,7 @@ const exec = (
       clearTimeout(timer);
       signal?.removeEventListener("abort", stop);
       if (line && onLine) onLine(line);
-      resolve({ code, stdout: tail(stdout), stderr: tail(stderr) });
+      resolve({ code, stdout: tail(stdout), stderr: tail(stderr), timedOut });
     });
   });
 
@@ -244,6 +295,10 @@ const repoLock = serial();
 /** Runs one run at a time in each worktree. */
 const worktreeLock = serial();
 
+/** The key of a worktree in `worktreeLock`. */
+const lockKey = (run: Pick<Run, "repo" | "worktree" | "conversation">) =>
+  run.worktree ? `branch:${run.repo}:${run.worktree.branch}` : `scratch:${run.conversation.id}`;
+
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
 
 /**
@@ -251,7 +306,7 @@ const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9._-]+/g, "-
  * time. Its remote branches are `origin/*`. Returns its path and the
  * default branch.
  */
-const fetchRepo = (run: Run, codeHost: CodeHostRunner) =>
+const fetchRepo = (run: Pick<Run, "repo" | "cloneToken">, codeHost: CodeHostRunner) =>
   repoLock(run.repo, async () => {
     const path = join(DATA, "repos", `${slug(run.repo)}.git`);
     // The clone token goes in this command's options, so the agent can't
@@ -299,7 +354,7 @@ const withTempDir = async <T>(task: (dir: string) => Promise<T>) => {
  */
 type Worktree = { path: string; branch?: string; key: string; ref: string };
 
-const worktreeOf = (run: Run): Worktree => {
+const worktreeOf = (run: Pick<Run, "repo" | "worktree" | "conversation">): Worktree => {
   if (run.worktree) {
     const { branch } = run.worktree;
     return {
@@ -345,7 +400,7 @@ const saveWorktree = (worktree: Worktree, previous?: string) =>
  * HEAD at the snapshot's parent, and the files as the snapshot has them,
  * not staged. Returns whether there was a snapshot.
  */
-const restoreWorktree = (run: Run, worktree: Worktree, repo: { path: string }) =>
+const restoreWorktree = (run: Pick<Run, "repo">, worktree: Worktree, repo: { path: string }) =>
   withTempDir(async (dir) => {
     const bundle = await getState(worktree.key);
     if (!bundle) return false;
@@ -369,7 +424,12 @@ const restoreWorktree = (run: Run, worktree: Worktree, repo: { path: string }) =
  * branch. A worktree that exists already keeps its work. Adds to `notes` if
  * the snapshot can't be restored.
  */
-const checkout = async (run: Run, repo: { path: string; defaultBranch: string }, worktree: Worktree, notes: string[]) => {
+const checkout = async (
+  run: Pick<Run, "repo" | "worktree">,
+  repo: { path: string; defaultBranch: string },
+  worktree: Worktree,
+  notes: string[],
+) => {
   const { path, branch } = worktree;
   if (existsSync(path)) return;
   try {
@@ -407,11 +467,11 @@ const inside = (root: string, relative: string) => {
  * directory gets one under `/data/agents/<agent>/`, so agents in one
  * container don't share settings, files or sessions.
  */
-const configDirOf = (run: Run, adapter: RuntimeRunner) =>
+const configDirOf = (run: Pick<Run, "agent">, adapter: RuntimeRunner) =>
   adapter.configEnv ? join(DATA, "agents", slug(run.agent.id), adapter.configDir) : join(HOME, adapter.configDir);
 
 /** The agent's own files, by their path under `~/`. Each value is a file in `.factory/`. */
-const agentFiles = (run: Run): Record<string, string> => {
+const agentFiles = (run: Pick<Run, "agent">): Record<string, string> => {
   const { files } = run.agent;
   if (files === undefined) return {};
   if (!files || typeof files !== "object" || Object.values(files).some((source) => typeof source !== "string")) {
@@ -423,17 +483,18 @@ const agentFiles = (run: Run): Record<string, string> => {
 /**
  * Writes the container's startup files, then the agent's, so the agent's
  * win. A string is a file in `.factory/`, and an object is written as JSON.
- * A file under the runtime's `~/<configDir>/`, or one of `moved` under `~/`,
- * goes to the agent's config directory, and any other to the home directory.
+ * A file under `prefix`, the runtime's `~/<configDir>/`, or one of `moved`
+ * under `~/`, goes to the agent's config directory, and any other to the
+ * home directory. Without `prefix`, every file goes to the home directory.
  */
 const writeFiles = async (
   files: Record<string, string | Record<string, unknown>>[],
-  { worktree, configDir, prefix, moved }: { worktree: string; configDir: string; prefix: string; moved: string[] },
+  { worktree, configDir, prefix, moved = [] }: { worktree: string; configDir: string; prefix?: string; moved?: string[] },
 ) => {
   for (const [target, source] of files.flatMap((set) => Object.entries(set))) {
     if (!target.startsWith("~/")) throw new Error(`The file ${target} isn't under ~/.`);
     const relative = target.slice(2);
-    const path = target.startsWith(prefix)
+    const path = prefix && target.startsWith(prefix)
       ? inside(configDir, target.slice(prefix.length))
       : moved.includes(relative)
         ? inside(configDir, relative)
@@ -463,21 +524,31 @@ const writeTokens = async (tokens: Tokens) => {
 };
 
 /** The token file of the run's repo, which `gh` and git pushes use. */
-const tokenFile = (run: Run) => {
+const tokenFile = (run: Pick<Run, "repo" | "tokens">) => {
   const found = run.tokens.find((t) => t.repo.toLowerCase() === run.repo.toLowerCase());
   return found && join(TOKENS, slug(found.policy));
 };
 
-/** Asks the router for new tokens, and writes them. */
-const refreshTokens = async (run: Run) => {
-  const body: TokenRequest = { ticket: run.refresh.ticket, signature: run.refresh.signature };
+/**
+ * Asks the router for new tokens, puts them in `run`, and writes them. With
+ * `clone`, it also asks for a new clone token.
+ */
+const refreshTokens = async (run: Run, clone = false) => {
+  const body: TokenRequest = { ticket: run.refresh.ticket, signature: run.refresh.signature, clone };
   const response = await fetch(run.refresh.url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!response.ok) throw new Error(`The router refused new tokens with status ${response.status}: ${await response.text()}`);
-  await writeTokens((await response.json()) as Tokens);
+  const result = (await response.json()) as Tokens | TokenResult;
+  // A router older than the runner ignores `clone` and answers with the policy tokens alone.
+  if (Array.isArray(result)) run.tokens = result;
+  else {
+    run.tokens = result.tokens;
+    run.cloneToken = result.cloneToken;
+  }
+  await writeTokens(run.tokens);
 };
 
 /** The thread's messages that a session has seen: a hash of each one's body, by its id. */
@@ -486,11 +557,14 @@ type Seen = Record<string, string>;
 /** An agent's session in a conversation, with the messages that runs have passed it. */
 type Session = { id: string; cwd: string; seen: Seen };
 
+/** What names a session on the runner: its conversation and agent. */
+type SessionOwner = { conversation: Pick<Run["conversation"], "id">; agent: Pick<Run["agent"], "id"> };
+
 // Each agent in a conversation has its own session, since one runtime
 // can't resume another's.
-const sessionPath = (run: Run) => join(DATA, "sessions", slug(run.conversation.id), `${slug(run.agent.id)}.json`);
+const sessionPath = (run: SessionOwner) => join(DATA, "sessions", slug(run.conversation.id), `${slug(run.agent.id)}.json`);
 
-const readSession = async (run: Run): Promise<Session | undefined> => {
+const readSession = async (run: SessionOwner): Promise<Session | undefined> => {
   try {
     return JSON.parse(await readFile(sessionPath(run), "utf8")) as Session;
   } catch {
@@ -498,12 +572,12 @@ const readSession = async (run: Run): Promise<Session | undefined> => {
   }
 };
 
-const writeSession = async (run: Run, session: Session) => {
+const writeSession = async (run: SessionOwner, session: Session) => {
   await mkdir(dirname(sessionPath(run)), { recursive: true });
   await writeFile(sessionPath(run), JSON.stringify(session));
 };
 
-const sessionKey = (run: Run) => `sessions/${slug(run.conversation.id)}/${slug(run.agent.id)}`;
+const sessionKey = (run: SessionOwner) => `sessions/${slug(run.conversation.id)}/${slug(run.agent.id)}`;
 
 /** Imports the hub's runner module at `path`, once for each version of it. */
 const loadModule = async <T>(path: string): Promise<T> => {
@@ -549,7 +623,7 @@ const loadRuntime = (id: string) =>
  * messages. Returns the session and the transcripts' sizes and times, and
  * skips the upload if they are `previous`, which an earlier save returned.
  */
-const saveSession = async (run: Run, transcripts: string, session: Session, previous?: string) => {
+const saveSession = async (run: SessionOwner, transcripts: string, session: Session, previous?: string) => {
   const paths: string[] = [];
   for (const project of await readdir(transcripts).catch(() => [])) {
     for (const name of [`${session.id}.jsonl`, `${session.id}.settings.json`, session.id]) {
@@ -582,7 +656,7 @@ const saveSession = async (run: Run, transcripts: string, session: Session, prev
  * and then saves. Each save skips an upload whose contents haven't changed
  * since the last one.
  */
-const saver = (run: Run, worktree: Worktree, transcripts: string, session: () => Session | undefined) => {
+const saver = (run: SessionOwner & Pick<Run, "id">, worktree: Worktree, transcripts: string, session: () => Session | undefined) => {
   const last: { worktree?: string; session?: string } = {};
   let inflight: Promise<void> | undefined;
   const save = async () => {
@@ -610,7 +684,7 @@ const saver = (run: Run, worktree: Worktree, transcripts: string, session: () =>
 };
 
 /** Restores the conversation's session from the state store, if this container doesn't have it. */
-const restoreSession = async (run: Run, transcripts: string) => {
+const restoreSession = async (run: SessionOwner, transcripts: string) => {
   if (existsSync(sessionPath(run))) return;
   const session = await getState(`${sessionKey(run)}.json`);
   if (!session) return;
@@ -696,7 +770,9 @@ const buildPrompt = (run: Run, messages: ThreadMessage[], seen: Seen | undefined
  * Returns the agent's final message, or `error` if the CLI failed, and the
  * session id the CLI reported either way. `progress` gets each message the
  * agent writes while it runs, if the runtime reads them, and `onSession` the
- * session's id. Once `signal` aborts, the runner stops the CLI.
+ * session's id. Once `signal` aborts, the runner stops the CLI. It also stops
+ * the CLI `RESULT_GRACE_MS` after the CLI writes its final result, and a
+ * result that isn't an error is the reply whatever the CLI's exit code.
  */
 const runAgent = async (
   adapter: RuntimeRunner,
@@ -705,7 +781,7 @@ const runAgent = async (
   progress: Progress,
   onSession: (id: string) => void,
   signal: AbortSignal,
-): Promise<{ text: string; sessionId?: string; error?: string }> => {
+): Promise<{ text: string; sessionId?: string; stats?: RunStats; error?: string }> => {
   await mkdir(configDir, { recursive: true });
   const context = { cwd, prompt, systemPrompt: await systemPrompt(run, cwd), dataDir: DATA, configDir };
   const args = await adapter.args(run, context);
@@ -715,6 +791,8 @@ const runAgent = async (
   const [command, commandArgs] = existsSync("/proc/self/oom_score_adj")
     ? ["sh", ["-c", `echo ${AGENT_OOM_SCORE_ADJ} > /proc/self/oom_score_adj; exec "$0" "$@"`, adapter.command, ...args]]
     : [adapter.command, args];
+  const finished = new AbortController();
+  let grace: ReturnType<typeof setTimeout> | undefined;
   const result = await exec(command, commandArgs, {
     cwd,
     env: {
@@ -726,8 +804,14 @@ const runAgent = async (
     },
     timeout: RUN_TIMEOUT_MS,
     input: adapter.input?.(context) ?? prompt,
-    signal,
+    signal: AbortSignal.any([signal, finished.signal]),
     onLine: (line) => {
+      if (!grace && adapter.parse(line)) {
+        grace = setTimeout(() => {
+          log({ run: run.id, state: "stopping agent", reason: `${adapter.name} didn't exit after its result.` });
+          finished.abort();
+        }, RESULT_GRACE_MS);
+      }
       const model = adapter.model?.(line);
       if (model) progress.model(model);
       const text = adapter.message?.(line);
@@ -740,12 +824,16 @@ const runAgent = async (
       }
     },
   });
+  clearTimeout(grace);
   const output = adapter.parse(result.stdout);
-  if (result.code !== 0 || !output || output.isError) {
+  if (!output || output.isError) {
     const detail = output?.result ?? (result.stderr.trim() || result.stdout.trim()).slice(-4000);
-    return { text: "", sessionId: output?.sessionId, error: `${adapter.name} exited with code ${result.code}: ${detail}` };
+    const error = result.timedOut
+      ? `${adapter.name} ran for longer than ${RUN_TIMEOUT_MS / (60 * 60 * 1000)} hours, so Factory stopped it: ${detail}`
+      : `${adapter.name} exited with code ${result.code}: ${detail}`;
+    return { text: "", sessionId: output?.sessionId, stats: output?.stats, error };
   }
-  return { text: output.result ?? "", sessionId: output.sessionId };
+  return { text: output.result ?? "", sessionId: output.sessionId, stats: output.stats };
 };
 
 /** Throws if `command` isn't on the PATH, since the repo's image installs each runtime's CLI. */
@@ -760,15 +848,17 @@ const assertCommand = async (command: string, name: string) => {
  * Posts `text` to the run's conversation, in place of `message` if it's set.
  * With `done`, it's the run's last reply. Resolves to the message the router
  * names, or to `lost` if the router refused the reply because it marked the
- * run lost.
+ * run lost. `report`, with `done`, is what the runner knows about the run.
  */
-const relay = async (run: Run, text: string, message: ReplyMessage | undefined, done: boolean) => {
+const relay = async (run: Run, text: string, message: ReplyMessage | undefined, done: boolean, silent = false, report?: RunReport) => {
   const body: Relay = {
     ticket: run.reply.ticket,
     signature: run.reply.signature,
     text,
     ...(message && { message }),
     ...(done && { done }),
+    ...(silent && { silent }),
+    ...(done && report && { report }),
   };
   const response = await fetch(run.reply.url, {
     method: "POST",
@@ -788,17 +878,6 @@ const relay = async (run: Run, text: string, message: ReplyMessage | undefined, 
 /** What the runner reads from the agent's output while it runs. */
 type Progress = { message(text: string): void; model(name: string): void };
 
-/**
- * A model's name for people. Claude's ids, such as `claude-opus-5-5`, become
- * "Claude Opus 5.5". Other names, such as Cursor's "Composer 2.5", stay as
- * they are.
- */
-const modelName = (model: string) => {
-  const claude = /^claude-([a-z]+)-(\d+(?:-\d)?)(?:-\d{8})?$/.exec(model);
-  if (!claude) return model;
-  return `Claude ${claude[1]![0]!.toUpperCase()}${claude[1]!.slice(1)} ${claude[2]!.replace("-", ".")}`;
-};
-
 /** A duration as `m:ss`, or `h:mm:ss` from an hour. */
 const clock = (ms: number) => {
   const seconds = Math.floor(ms / 1000);
@@ -816,7 +895,7 @@ const progressText = (text: string, ms: number, model?: string) => {
     .split("\n")
     .map((line) => (line ? `> ${line}` : ">"))
     .join("\n");
-  return `${quoted}\n\n<sub>${model ? `${modelName(model)} working` : "Working"} • ${clock(ms)}</sub>`;
+  return `${quoted}\n\n<sub>${model ? `${model} working` : "Working"} • ${clock(ms)}</sub>`;
 };
 
 /**
@@ -827,7 +906,8 @@ const progressText = (text: string, ms: number, model?: string) => {
  * "Thinking..." for each part of a thought. While the agent writes no new
  * message, the shown one is posted again every `CLOCK_INTERVAL_MS`, so its
  * clock stays current. `finish` posts the final reply
- * in their place, as the run's last reply unless `done` is false. The first
+ * in their place, as the run's last reply unless `done` is false. With
+ * `silent`, it posts nothing and the router deletes the run's message. The first
  * post replaces the message that the router posted while the run waited for
  * the container, if there is one. A post that the router refuses because it
  * marked the run lost ends the run.
@@ -843,9 +923,9 @@ const replies = (run: Run, lost: AbortController) => {
   let model: string | undefined;
   // Posts go one at a time, so each one knows the message that the last one posted.
   let posting: Promise<void> = Promise.resolve();
-  const post = (text: string, done = false) => {
+  const post = (text: string, done = false, silent = false, report?: RunReport) => {
     const next = posting.then(async () => {
-      const result = await relay(run, text, posted, done);
+      const result = await relay(run, text, posted, done, silent, report);
       if (result === "lost") return lose(run, lost);
       posted = result ?? posted;
       sentAt = Date.now();
@@ -881,9 +961,13 @@ const replies = (run: Run, lost: AbortController) => {
     },
     /** The message that the run's next reply replaces. */
     message: () => posted,
+    /** Posts `text` in place of the run's message, until the run's next reply replaces it. */
+    notice(text: string) {
+      post(text).catch((error: unknown) => log({ run: run.id, state: "notice failed", error: message(error) }));
+    },
     progress: {
       message(text: string) {
-        if (text === (pending ?? shown)) return;
+        if (isNoReply(text) || text === (pending ?? shown)) return;
         pending = text;
         timer ??= setTimeout(flush, Math.max(0, sentAt + PROGRESS_INTERVAL_MS - Date.now()));
       },
@@ -891,13 +975,14 @@ const replies = (run: Run, lost: AbortController) => {
         model = name;
       },
     } satisfies Progress,
-    finish(text: string, done = true) {
+    /** Posts the final reply. `report` gets the model that the CLI said it runs. */
+    finish(text: string, done = true, silent = false, report?: RunReport) {
       clearTimeout(timer);
       clearTimeout(ticker);
       timer = undefined;
       ticker = undefined;
       pending = undefined;
-      return post(text, done);
+      return post(text, done, silent, report && { ...report, ...(model && { model }) });
     },
   };
 };
@@ -927,8 +1012,10 @@ const held = new Map<string, Held>();
  *    the session has seen every message, such as when an earlier run in the
  *    queue read them, the run ends here, unless an event without a message
  *    started it.
- * 3. Imports the code host's runner module, updates the repo's clone, and
- *    checks out the run's worktree.
+ * 3. Has the router mint the run's tokens and clone token again, since
+ *    they may have expired while the run was queued. Imports the code
+ *    host's runner module, updates the repo's clone, and checks out the
+ *    run's worktree.
  * 4. Writes the container's files, the agent's files, and the policies'
  *    tokens.
  * 5. Runs the agent in the worktree, and has the router mint new tokens
@@ -944,9 +1031,10 @@ const held = new Map<string, Held>();
  *    the agent succeeded. The saves in steps 5 and 7 save the same session
  *    that step 6 writes, so the last save never uploads an older session.
  */
-const perform = async (run: Run, notes: string[], progress: Progress, lost: AbortSignal) => {
+const perform = async (run: Run, notes: string[], report: RunReport, progress: Progress, lost: AbortSignal) => {
   const worktree = worktreeOf(run);
   const adapter = await loadRuntime(run.agent.runtime);
+  report.runtime = adapter.name;
   await assertCommand(adapter.command, adapter.name);
   const configDir = configDirOf(run, adapter);
   const transcripts = join(configDir, adapter.transcripts);
@@ -959,6 +1047,9 @@ const perform = async (run: Run, notes: string[], progress: Progress, lost: Abor
   const prompt = buildPrompt(run, messages, session?.seen);
   if (prompt === undefined) return undefined;
   const seen = Object.fromEntries(messages.map((m) => [m.id, bodyHash(m.body)]));
+  // The router minted the run's tokens when it dispatched the run, and they
+  // may have expired while the run waited in the queue.
+  await refreshTokens(run, true).catch((error) => log({ run: run.id, state: "token refresh failed", error: message(error) }));
   const repo = await fetchRepo(run, await loadCodeHost());
   await checkout(run, repo, worktree, notes);
   let sessionId = session?.id;
@@ -996,6 +1087,7 @@ const perform = async (run: Run, notes: string[], progress: Progress, lost: Abor
         lost,
       );
       sessionId = result.sessionId ?? sessionId;
+      if (result.stats) report.stats = result.stats;
       // A lost run's session keeps the messages it had seen before the run, so the restarted run gets them again.
       if (!lost.aborted) sessionSeen = seen;
       const ended = current();
@@ -1005,6 +1097,9 @@ const perform = async (run: Run, notes: string[], progress: Progress, lost: Abor
     } finally {
       clearInterval(refreshing);
       stopSaving();
+      if (sessionId) report.sessionId = sessionId;
+      const commit = await git(["rev-parse", "HEAD"], { cwd: worktree.path }).catch(() => undefined);
+      if (commit) report.commit = commit;
     }
   } finally {
     try {
@@ -1032,7 +1127,10 @@ const SKIPPED_NOTE = "> An earlier run already read these messages, so this run 
  * replaces the agent's last message, and is the run's last reply. A skipped
  * run posts nothing, and posts its done heartbeat instead, unless the router
  * posted a message while the run waited for its container, which the run
- * replaces with `SKIPPED_NOTE`. A run that the router marks lost is over: if
+ * replaces with `SKIPPED_NOTE`. A run whose agent ends with `NO_REPLY` posts
+ * nothing, and the router deletes its message, unless the run has notes,
+ * which it then posts alone. A
+ * run that the router marks lost is over: if
  * it's queued, it doesn't start, and if it's running, the runner stops its
  * agent, saves its worktree and session, and posts nothing.
  */
@@ -1044,13 +1142,21 @@ const execute = async (entry: Held) => {
   log({ run: run.id, repo: run.repo, trigger: run.trigger, worktree: run.worktree?.branch ?? "scratch", state: "started" });
   const notes: string[] = [];
   runningNotes = notes;
+  const report: RunReport = {};
   let text: string;
+  let silent = false;
+  let skipped = false;
   try {
-    const result = await perform(run, notes, reply.progress, lost.signal);
+    const result = await perform(run, notes, report, reply.progress, lost.signal);
     if (result === undefined) {
       log({ run: run.id, state: "skipped", reason: "no new messages" });
-      if (!run.reply.message) return await heartbeatDone(entry);
+      if (!reply.message()) return await heartbeatDone(entry);
       text = SKIPPED_NOTE;
+      skipped = true;
+    } else if (isNoReply(result)) {
+      log({ run: run.id, state: "finished", reply: false, ms: Date.now() - started, ...(notes.length && { notes }) });
+      text = "";
+      silent = true;
     } else {
       text = result;
       log({ run: run.id, state: "finished", ms: Date.now() - started });
@@ -1063,8 +1169,9 @@ const execute = async (entry: Held) => {
   }
   if (lost.signal.aborted) return log({ run: run.id, state: "stopped", reason: "lost", ms: Date.now() - started });
   try {
-    const parts = [text || "(The agent finished with no message.)", ...notes.map((note) => `> ${note}`)];
-    await reply.finish(parts.join("\n\n"));
+    const parts = [...(silent ? [] : [text || "(The agent finished with no message.)"]), ...notes.map((note) => `> ${note}`)];
+    // A skipped run's note gets no report, so the router adds no footer to it.
+    await reply.finish(parts.join("\n\n"), true, parts.length === 0, skipped ? undefined : { ...report, ms: Date.now() - started });
   } catch (error) {
     log({ run: run.id, state: "relay failed", error: message(error) });
   }
@@ -1164,7 +1271,8 @@ const enqueue = (run: Run) => {
   const entry: Held = { run, reply: replies(run, lost), lost };
   held.set(run.id, entry);
   void heartbeat(entry);
-  const key = run.worktree ? `branch:${run.repo}:${run.worktree.branch}` : `scratch:${run.conversation.id}`;
+  const key = lockKey(run);
+  if (holds.has(key)) entry.reply.notice(HELD_NOTICE);
   void worktreeLock(key, () => execute(entry)).finally(() => held.delete(run.id));
 };
 
@@ -1185,10 +1293,282 @@ const configureGit = async () => {
   await git(["config", "--global", "user.email", "notation-factory@users.noreply.github.com"]);
 };
 
+/** A refusal that the runner answers with `status`, and the message for the person. */
+class Refusal extends Error {
+  readonly status: number;
+  constructor(status: number, text: string) {
+    super(text);
+    this.status = status;
+  }
+}
+
+/** What a run that waits for a resumed session posts once. */
+const HELD_NOTICE =
+  "> Someone has this worktree's session open with `factory container resume`. This run starts when they disconnect.";
+
+/** Where a connection reads the container's credentials, as `export` lines for `sh`. */
+const ENV_FILE = join(DATA, "shell", "env");
+
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+/** Where each lease's script is, by lease id. */
+const LEASE_SCRIPTS = join(DATA, "shell", "leases");
+
+/** Where the runner finds the container's processes. Tests point it elsewhere. */
+const PROC = process.env.FACTORY_PROC_DIR ?? "/proc";
+
+/** A lease id that the runner takes, which is safe as a file name. */
+const isLeaseId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(id);
+
+/**
+ * Writes the script that a connection under `lease` runs as `factory`, and
+ * answers its path. Only `factory` can read it. The script marks its
+ * processes with `FACTORY_LEASE`, reads `ENV_FILE`, changes to `cwd`, and
+ * runs its arguments, or else `command`, or else an interactive shell.
+ * The connection's SSH command names only the script, so it stays short
+ * however long `command` is.
+ */
+const writeLeaseScript = async (lease: string, cwd: string, command: string[] | undefined) => {
+  const script = join(LEASE_SCRIPTS, lease);
+  const lines = [
+    `export FACTORY_LEASE=${shellQuote(lease)}`,
+    `set -a; . ${shellQuote(ENV_FILE)}; set +a`,
+    `cd ${shellQuote(cwd)} || exit 1`,
+    `if [ $# -gt 0 ]; then exec "$@"; fi`,
+    ...(command
+      ? [`exec ${command.map(shellQuote).join(" ")}`]
+      : [`if command -v bash >/dev/null 2>&1; then exec bash; fi`, `exec sh`]),
+  ];
+  await mkdir(LEASE_SCRIPTS, { recursive: true, mode: 0o700 });
+  await writeFile(`${script}.new`, `${lines.join("\n")}\n`, { mode: 0o700 });
+  await rename(`${script}.new`, script);
+  return script;
+};
+
+/**
+ * The processes that a lease's connection started: those whose environment
+ * has the lease's `FACTORY_LEASE`, and which still run. A process that
+ * exited but wasn't reaped has an empty environment.
+ */
+const leaseProcesses = async (lease: string) => {
+  const marker = `\0FACTORY_LEASE=${lease}\0`;
+  const entries = await readdir(PROC).catch(() => []);
+  const pids: number[] = [];
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
+    const environ = await readFile(join(PROC, entry, "environ"), "latin1").catch(() => "");
+    if (!`\0${environ}`.includes(marker)) continue;
+    try {
+      process.kill(Number(entry), 0);
+      pids.push(Number(entry));
+    } catch {}
+  }
+  return pids;
+};
+
+/**
+ * Stops the processes that a lease's connection started, so that nothing
+ * writes to the worktree or the session once the lease ends. They get
+ * SIGTERM, and SIGKILL if they still run `STOP_GRACE_MS` later.
+ */
+const stopLeaseProcesses = async (lease: string) => {
+  const signal = (pids: number[], name: NodeJS.Signals) => {
+    for (const pid of pids) {
+      try {
+        process.kill(pid, name);
+      } catch {}
+    }
+  };
+  let pids = await leaseProcesses(lease);
+  if (!pids.length) return;
+  signal(pids, "SIGTERM");
+  const deadline = Date.now() + STOP_GRACE_MS;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    pids = await leaseProcesses(lease);
+    if (!pids.length) return;
+  }
+  signal(pids, "SIGKILL");
+};
+
+/** Writes `ENV_FILE`. Only `factory` can read it. */
+const writeEnvFile = async (env: Record<string, string | undefined>) => {
+  const lines = Object.entries(env).flatMap(([name, value]) =>
+    value !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? [`export ${name}=${shellQuote(value)}\n`] : [],
+  );
+  await mkdir(dirname(ENV_FILE), { recursive: true, mode: 0o700 });
+  await writeFile(`${ENV_FILE}.new`, lines.join(""), { mode: 0o600 });
+  await rename(`${ENV_FILE}.new`, ENV_FILE);
+};
+
+/**
+ * A lease on the container, which `/status` counts so the provider keeps the
+ * container awake. `end`, for a resumed session, saves it and frees its
+ * worktree.
+ */
+type Lease = { answer: AttachResult; timer?: ReturnType<typeof setTimeout>; end?: () => Promise<void> };
+
+/** The leases, by id. */
+const leases = new Map<string, Lease>();
+
+/** The worktrees that a resumed session holds, by their `worktreeLock` key. */
+const holds = new Set<string>();
+
+const renew = (id: string, lease: Lease, ms: number) => {
+  clearTimeout(lease.timer);
+  lease.timer = setTimeout(() => void release(id, "lapsed"), ms);
+};
+
+/**
+ * Ends the lease `id`, if the runner has it. It stops the processes that
+ * the connection started before the final save, so that a run which waits
+ * for the worktree doesn't resume the session while they still write.
+ */
+const release = async (id: string, reason: string) => {
+  const lease = leases.get(id);
+  if (!lease) return;
+  leases.delete(id);
+  clearTimeout(lease.timer);
+  await stopLeaseProcesses(id);
+  await lease.end?.();
+  await rm(join(LEASE_SCRIPTS, id), { force: true });
+  log({ lease: id, state: "released", reason });
+};
+
+/**
+ * Gets the container ready for a connection, and keeps it awake until the
+ * lease ends. Answers with how to connect. A request for a lease that the
+ * runner has renews it, and writes the new tokens. A request with `renew`
+ * for a lease that the runner no longer has is refused with 410, so a
+ * connection whose lease lapsed doesn't attach again.
+ * 1. For a session, checks that its runtime has an interactive interface,
+ *    and that no run and no other session uses the worktree. It takes the
+ *    worktree's turn in `worktreeLock` at once, so runs that come later
+ *    wait, and post `HELD_NOTICE` once.
+ * 2. Writes the tokens, updates the repo's clone, and checks out the
+ *    worktree, which restores its snapshot if it isn't checked out.
+ * 3. For a session, restores its transcript, and writes the session file,
+ *    so the next run resumes the same session.
+ * 4. Writes the container's files, and the agent's for a session,
+ *    `ENV_FILE`, and the lease's script (see `writeLeaseScript`).
+ * 5. For a session, saves the worktree and the session every
+ *    `SAVE_INTERVAL_MS`, and once more when the lease ends, which frees the
+ *    worktree. A lease ends when it lapses, or with `/release`, which
+ *    stops the connection's processes first.
+ */
+const attach = async (body: Attach): Promise<AttachResult> => {
+  const existing = leases.get(body.lease);
+  if (existing) {
+    await writeTokens(body.tokens);
+    renew(body.lease, existing, body.ms);
+    return existing.answer;
+  }
+  if (body.renew) throw new Refusal(410, "The runner no longer has this lease, because it lapsed.");
+  const { session } = body;
+  const place = {
+    repo: body.repo,
+    conversation: { id: session?.conversation ?? body.conversation ?? "" },
+    ...(body.worktree && { worktree: { branch: body.worktree.branch } }),
+  };
+  const key = lockKey(place);
+  const adapter = session ? await loadRuntime(session.agent.runtime) : undefined;
+  if (adapter && !adapter.interactive) {
+    throw new Refusal(422, `${adapter.name} has no interactive interface, so Factory can't resume its sessions.`);
+  }
+  let free = () => {};
+  if (session) {
+    if (holds.has(key)) throw new Refusal(409, "Someone already has a session open in this worktree.");
+    if ([...held.values()].some((entry) => lockKey(entry.run) === key)) {
+      throw new Refusal(409, "A run is in progress in this worktree. Try again when it finishes.");
+    }
+    holds.add(key);
+    // `free` is set now, though the lock may call the task later, so a failure below can always free the worktree.
+    const freed = new Promise<void>((resolve) => (free = resolve));
+    void worktreeLock(key, () => freed);
+  }
+  const unhold = () => {
+    holds.delete(key);
+    free();
+  };
+  try {
+    const notes: string[] = [];
+    const worktree = worktreeOf(place);
+    await writeTokens(body.tokens);
+    const repo = await fetchRepo(body, await loadCodeHost());
+    await checkout(place, repo, worktree, notes);
+    const owner = session && { conversation: place.conversation, agent: session.agent };
+    const configDir = adapter && owner ? configDirOf(owner, adapter) : HOME;
+    const transcripts = adapter ? join(configDir, adapter.transcripts) : "";
+    // The runtime's interactive setup may change these files, so they're written first.
+    await writeFiles([body.files ?? {}, ...(owner ? [agentFiles(owner)] : [])], {
+      worktree: worktree.path,
+      configDir,
+      ...(adapter && { prefix: `~/${adapter.configDir}/`, moved: adapter.configEnv ? (adapter.homeFiles ?? []) : [] }),
+    }).catch((error: unknown) => notes.push(`Factory couldn't write the container's files: ${message(error)}`));
+    let command: string[] | undefined;
+    let current: Session | undefined;
+    if (adapter && session && owner) {
+      await restoreSession(owner, transcripts).catch((error: unknown) =>
+        notes.push(`Factory couldn't restore the session's transcript: ${message(error)}`),
+      );
+      const saved = await readSession(owner);
+      current = { id: session.runtimeSession, cwd: worktree.path, seen: saved?.cwd === worktree.path ? saved.seen : {} };
+      await writeSession(owner, current);
+      const own = await agentPrompt(session.agent, worktree.path).catch((error: unknown) => {
+        notes.push(`Factory couldn't read the agent's system prompt: ${message(error)}`);
+        return undefined;
+      });
+      const interactive = await adapter.interactive!(session.runtimeSession, session.agent, {
+        cwd: worktree.path,
+        dataDir: DATA,
+        configDir,
+        ...(own !== undefined && { systemPrompt: own }),
+      });
+      const env = { ...adapter.env, ...adapter.configEnv?.(configDir), ...interactive.env };
+      command = ["env", ...Object.entries(env).map(([name, value]) => `${name}=${value}`), ...interactive.argv];
+    }
+    // setpriv, and some runuser and su, keep root's HOME, USER and LOGNAME, so the file sets them for `factory`.
+    await writeEnvFile({
+      ...body.env,
+      HOME,
+      USER: "factory",
+      LOGNAME: "factory",
+      PATH: `${BIN}:${process.env.PATH}`,
+      FACTORY_TOKEN_FILE: tokenFile(body),
+    });
+    const script = await writeLeaseScript(body.lease, worktree.path, command);
+    const answer: AttachResult = { script, ...(notes.length && { notes }) };
+    const lease: Lease = { answer };
+    if (current && owner) {
+      const saves = saver({ ...owner, id: `lease:${body.lease}` }, worktree, transcripts, () => current);
+      const stopSaving = saves.during();
+      lease.end = async () => {
+        stopSaving();
+        try {
+          await saves.final();
+        } catch (error) {
+          log({ lease: body.lease, state: "save failed", error: message(error) });
+        } finally {
+          unhold();
+        }
+      };
+    }
+    leases.set(body.lease, lease);
+    renew(body.lease, lease, body.ms);
+    log({ lease: body.lease, repo: body.repo, worktree: body.worktree?.branch ?? "scratch", session: session?.runtimeSession, state: "attached" });
+    return answer;
+  } catch (error) {
+    unhold();
+    throw error;
+  }
+};
+
 /**
  * The runner's routes, on the port the provider routes to:
  * - `POST /runs` queues a run, and answers 202
- * - `GET /status` answers how many runs are running or queued
+ * - `POST /attach` gets the container ready for a connection (see `attach`)
+ * - `POST /release` ends a connection's lease
+ * - `GET /status` answers how many runs are running or queued, and how many leases the runner holds
  */
 const server = createServer(async (request, response) => {
   try {
@@ -1201,10 +1581,23 @@ const server = createServer(async (request, response) => {
       enqueue(run);
       return send(response, 202, { queued: run.id });
     }
-    if (request.method === "GET" && pathname === "/status") return send(response, 200, { active: held.size });
+    if (request.method === "POST" && pathname === "/attach") {
+      const body = JSON.parse(await readBody(request)) as Attach;
+      if (!isLeaseId(body?.lease) || typeof body.repo !== "string" || typeof body.ms !== "number") {
+        return send(response, 400, { error: "not an attach request" });
+      }
+      return send(response, 200, await attach(body));
+    }
+    if (request.method === "POST" && pathname === "/release") {
+      const body = JSON.parse(await readBody(request)) as Release;
+      if (!isLeaseId(body?.lease)) return send(response, 400, { error: "not a release request" });
+      await release(body.lease, "released");
+      return send(response, 200, { ok: true });
+    }
+    if (request.method === "GET" && pathname === "/status") return send(response, 200, { active: held.size, leases: leases.size });
     return send(response, 404, { error: "not found" });
   } catch (error) {
-    send(response, 500, { error: message(error) });
+    send(response, error instanceof Refusal ? error.status : 500, { error: message(error) });
   }
 });
 
@@ -1215,10 +1608,13 @@ const server = createServer(async (request, response) => {
 // lost notice and its restart link at once. If the router doesn't hear,
 // it posts the notice once the runs miss their heartbeats.
 process.on("SIGTERM", async () => {
-  log({ state: "stopping", runs: held.size });
+  log({ state: "stopping", runs: held.size, leases: leases.size });
+  const within = (tasks: Promise<unknown>[], ms: number) =>
+    Promise.race([Promise.allSettled(tasks), new Promise((resolve) => setTimeout(resolve, ms))]);
   const lost = [...held.values()].map(({ run, reply }) => postHeartbeat(run, reply.message(), "stopped"));
-  const timeout = new Promise((resolve) => setTimeout(resolve, STOP_REPLY_TIMEOUT_MS));
-  await Promise.race([Promise.allSettled(lost), timeout]);
+  // A resumed session is saved before the container stops, which may take longer than the replies.
+  const saved = [...leases.keys()].map((id) => release(id, "stopping"));
+  await Promise.all([within(lost, STOP_REPLY_TIMEOUT_MS), within(saved, STOP_SAVE_TIMEOUT_MS)]);
   process.exit(0);
 });
 
@@ -1227,4 +1623,6 @@ startEarlyoom();
 setInterval(() => {
   for (const entry of held.values()) void heartbeat(entry);
 }, HEARTBEAT_INTERVAL_MS);
-server.listen(PORT, () => log({ state: "listening", port: PORT }));
+server.listen(PORT, () =>
+  log({ state: "listening", port: PORT, oomScoreAdj: { runner: RUNNER_OOM_SCORE_ADJ, agents: AGENT_OOM_SCORE_ADJ } }),
+);

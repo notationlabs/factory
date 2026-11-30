@@ -19,8 +19,10 @@ import {
   type Watch,
 } from "./deliveries.ts";
 import { type RepoDeploy, signSession, verifySession } from "./admin.ts";
-import { advance, handle, type RemoteDeployer, type RouterStore, watch } from "./handle.ts";
+import { granted } from "./access.ts";
+import { advance, authorize, handle, type RemoteDeployer, type RouterStore, watch } from "./handle.ts";
 import { LOST_AFTER_MS, type Run, signBuildReport, signMessage, signRestart, signTicket, signTokenTicket } from "./run.ts";
+import type { SessionRecord, SessionStore } from "./sessions.ts";
 import { SYNC_HEADER, signSync } from "./sync.ts";
 
 const ROOT_KEY = "root";
@@ -47,6 +49,7 @@ const fake = (
   acknowledge: async () => {},
   answered: async () => {},
   reply: async () => undefined,
+  remove: async () => {},
   token: async (repo, permissions) => `token:${repo}:${JSON.stringify(permissions)}`,
   repos: async () => [],
   signInUrl: async (state, redirect) => `https://sign-in.test/?state=${encodeURIComponent(state)}${redirect ? `&redirect=${redirect}` : ""}`,
@@ -57,6 +60,11 @@ const fake = (
   },
   // Only alice may trigger the agent.
   canTrigger: async (_selector, _delivery, person) => person.login === "alice",
+  // A role's `who` lists the logins and ids that match on every repo, and `writes`, the repos where anyone matches.
+  matchRole: async (who, person, repos) => {
+    const { logins = [], ids = [], writes = [] } = who as { logins?: string[]; ids?: string[]; writes?: string[] };
+    return { all: logins.includes(person.login) || ids.includes(person.id), repos: repos.filter((r) => writes.includes(r)) };
+  },
 });
 
 const accepted = (over: Partial<Delivery<FakeEvent>> = {}) =>
@@ -464,11 +472,19 @@ test("a delivery that starts a run is acknowledged once, before the run is hande
   assert.deepEqual(events, ["acknowledge d1", "run"]);
 });
 
-test("acknowledge gets the selectors of the triggers that start runs", async () => {
+test("acknowledge gets the selectors of the triggers that start runs, and of all the outpost's triggers on the provider", async () => {
   const selectors: unknown[] = [];
-  const channel = { ...accepted(), acknowledge: async (_: Delivery<FakeEvent>, s: unknown[]) => void selectors.push(s) };
-  await call(runStore(channel, {}));
-  assert.deepEqual(selectors, [[{ pick: true }]]);
+  const channel = {
+    ...accepted(),
+    acknowledge: async (_: Delivery<FakeEvent>, s: unknown[], all: unknown[]) => void selectors.push(s, all),
+  };
+  const s = runStore(channel, {});
+  const outpost: OutpostConfig = {
+    ...runOutpost,
+    triggers: { ...runOutpost.triggers, other: { ...runOutpost.triggers!.mention!, match: { pick: false } } },
+  };
+  await call({ ...s, outpost: async () => outpost });
+  assert.deepEqual(selectors, [[{ pick: true }], [{ pick: true }, { pick: false }]]);
 });
 
 test("a run starts even if the channel can't acknowledge its delivery", async () => {
@@ -591,6 +607,20 @@ test("tokens mints a container's policy tokens again with a ticket the router si
   assert.equal((await refresh(s, { ticket: expired, signature: await signTokenTicket(ROOT_KEY, expired) })).status, 401);
   // A reply ticket's signature doesn't sign a token ticket.
   assert.equal((await refresh(s, { ticket, signature: await signTicket(ROOT_KEY, ticket as never) })).status, 401);
+});
+
+test("tokens also mints a read-only clone token when the request asks for one", async () => {
+  const s = runStore(accepted(), {});
+  const ticket = { repo: "acme/api", container: "dev", expires: Date.now() + 60_000 };
+  const response = await refresh(s, { ticket, signature: await signTokenTicket(ROOT_KEY, ticket), clone: true });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    tokens: [
+      { policy: "code", repo: "acme/api", token: 'token:acme/api:{"contents":"write"}' },
+      { policy: "docs", repo: "acme/docs", token: 'token:acme/docs:{"contents":"read"}' },
+    ],
+    cloneToken: 'token:acme/api:{"contents":"read"}',
+  });
 });
 
 test("tokens refuses a container that the repo's outpost no longer has", async () => {
@@ -994,6 +1024,184 @@ test("a run's last reply tells the channel that the post is answered, and a repl
   assert.deepEqual(events, ["working", "done", "answered d1"]);
 });
 
+const memorySessions = (): SessionStore & { records: Map<string, SessionRecord> } => {
+  const records = new Map<string, SessionRecord>();
+  return { records, get: async (id) => records.get(id), put: async (record) => void records.set(record.id, record) };
+};
+
+test("a run's ticket names its session, which keeps its ID for the conversation's later runs and resolves to where they run", async () => {
+  const runs: Run[] = [];
+  const sessions = memorySessions();
+  const s: RouterStore = { ...runStore(accepted(), { worktree: async () => "issue-1", run: async (run) => (runs.push(run), "queued" as const) }), sessions };
+  await call(s);
+  await call(s);
+  const [first, second] = runs;
+  const id = first!.reply.ticket.session!;
+  assert.match(id, /^[0-9a-z]{6}$/);
+  assert.equal(second!.reply.ticket.session, id);
+  assert.equal(first!.reply.ticket.container, "dev");
+  assert.equal(first!.reply.ticket.instance, "worktree:issue-1");
+  const { at, ...record } = (await sessions.get(id))!;
+  assert.equal(typeof at, "number");
+  assert.deepEqual(record, {
+    id,
+    repo: "acme/api",
+    conversation: "fake:acme/api",
+    agent: "coder",
+    container: "dev",
+    instance: "worktree:issue-1",
+  });
+  assert.equal(await sessions.get("nope00"), undefined);
+});
+
+// The channel adds the footer after the text.
+const withFooter = (replies: string[]) => async (_thread: unknown, text: string, _message?: string, footer?: string) => (
+  replies.push(footer ? `${text}\n\n${footer}` : text), "n1"
+);
+
+test("a run's last reply gets the footer, and its report's session ID goes in the session's record", async () => {
+  const replies: string[] = [];
+  const runs: Run[] = [];
+  const sessions = memorySessions();
+  const channel = { ...accepted(), reply: withFooter(replies) };
+  const base = runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) });
+  const mentioned: OutpostConfig = {
+    ...runOutpost,
+    agents: { coder: { runtime: "claude", model: "m", effort: "high" } },
+    triggers: { mention: { ...runOutpost.triggers!.mention!, match: { pick: true, mention: "@factory" } } },
+  };
+  const { record, store } = await savedRecord({ ...base, outpost: async () => mentioned, sessions });
+  await advance(record, store, 0);
+  const { reply } = runs[0]!;
+  const id = reply.ticket.session!;
+  const report = { runtime: "Claude Code", sessionId: "runtime-1", ms: 5_000, stats: { turns: 2 } };
+  assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "working", report })).status, 200);
+  assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "done", done: true, report })).status, 200);
+  assert.equal(replies[0], "working");
+  assert.equal(
+    replies[1],
+    `done
+
+<details>
+<summary>•••</summary>
+<br />
+
+| Agent | \`@factory\` |
+| --- | --- |
+| Harness | Claude Code |
+| Model | m |
+| Effort | High |
+| Worktree | scratch |
+| Run | 5s, 2 turns |
+| Container | dev |
+| Instance | scratch:fake:acme/api |
+| Session ID | ${id} |
+
+</details>`,
+  );
+  assert.equal(sessions.records.get(id)?.runtimeSession, "runtime-1");
+});
+
+test("a run whose session moved to another instance since its dispatch shows its own instance, and doesn't write its runtime session", async () => {
+  const replies: string[] = [];
+  const runs: Run[] = [];
+  const sessions = memorySessions();
+  const channel = { ...accepted(), reply: withFooter(replies) };
+  const { record, store } = await savedRecord({ ...runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }), sessions });
+  await advance(record, store, 0);
+  const { reply } = runs[0]!;
+  const id = reply.ticket.session!;
+  const moved = { ...sessions.records.get(id)!, instance: "worktree:issue-2", runtimeSession: "runtime-new" };
+  await sessions.put(moved);
+  const report = { sessionId: "runtime-old" };
+  assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "done", done: true, report })).status, 200);
+  assert.match(replies[0]!, /\| Instance \| scratch:fake:acme\/api \|/);
+  assert.equal(sessions.records.get(id)?.runtimeSession, "runtime-new");
+  assert.equal(sessions.records.get(id)?.instance, "worktree:issue-2");
+});
+
+test("a last reply gets no footer if its ticket names no session, or it has no report", async () => {
+  const replies: string[] = [];
+  const sessions = memorySessions();
+  const s: RouterStore = { ...runStore({ ...accepted(), reply: async (_thread, text) => void replies.push(text) }, {}), sessions };
+  const ticket = { connection: "fake/main", thread: { repo: "acme/api" }, expires: Date.now() + 60_000 };
+  await relay(s, { ticket, signature: await signTicket(ROOT_KEY, ticket), text: "done", done: true, report: {} });
+  await sessions.put({ id: "k7m2q9", repo: "acme/api", conversation: "c1", agent: "coder", container: "dev", instance: "scratch:c1" });
+  const named = { ...ticket, session: "k7m2q9", container: "dev", instance: "scratch:c1" };
+  await relay(s, { ticket: named, signature: await signTicket(ROOT_KEY, named), text: "skipped", done: true });
+  assert.deepEqual(replies, ["done", "skipped"]);
+});
+
+test("a silent last reply still notes its session ID, and posts no footer", async () => {
+  const runs: Run[] = [];
+  const replies: string[] = [];
+  const sessions = memorySessions();
+  const channel = { ...accepted(), reply: async (_thread: unknown, text: string) => (replies.push(text), "n1") };
+  const { record, store } = await savedRecord({ ...runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }), sessions });
+  await advance(record, store, 0);
+  const { reply } = runs[0]!;
+  const body = { ticket: reply.ticket, signature: reply.signature, text: "", done: true, silent: true, report: { sessionId: "runtime-9" } };
+  assert.equal((await relay(store, body)).status, 200);
+  assert.deepEqual(replies, []);
+  assert.equal(sessions.records.get(reply.ticket.session!)?.runtimeSession, "runtime-9");
+});
+
+test("a silent last reply deletes the run's message, posts nothing, and tells the channel that the post is answered", async () => {
+  const events: string[] = [];
+  const runs: Run[] = [];
+  const channel = {
+    ...accepted(),
+    reply: async (_thread: unknown, text: string) => (events.push(text), "n1"),
+    remove: async (_thread: unknown, message: string) => void events.push(`remove ${message}`),
+    answered: async (d: Delivery<FakeEvent>) => void events.push(`answered ${d.id}`),
+  };
+  const { record, store } = await savedRecord(runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }));
+  await advance(record, store, 0);
+  const { reply } = runs[0]!;
+  const posted = await (await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "working" })).json();
+  const silent = await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "", message: posted.message, done: true, silent: true });
+  assert.equal(silent.status, 200);
+  assert.deepEqual(await silent.json(), { ok: true });
+  assert.deepEqual(events, ["working", "remove n1", "answered d1"]);
+});
+
+test("a silent last reply with no message to delete only tells the channel that the post is answered", async () => {
+  const events: string[] = [];
+  const runs: Run[] = [];
+  const channel = {
+    ...accepted(),
+    reply: async (_thread: unknown, text: string) => (events.push(text), "n1"),
+    remove: async (_thread: unknown, message: string) => void events.push(`remove ${message}`),
+    answered: async (d: Delivery<FakeEvent>) => void events.push(`answered ${d.id}`),
+  };
+  const { record, store } = await savedRecord(runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }));
+  await advance(record, store, 0);
+  const { reply } = runs[0]!;
+  assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "", done: true, silent: true })).status, 200);
+  assert.deepEqual(events, ["answered d1"]);
+});
+
+test("a silent last reply on a channel that can't delete replaces the run's message with a note", async () => {
+  const replies: unknown[] = [];
+  const runs: Run[] = [];
+  const channel = {
+    ...accepted(),
+    reply: async (_thread: unknown, text: string, message?: string) => (replies.push([text, message]), "n1"),
+    remove: async () => {
+      throw new Error("This connection's channel can't delete messages.");
+    },
+  };
+  const { record, store } = await savedRecord(runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }));
+  await advance(record, store, 0);
+  const { reply } = runs[0]!;
+  const posted = await (await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "working" })).json();
+  await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "", message: posted.message, done: true, silent: true });
+  assert.deepEqual(replies, [
+    ["working", undefined],
+    ["> The agent read these messages and had nothing to add.", "n1"],
+  ]);
+});
+
 test("the lost notice replaces a run's last reply, even if the run stopped before its next heartbeat", async () => {
   const replies: unknown[][] = [];
   const runs: Run[] = [];
@@ -1223,13 +1431,31 @@ test("watching forgets runs that the record no longer has or that failed, and le
   assert.deepEqual(await watch(record, watches, store, LOST_AFTER_MS), { forget: [record.dispatches[0]!.run, "gone"], next: undefined, lost: false });
 });
 
+const OPERATOR_PERMISSIONS = ["deploys:read", "deliveries:read", "deliveries:replay"] as const;
+
+const scopedInbox = (replays: string[]): Inbox => {
+  const failed = [
+    { connection: "fake/main", id: "d1", repo: "acme/api", event: "post", received: 1, failed: 2, triggers: [] },
+    { connection: "fake/main", id: "d2", repo: "other/web", event: "post", received: 1, failed: 2, triggers: [] },
+    { connection: "fake/main", id: "d3", repo: "acme/docs", event: "post", received: 1, failed: 2, triggers: [] },
+  ];
+  return {
+    receive: async () => true,
+    failed: async () => failed,
+    replay: async (connection, id) => (replays.push(`${connection}/${id}`), true),
+    heartbeat: async () => "unknown",
+    record: async () => undefined,
+    restart: async () => false,
+  };
+};
+
 const adminStore = (channel: RemoteChannel<FakeEvent>, calls: string[] = []): RouterStore => ({
   ...sourceStore(channel, calls),
   config: {
     // Operator auth signs in through a connection of its own provider.
     connections: { "fake/main": entry("CHANNEL_MAIN"), "github/main": { ...entry("CHANNEL_MAIN"), provider: "github" } },
     codeHost: { provider: "fake", connection: "main", allow: [{ owner: "acme" }] },
-    operators: { provider: "github", connection: "main", users: ["Alice"] },
+    operators: { provider: "github", connection: "main", roles: { operators: { who: { logins: ["alice"] }, can: [...OPERATOR_PERMISSIONS] } } },
   },
   channel: (binding) => (binding === "CHANNEL_MAIN" ? (channel as RemoteChannel) : undefined),
 });
@@ -1248,7 +1474,9 @@ const adminCall = async (s: RouterStore, method: string, path: string, { body, s
 
 const adminChannel = () => sourceChannel([], []);
 
-test("an operator signs in through the operator auth's channel, and gets a session that the admin routes take", async () => {
+const sessionOf = (login: string, id = "1") => signSession(ROOT_KEY, { login, id, expires: Date.now() + 60_000 });
+
+test("a person signs in through the operator auth's channel, and gets a session that the admin routes take", async () => {
   const s = adminStore(adminChannel());
   const signIn = await adminCall(s, "POST", "/admin/sign-in", { body: { state: "s1" } });
   assert.equal(signIn.status, 200);
@@ -1270,21 +1498,29 @@ test("an operator signs in through the operator auth's channel, and gets a sessi
   assert.equal((await adminCall(s, "GET", "/admin/deliveries", { session: `${signed.body.session}0` })).status, 401);
 });
 
-test("a sign-in by someone outside the operator auth gets no session", async () => {
-  const s = adminStore(adminChannel());
-  const { status, body } = await adminCall(s, "POST", "/admin/session", { body: { code: "code-mallory" } });
-  assert.equal(status, 403);
-  assert.equal(body.session, undefined);
+test("anyone who signs in gets a session, and each admin route lists only what a role grants its permission on", async () => {
+  const deploys = memoryDeploys();
+  await deploys.put("acme/api", { state: "deployed", at: "now" });
+  const replays: string[] = [];
+  const s: RouterStore = { ...adminStore(adminChannel()), deploys, inbox: scopedInbox(replays) };
+  const { status, body } = await adminCall(s, "POST", "/admin/session", { body: { code: "code-mallory-9" } });
+  assert.equal(status, 200);
+  assert.deepEqual((await adminCall(s, "GET", "/admin/repos", { session: body.session })).body, { repos: [] });
+  assert.deepEqual((await adminCall(s, "GET", "/admin/deliveries", { session: body.session })).body, { failed: [] });
+  assert.deepEqual((await adminCall(s, "POST", "/admin/replay", { session: body.session, body: {} })).body, { replayed: [], skipped: [] });
+  assert.deepEqual(replays, []);
+
+  s.config.operators!.roles = { readers: { who: { logins: ["mallory"] }, can: ["deploys:read"] } };
+  assert.equal((await adminCall(s, "GET", "/admin/repos", { session: body.session })).body.repos.length, 1);
+  assert.deepEqual((await adminCall(s, "GET", "/admin/deliveries", { session: body.session })).body, { failed: [] });
 });
 
-test("an operator listed by account id signs in under any login, and a login of digits is not an id", async () => {
-  const s = adminStore(adminChannel());
-  s.config.operators = { provider: "github", connection: "main", users: [7, "8"] };
-  assert.equal((await adminCall(s, "POST", "/admin/session", { body: { code: "code-renamed-7" } })).status, 200);
-  assert.equal((await adminCall(s, "POST", "/admin/session", { body: { code: "code-mallory-8" } })).status, 403);
-  // A session keeps working after its operator's rename, since the id still matches.
-  const session = await signSession(ROOT_KEY, { login: "old-name", id: "7", expires: Date.now() + 60_000 });
-  assert.equal((await adminCall(s, "GET", "/admin/deliveries", { session })).status, 200);
+test("a role checks the session's account id, so a session keeps working after a rename", async () => {
+  const s: RouterStore = { ...adminStore(adminChannel()), inbox: scopedInbox([]) };
+  s.config.operators!.roles = { operators: { who: { ids: ["7"] }, can: [...OPERATOR_PERMISSIONS] } };
+  const session = await sessionOf("old-name", "7");
+  assert.equal((await adminCall(s, "GET", "/admin/deliveries", { session })).body.failed.length, 3);
+  assert.deepEqual((await adminCall(s, "GET", "/admin/deliveries", { session: await sessionOf("old-name", "8") })).body.failed, []);
 });
 
 test("a session keeps a login with dots in it", async () => {
@@ -1295,13 +1531,25 @@ test("a session keeps a login with dots in it", async () => {
   assert.equal(found?.id, "1.5");
 });
 
-test("a session stops working when it expires, or when its operator leaves the operator auth", async () => {
-  const s = adminStore(adminChannel());
+test("a session stops working when it expires, and a change to the roles applies on the next request", async () => {
+  const s: RouterStore = { ...adminStore(adminChannel()), inbox: scopedInbox([]) };
   const expired = await signSession(ROOT_KEY, { login: "alice", id: "1", expires: Date.now() - 1 });
   assert.equal((await adminCall(s, "GET", "/admin/deliveries", { session: expired })).status, 401);
-  const session = await signSession(ROOT_KEY, { login: "alice", id: "1", expires: Date.now() + 60_000 });
-  s.config.operators = { provider: "github", connection: "main", users: ["bob"] };
-  assert.equal((await adminCall(s, "GET", "/admin/deliveries", { session })).status, 401);
+  const session = await sessionOf("alice");
+  assert.equal((await adminCall(s, "GET", "/admin/deliveries", { session })).body.failed.length, 3);
+  s.config.operators!.roles = { operators: { who: { logins: ["bob"] }, can: [...OPERATOR_PERMISSIONS] } };
+  assert.deepEqual((await adminCall(s, "GET", "/admin/deliveries", { session })).body.failed, []);
+});
+
+test("an admin route answers 502 if the channel can't check the roles", async () => {
+  const channel = adminChannel();
+  channel.matchRole = async () => {
+    throw new Error("GitHub is down");
+  };
+  const s: RouterStore = { ...adminStore(channel), inbox: scopedInbox([]) };
+  const { status, body } = await adminCall(s, "GET", "/admin/deliveries", { session: await sessionOf("alice") });
+  assert.equal(status, 502);
+  assert.match(body.error, /GitHub is down/);
 });
 
 test("a deploy is logged with a queued build for each container it builds, and build reports update the build", async () => {
@@ -1424,4 +1672,54 @@ test("replay replays one failed delivery, or all of them, against the router's o
   assert.deepEqual(all.body, { replayed: [{ connection: "fake/main", id: "d1" }], skipped: [{ connection: "fake/main", id: "d2" }] });
   assert.deepEqual(replays, ["fake/main/d1 https://router.test", "fake/main/d1 https://router.test", "fake/main/d2 https://router.test"]);
   assert.equal((await adminCall(s, "POST", "/admin/replay", { session, body: { id: "d1" } })).status, 400);
+});
+
+test("a role scoped by repos sees and replays only its repos' deploys and deliveries", async () => {
+  const deploys = memoryDeploys();
+  await deploys.put("acme/api", { state: "deployed", at: "now" });
+  await deploys.put("other/web", { state: "deployed", at: "now" });
+  const replays: string[] = [];
+  const s: RouterStore = { ...adminStore(adminChannel()), deploys, inbox: scopedInbox(replays) };
+  s.config.operators!.roles = { acme: { who: { logins: ["alice"] }, can: [...OPERATOR_PERMISSIONS], repos: [{ owner: "acme" }] } };
+  const session = await sessionOf("alice");
+  const repos = await adminCall(s, "GET", "/admin/repos", { session });
+  assert.deepEqual(repos.body.repos.map((r: RepoDeploy) => r.repo), ["acme/api"]);
+  const deliveries = await adminCall(s, "GET", "/admin/deliveries", { session });
+  assert.deepEqual(deliveries.body.failed.map((d: { id: string }) => d.id), ["d1", "d3"]);
+  const all = await adminCall(s, "POST", "/admin/replay", { session, body: {} });
+  assert.deepEqual(all.body.replayed.map((d: { id: string }) => d.id), ["d1", "d3"]);
+  const other = await adminCall(s, "POST", "/admin/replay", { session, body: { connection: "fake/main", id: "d2" } });
+  assert.deepEqual(other.body, { replayed: [], skipped: [{ connection: "fake/main", id: "d2" }] });
+  assert.deepEqual(replays, ["fake/main/d1", "fake/main/d3"]);
+});
+
+test("a role that matches by repo, such as collaborators, covers only the listed repos where the person matches", async () => {
+  const deploys = memoryDeploys();
+  await deploys.put("acme/api", { state: "deployed", at: "now" });
+  await deploys.put("acme/web", { state: "deployed", at: "now" });
+  const replays: string[] = [];
+  const s: RouterStore = { ...adminStore(adminChannel()), deploys, inbox: scopedInbox(replays) };
+  s.config.operators!.roles = { writers: { who: { writes: ["acme/web", "acme/docs"] }, can: [...OPERATOR_PERMISSIONS] } };
+  const session = await sessionOf("carol");
+  assert.deepEqual((await adminCall(s, "GET", "/admin/repos", { session })).body.repos.map((r: RepoDeploy) => r.repo), ["acme/web"]);
+  assert.deepEqual((await adminCall(s, "GET", "/admin/deliveries", { session })).body.failed.map((d: { id: string }) => d.id), ["d3"]);
+});
+
+test("authorize lets in a signed-in person whose role grants the permission on the repo", async () => {
+  const s = adminStore(adminChannel());
+  s.config.operators!.roles = {
+    maintainers: { who: { logins: ["alice"] }, can: ["containers:ssh", "sessions:resume"], repos: [{ owner: "acme", repo: "api" }] },
+    contributors: { who: { writes: ["acme/web"] }, can: ["sessions:resume"] },
+  };
+  const request = async (login: string) => new Request("https://router.test/x", { headers: { authorization: `Bearer ${await sessionOf(login)}` } });
+  assert.deepEqual(await authorize(await request("alice"), s, "containers:ssh", "acme/api"), { login: "alice", id: "1" });
+  assert.equal(((await authorize(await request("alice"), s, "containers:ssh", "acme/web")) as Response).status, 403);
+  assert.equal(((await authorize(await request("bob"), s, "containers:ssh", "acme/api")) as Response).status, 403);
+  assert.deepEqual(await authorize(await request("bob"), s, "sessions:resume", "acme/web"), { login: "bob", id: "1" });
+  assert.equal(((await authorize(new Request("https://router.test/x"), s, "sessions:resume", "acme/web")) as Response).status, 401);
+
+  assert.equal(granted(s.config.operators, "sessions:resume", "acme/web"), true);
+  assert.equal(granted(s.config.operators, "containers:ssh", "acme/web"), false);
+  assert.equal(granted(s.config.operators, "containers:ssh", "ACME/API"), true);
+  assert.equal(granted(s.config.operators, "deploys:read", "acme/api"), false);
 });

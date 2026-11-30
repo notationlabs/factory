@@ -128,6 +128,7 @@ export default {
           links: [
             { label: "Runner Execution & Prompts", slug: "internals/runner-execution" },
             { label: "Worktrees & Session State", slug: "internals/worktree-and-session-state" },
+            { label: "Container Access", slug: "internals/container-access" },
           ],
         },
       ],

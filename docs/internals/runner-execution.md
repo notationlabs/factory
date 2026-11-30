@@ -12,11 +12,15 @@ The outpost Worker wakes the container via `startAndWaitForPorts` (passing accou
 | `branch:<repo>:<branch>` | Serializes agent execution per repository branch worktree via `execute` |
 | `scratch:<conv>` | Serializes agent execution per conversation scratch worktree via `execute` |
 
+The runner also takes `POST /attach` and `POST /release`, which start and end a connection's lease, and `GET /status`, which counts the runs it holds and its leases. A resumed session's lease takes its worktree's turn in the worktree lock. See [Container Access](./container-access.md).
+
 Each run fetches `code-host.ts` and `runtimes/<id>.ts` from `FACTORY_MODULES_URL` and caches them by content hash under `/data/modules/` so updated hub modules load without restarting the container.
 
 `codeHost.setup` runs once per module version to configure git credentials and install a `gh` wrapper in `/data/bin` that reads `FACTORY_TOKEN_FILE` per invocation.
 
 ## Token refresh and environment
+
+A run may wait in the queue for longer than its tokens last, since the router mints them when it dispatches the run. So before the runner updates the repo's clone, it posts `TokenTicket` to `/tokens` with `clone: true`, and the router answers with new policy tokens and a new clone token. If that request fails, the runner logs the error and the run goes on with the tokens it was dispatched with. A router that predates `clone` answers with the policy tokens alone, and the run keeps its clone token.
 
 Before launching the agent CLI, `writeTokens` atomically writes each policy token to `/data/github/<policy>` with mode 0600 using a temporary file and rename.
 
@@ -36,6 +40,10 @@ While streaming CLI output, `replies` throttles `POST /relay` edits to every 10 
 
 Each update passes the router-signed `ReplyMessage` ID so progress overwrites the same comment throughout the run.
 
+The final relay carries a `report`: the runtime's name, the runtime's session ID, the model that the CLI reported, the worktree's `HEAD` commit, the run's duration, and the `stats` that the runtime's `parse` returned. The router records the session ID and builds the reply footer from the report. A skipped run's note carries no report.
+
+If the agent's final message is `[no reply]`, the runner sends its last relay with `silent` and `done`, and the router deletes the progress comment. Case, markdown and punctuation around the marker don't count, so `**[No reply].**` is the marker too. The runner never shows the marker as progress. A run that has notes, such as a failed save, posts its notes as the reply instead.
+
 ## Heartbeats
 
 The runner posts a heartbeat for each run it holds. It posts one when it takes the run and then one every 60 seconds (`HEARTBEAT_INTERVAL_MS`). The run's final reply carries `done`. A run that ends without a reply, such as a skipped run, sends a `done` heartbeat instead. If that heartbeat fails with a network error or a 5xx status, the runner tries again after 10 seconds, up to 3 times in total.
@@ -44,7 +52,9 @@ If the router answers a heartbeat with `lost`, or refuses a reply with 409, the 
 
 ## Stopping the agent
 
-The runner starts each command in its own process group. To stop the agent, it sends `SIGTERM` to the group, and `SIGKILL` 10 seconds later. This also stops the processes that the agent started, such as `tsc` or a dev server. The runner stops the agent when the run is lost or when it has run for 2 hours.
+The runner starts each command in its own process group. To stop the agent, it sends `SIGTERM` to the group, and `SIGKILL` 10 seconds later. This also stops the processes that the agent started, such as `tsc` or a dev server. The runner stops the agent when the run is lost, when it has run for 2 hours, or 30 seconds after the CLI writes its final result (`RESULT_GRACE_MS`). When it stops the agent at 2 hours, the run's error says that the run hit the time limit, not the CLI's exit code. The runner waits for the CLI's output to close, which a process that the agent started, such as a dev server, can keep open.
+
+The final result is the reply if it isn't an error, whatever the CLI's exit code.
 
 ## Container logs
 
@@ -62,10 +72,14 @@ The main argument is the first string field among `command`, `file_path`, `path`
 
 At startup, the runner runs `earlyoom -r 60 -s 100,100` and logs its output. `-s 100,100` makes earlyoom ignore swap. If earlyoom isn't installed, the runner logs `earlyoom missing` and carries on.
 
-The runner runs as `factory`, so it can't lower its own OOM score. Instead, it starts the agent's CLI through `sh`, which sets `oom_score_adj` to 500 and then runs the CLI. Every process the agent starts inherits that score, so earlyoom kills them before the runner. Debian 12 ships earlyoom 1.7, which has no `--ignore` option, so the runner relies on the score alone.
+Only root can lower an OOM score. The container's entrypoint starts as root, sets its `oom_score_adj` to -900, and becomes `factory` before it runs the runner in the same process. The processes the runner starts, such as earlyoom and git, inherit -900.
+
+The runner starts the agent's CLI through `sh`, which raises `oom_score_adj` to 0 and then runs the CLI. Every process the agent starts inherits 0. So do the processes that other users start, such as Docker's containers. earlyoom then kills whichever of them uses the most memory.
+
+If the kernel refuses -900, the runner keeps 0, and `sh` raises the agent's CLI to 500 instead, so that earlyoom kills the agent's processes before the runner. The runner logs both scores when it starts listening. Debian 12 ships earlyoom 1.7, which has no `--ignore` option, so the runner relies on the score alone.
 
 When earlyoom kills a process, the runner adds a note to the reply of the active run. Each container serves one worktree and runs one run at a time, so the note always belongs to that run.
 
 ## Container shutdown
 
-Linux ignores unhandled signals sent to PID 1, so the runner handles `SIGTERM` itself. When Cloudflare stops the container, the runner posts a heartbeat with `stopped` for each run it holds, with a 5-second timeout. The router then marks those runs lost and posts the lost notice and its restart link. If a heartbeat doesn't reach the router, the router marks the run lost 5 minutes after its last heartbeat.
+Linux ignores unhandled signals sent to PID 1, so the runner handles `SIGTERM` itself. When Cloudflare stops the container, the runner posts a heartbeat with `stopped` for each run it holds, with a 5-second timeout. It also ends each connection's lease, which saves each resumed session, and waits up to 2 minutes for those saves (`STOP_SAVE_TIMEOUT_MS`). Cloudflare documents no time between `SIGTERM` and `SIGKILL` for containers that Durable Objects manage, so the wait is short, and the saves each minute bound what a session loses if `SIGKILL` comes first. The router then marks those runs lost and posts the lost notice and its restart link. If a heartbeat doesn't reach the router, the router marks the run lost 5 minutes after its last heartbeat.

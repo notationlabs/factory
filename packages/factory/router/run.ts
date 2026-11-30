@@ -1,13 +1,25 @@
 import type { AgentEntry, ContainerEntry } from "../contracts/outpost.ts";
+import type { RunStats } from "../contracts/runner.ts";
 import type { ThreadMessage } from "./channel.ts";
 import { deriveKey, hmacHex, timingSafeEqual } from "./keys.ts";
 
 /**
  * Where a run's reply goes: the connection whose channel posts it, and the
  * channel's thread. `delivery` and `run` name the run's dispatch in the
- * inbox, for its heartbeats. `expires` is in ms since the epoch.
+ * inbox, for its heartbeats. `session` is the session ID that the router
+ * gave the run's agent in its conversation, and `container` and `instance`
+ * are where it dispatched the run. `expires` is in ms since the epoch.
  */
-export type ReplyTicket = { connection: string; thread: unknown; delivery?: string; run?: string; expires: number };
+export type ReplyTicket = {
+  connection: string;
+  thread: unknown;
+  delivery?: string;
+  run?: string;
+  session?: string;
+  container?: string;
+  instance?: string;
+  expires: number;
+};
 
 /**
  * A message that a run's reply posted, which a later reply of the run
@@ -19,9 +31,37 @@ export type ReplyMessage = { id: string; signature: string };
 /**
  * What the runner posts to a run's `reply.url`. With `message`, the reply
  * replaces that message. `done` says that this is the run's last reply, so
- * the router stops watching the run once it posts it.
+ * the router stops watching the run once it posts it. `silent`, with `done`,
+ * says that the agent chose not to reply, so the router posts nothing and
+ * deletes `message`, and `text` is ignored. `report`, with `done`, is what
+ * the runner knows about the run, for the session's record and the reply's
+ * footer.
  */
-export type Relay = { ticket: ReplyTicket; signature: string; text: string; message?: ReplyMessage; done?: boolean };
+export type Relay = {
+  ticket: ReplyTicket;
+  signature: string;
+  text: string;
+  message?: ReplyMessage;
+  done?: boolean;
+  silent?: boolean;
+  report?: RunReport;
+};
+
+/**
+ * What the runner reports about a run with its last reply. `runtime` is the
+ * CLI's name, such as "Claude Code". `sessionId` is the runtime's own
+ * session ID. `model` is the model that the CLI said it runs. `commit` is
+ * the commit that the worktree is at when the run ends. `ms` is how long the
+ * run took.
+ */
+export type RunReport = {
+  runtime?: string;
+  sessionId?: string;
+  model?: string;
+  commit?: string;
+  ms?: number;
+  stats?: RunStats;
+};
 
 /**
  * What the router answers to a `Relay`: the message that the reply posted or
@@ -59,11 +99,17 @@ export type MessagesResult = { messages: ThreadMessage[] };
 /** Which container's policy tokens the router mints again: a container of the repo's outpost. `expires` is in ms since the epoch. */
 export type TokenTicket = { repo: string; container: string; expires: number };
 
-/** What the runner posts to a run's `refresh.url`. The router answers with `Tokens`. */
-export type TokenRequest = { ticket: TokenTicket; signature: string };
+/**
+ * What the runner posts to a run's `refresh.url`. The router answers with
+ * `Tokens`, or with a `TokenResult` if `clone` is set.
+ */
+export type TokenRequest = { ticket: TokenTicket; signature: string; clone?: boolean };
 
 /** A token for each of a container's code host policies. */
 export type Tokens = { policy: string; repo: string; token: string }[];
+
+/** The policy tokens, with a read-only token for cloning the repo. */
+export type TokenResult = { tokens: Tokens; cloneToken: string };
 
 /** A container image's build, as the deployer reports it. `ref` is the code host's commit that the build's source was read at. `expires` is in ms since the epoch. */
 export type BuildReport = {
@@ -157,13 +203,13 @@ export const verifyBuildReport = (rootKey: string, report: BuildReport, signatur
 /** A lost run that a restart link starts again: the run `run` of the delivery `delivery` of `connection`. `expires` is in ms since the epoch. */
 export type RestartTicket = { connection: string; delivery: string; run: string; expires: number };
 
-const base64url = (text: string) =>
+export const base64url = (text: string) =>
   btoa(String.fromCharCode(...new TextEncoder().encode(text)))
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replace(/=+$/, "");
 
-const fromBase64url = (text: string) =>
+export const fromBase64url = (text: string) =>
   new TextDecoder().decode(Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0)));
 
 /** A restart link's token: the ticket as base64url JSON, a dot, and its signature. */
@@ -197,3 +243,41 @@ export const isBranchName = (name: string) =>
   !name.endsWith("/") &&
   !name.endsWith(".lock") &&
   name.length <= 200;
+
+/**
+ * What the provider posts to the runner's `POST /attach` before someone
+ * connects to the container: what the runner restores, and for how long.
+ * The worktree is `worktree`'s branch, or else `conversation`'s scratch
+ * worktree. `env` is the credentials that a run's container gets. With
+ * `session`, the runner restores the session's transcript, and holds the
+ * worktree until the lease ends. A second request with the same `lease`
+ * renews it, and writes the new tokens. With `renew`, the runner answers 410
+ * if it no longer has the lease, rather than attach again.
+ */
+export type Attach = {
+  /** Letters, digits, `-` and `_`, at most 100 of them. */
+  lease: string;
+  renew?: boolean;
+  /** How long the lease lasts from now. */
+  ms: number;
+  repo: string;
+  worktree?: { branch: string };
+  conversation?: string;
+  files: ContainerEntry["files"];
+  cloneToken: string;
+  tokens: Tokens;
+  env: Record<string, string>;
+  session?: { conversation: string; agent: { id: string } & AgentEntry; runtimeSession: string };
+};
+
+/**
+ * What the runner answers to an `Attach`. A connection runs `script` with
+ * `sh` as `factory`, with the command to run as its arguments, or none. The
+ * script reads the credentials, starts in the worktree, and runs the
+ * arguments, or else the runtime's interactive interface for a session, or
+ * else a shell. `notes` say what couldn't be restored.
+ */
+export type AttachResult = { script: string; notes?: string[] };
+
+/** What the provider posts to the runner's `POST /release`, when a connection ends. */
+export type Release = { lease: string };

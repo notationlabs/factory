@@ -151,7 +151,7 @@ factory repo status
 factory infra status
 ```
 
-Running `factory infra status` from the hub repository opens your browser to sign in as an operator listed in `OperatorAuth`.
+Running `factory infra status` from the hub repository opens your browser to sign in with GitHub. `OperatorAuth` gives the users it lists a role that can read the hub's deploys and deliveries.
 
 ## 4. Trigger an agent from GitHub
 

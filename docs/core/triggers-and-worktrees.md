@@ -51,10 +51,12 @@ Both selectors accept four optional filters alongside the required `from` field:
 
 Mention matching follows GitHub handle boundaries, so `@claude` matches `@Claude` without matching longer usernames or email addresses. When watching `"edited"` events, Factory compares the previous body and fires only if the edit introduced the mention.
 
-When a mention starts a run, the router adds the trigger's `listen` label to the issue or pull request. While the label is there, each new comment matches the trigger without the mention. These don't match:
+When a mention starts a run, the router adds the trigger's `listen` label to the issue or pull request. It also removes the listen labels of the outpost's other agents, so listening moves to the agent that was mentioned. While the label is there, each new comment matches the trigger without the mention. These don't match:
 
-- A comment that mentions another agent in the repo's outpost, a collaborator on the repo, or the issue's author, such as `@droid` or `@bob`. It's addressed to them. Mentions of anyone else don't count, and neither do team handles or package names such as `@scope/pkg`.
+- A comment that mentions another agent in the repo's outpost, such as `@droid`. That agent runs instead, if it has a trigger for the comment.
 - An edit, unless it adds the mention.
+
+A comment from one person to another, such as `@bob what do you think?`, still starts a run. The agent reads it and decides whether to reply. If the comment asks nothing of it, the agent ends its turn with no reply, and the router deletes the run's progress message. See [Agents](./agents.md#built-in-runner-prompt).
 
 Only a `gh.issueComment` trigger listens. On a `gh.issue` trigger, `listen` only names the label to add, so give the issue trigger and the comment trigger for an agent the same label. The default does this.
 
@@ -68,9 +70,10 @@ Every selector requires `from`. Pass a single rule or an array of rules built fr
 | :--- | :--- |
 | `github.collaborators()` | Matches non-bot users with `admin`, `maintain`, or `write` permission on the repo |
 | `github.user(login)` | Matches a specific non-bot GitHub login case-insensitively |
-| `github.team(slug)` | Accepted in `.factory/infra.ts`, but not evaluated by the router yet |
+| `github.user(id)` | Matches a numeric GitHub account ID, which still matches after the user renames their account |
+| `github.team("org/team-slug")` | Matches active members of the team, in an org where the hub's GitHub App is installed |
 
-Do not rely on `github.team(slug)` alone: the router does not resolve team memberships yet and skips triggers whose only match is a team check. Combine `team()` with `github.collaborators()` or `github.user(...)`, or use those selectors directly.
+`github.team()` needs the App's organization permission Members read. The hub doesn't ask for it on its own, so pass `permissions: { members: "read" }` to the hub's `github.Connection`, and each installation owner must accept the App's new permissions once. The router asks GitHub about team membership and write access, and keeps each answer for up to one minute.
 
 Bot accounts never match any `from` selector, and comments created by the hub's own GitHub App are ignored before matching so agent replies never trigger recursive loops.
 
@@ -108,8 +111,52 @@ A queued run fetches thread messages from the router only when it leaves the que
 Before dispatching to a container, the router reacts with 👀 (`eyes`) on the triggering comment or issue opening post. As the agent runs:
 
 - **Streaming edits** – The runner reads the agent's `stream-json` output, quotes the latest assistant text or `"Thinking..."` status, and edits a single reply comment at most once every 10 seconds while ignoring repeated identical text.
-- **Elapsed clock** – Each progress edit appends a `<sub>` footer with the model name and duration, refreshing every 60 seconds when the agent is quiet.
-- **Final replacement** – On completion or failure, the runner edits that same comment with the final result or error. If the container stops first, the router edits it with the lost notice. Runs time out after 2 hours.
+- **Elapsed clock** – Each progress edit appends a `<sub>` footer with the model's ID and duration, refreshing every 60 seconds when the agent is quiet.
+- **Final replacement** – On completion or failure, the runner edits that same comment with the final result or error. If the container stops first, the router edits it with the lost notice. Runs time out after 2 hours, and the error says so.
+
+### Reply footer
+
+The router adds a footer to the end of each run's final reply. The footer is a collapsed `•••` that expands to a table:
+
+```markdown
+<details>
+<summary>•••</summary>
+<br />
+
+| Agent | `@factory` |
+| --- | --- |
+| Harness | Claude Code 2.1.332 |
+| Model | claude-opus-5-5 |
+| Effort | High |
+| Worktree | feature/login |
+| Commit | 3f9c2ab |
+| Context | 76k of 200k tokens used, 62% left |
+| Run | 4m 12s, 18 turns, $0.84 |
+| Container | dev |
+| Instance | worktree:feature/login |
+| Session ID | k7m2q9 |
+| Resume | `factory container resume https://<router>/s/k7m2q9` |
+| SSH | `factory container ssh --repo acme/web --branch feature/login` |
+
+</details>
+```
+
+- **Agent** is the trigger's mention, or the agent's ID.
+- **Harness** is the runtime's name and version.
+- **Model** is the model that the CLI reported, or the agent's `model`. **Effort** is the agent's `effort`.
+- **Worktree** is the branch, or `scratch`. **Commit** is the commit that the worktree is at when the run ends.
+- **Context** and **Run** come from the runtime's CLI. The footer leaves out a row that the runtime doesn't report. See each runtime's reference page for what it reports.
+- **Container** and **Instance** name the container and its instance, as `worktree:<branch>` or `scratch:<conversation>`.
+- **Session ID** is the session's short ID. See [Session IDs](#session-ids).
+- **Resume** appears when a role grants `sessions:resume` on the repo, and **SSH** when a role grants `containers:ssh`. SSH names the conversation instead of the branch for a scratch worktree, and adds `--container` when the outpost has more than one container.
+
+The router adds the footer, not the agent. It removes `@`, `[` and `]` from the text that the runner reports, so they can't mention anyone or make a link. If the reply is longer than GitHub allows, the reply is cut and the footer is kept whole. A silent run, and a run that was skipped because an earlier run read its messages, get no footer.
+
+### Session IDs
+
+The router gives each agent's session a short ID, such as `k7m2q9`, when it first dispatches a run for that repo, conversation and agent. Later runs in the conversation keep the ID. IDs are unique within a hub.
+
+The router keeps a record of what each ID names: the repo, the conversation, the agent, and the container and instance of the conversation's last run. When a run ends, the runner reports the runtime's own session ID, and the router adds it to the record. If a run moves to another container or instance, the record drops the old runtime session ID until the new run reports its own.
 
 When the final reply is posted, the router removes the 👀. It also removes it when it posts a failure notice for a run that couldn't be dispatched. If several triggers start runs for one comment, the first run to finish removes it.
 

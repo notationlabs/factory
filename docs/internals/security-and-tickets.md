@@ -34,7 +34,7 @@ Because a run may wait behind an image build or in a worktree queue before start
 | `ReplyTicket` | `POST /relay` and `POST /messages` to read threads and post or edit replies; `POST /heartbeat` for heartbeats |
 | `TokenTicket` | `POST /tokens` to mint 1-hour installation tokens matching container policies |
 
-The `ReplyTicket` names its delivery and run. The router uses them to match a heartbeat to its run, and to refuse replies from a lost run.
+The `ReplyTicket` names its delivery and run. The router uses them to match a heartbeat to its run, and to refuse replies from a lost run. It also names the run's session ID, container and instance, so a run's report can only change its own session's record, and only while the record still has the run's container and instance.
 
 The router also signs each posted reply's comment ID with `router:message` over `[ticketSignature, messageId]`, preventing a compromised ticket or container from overwriting arbitrary comments on an issue.
 
@@ -44,19 +44,29 @@ When posting a run to an outpost Worker, the deployer signs `${timestamp}.${body
 
 The outpost Worker rejects payloads older than 5 minutes (`RUN_MAX_AGE_MS`) and delegates verification to `DEPLOYER.verifyRun` over RPC so it never holds `FACTORY_ROOT_KEY`.
 
+The deployer's other requests to an outpost Worker, `POST /instances`, `POST /shell` and `POST /release`, are signed with the `outpost-access:<worker>` key over `${timestamp}.${path}.${body}`. The outpost Worker checks them with `DEPLOYER.verifyRequest`.
+
 `BuildWatch` uses the same pattern for `POST /builds`, attaching a 5-minute `BuildReport` expiry signed with `router:builds`.
 
 ## Service requests
 
 A request from a container to a hub service at `<name>.factory` carries no key or ticket. The outpost Worker's outbound handler drops every `x-factory-*` header that the container sent, and sets `x-factory-repo` and `x-factory-container` from its Worker's `REPO` and `CONTAINER` vars. Each outpost Worker runs one repo's container, and the deployer sets the vars when it builds the Worker. The handler forwards the request to the router's `ServiceGateway` entrypoint over a service binding. That entrypoint has no public URL, so the router trusts the headers, and forwards the request to the service's binding. A service's Worker must have `url: false`, so that only bindings reach it. `cloudflare.Service`'s type rejects a Worker with a URL. See [Services](../authoring/services.md).
 
-## Operator sessions
+## Admin sessions
 
-Operators authenticate through `/admin/sign-in` and `/admin/session` using GitHub OAuth. After resolving the user's login and numeric ID, the channel immediately revokes the OAuth access token.
+People authenticate through `/admin/sign-in` and `/admin/session` using GitHub OAuth. After resolving the user's login and numeric ID, the channel immediately revokes the OAuth access token.
 
-The router checks `github.OperatorAuth.users` by case-insensitive login or numeric ID, then signs a 4-hour session token formatted as `<login>.<id>.<expires>.<sig>` using `SESSION_TTL_MS`.
+The router signs a 4-hour session token for anyone who signs in, formatted as `<login>.<id>.<expires>.<sig>` using `SESSION_TTL_MS`. The session alone allows nothing.
 
-Every `/admin/*` call verifies that signature and re-checks `users` live against the current router config, so removing a user revokes active sessions on the next request.
+Every `/admin/*` call verifies that signature, and then checks the person against the roles in the current router config (`operators.roles`, which `github.Access` and `github.OperatorAuth` contribute):
+
+1. The router keeps the roles whose `can` includes the route's permission, such as `deploys:read` for `GET /admin/repos`.
+2. For each of those roles, it calls the channel's `matchRole(who, person, repos)`. `repos` are the repos that the request is about, inside the role's `repos`. The channel answers `all` for a match that doesn't depend on the repo, such as a user or a team member, and the subset of `repos` where a repo-dependent match holds, such as write access for `collaborators()`.
+3. A role whose check fails is skipped, so another role can still allow the person. The check fails only if no role allowed any repo and some role's check failed. A route on one repo answers 403 if no role matches. A route that lists deploys or deliveries answers only those of the repos that the matching roles cover, which may be none, and a replay skips the deliveries of other repos. `allowedRepos` in `packages/factory/router/access.ts` does this check.
+
+Removing a person from a role revokes their access on the next request. The GitHub channel caches write access and team membership for up to one minute (`MEMBERSHIP_TTL_MS` in `packages/github/router/membership.ts`). It uses one installation token per installation for these checks, and keeps it until 5 minutes before it expires (`installationToken` in `packages/github/router/repos.ts`).
+
+Routes that act on one repo call `authorize(request, store, permission, repo)` in `packages/factory/router/handle.ts`. It resolves to the signed-in `Operator`, or to a 401, 403 or 502 response. `granted(operators, permission, repo)` in `access.ts` answers whether any role grants a permission on a repo, from the config alone. The reply footer's resume row uses it.
 
 ## Restart links
 

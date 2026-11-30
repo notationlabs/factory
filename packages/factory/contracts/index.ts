@@ -11,9 +11,14 @@ export {
   type Account,
   type CodeHost,
   type Deployer,
+  type Instance,
   type OperatorAuth,
+  type ReleaseRequest,
   SERVICE_HEADERS,
   type Service,
+  type ShellAccess,
+  type ShellRefusal,
+  type ShellRequest,
 } from "./hub.ts";
 export type {
   Agent,
@@ -25,17 +30,20 @@ export type {
   Runtime,
   TriggerEntry,
 } from "./outpost.ts";
-export type { CodeHostRunner, RunContext, RuntimeOutput, RuntimeRunner, ToolCall } from "./runner.ts";
-export type {
-  CodeHostEntry,
-  ConnectionEntry,
-  OperatorsEntry,
-  RepoPattern,
-  Router,
-  RouterChannelOptions,
-  RouterConfig,
-  RouterConfigContribution,
-  RouterConfigStore,
+export type { CodeHostRunner, Interactive, InteractiveContext, RunContext, RunStats, RuntimeOutput, RuntimeRunner, ToolCall } from "./runner.ts";
+export {
+  ACCESS_PERMISSIONS,
+  type AccessPermission,
+  type CodeHostEntry,
+  type ConnectionEntry,
+  type OperatorsEntry,
+  type RepoPattern,
+  type RoleEntry,
+  type Router,
+  type RouterChannelOptions,
+  type RouterConfig,
+  type RouterConfigContribution,
+  type RouterConfigStore,
 } from "./router.ts";
 export type {
   Vault,

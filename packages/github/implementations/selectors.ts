@@ -1,22 +1,31 @@
 import * as v from "valibot";
 
-/** Who may start a run. Data, so the router can check it when a delivery arrives. */
-const authorSet = v.variant("kind", [
+/** Who may start a run, or who a role is for. Data, so the router can check it when a delivery or a request arrives. */
+const authorSet = v.union([
   v.object({ kind: v.literal("collaborators") }),
-  v.object({ kind: v.literal("team"), slug: v.string() }),
+  v.object({
+    kind: v.literal("team"),
+    slug: v.pipe(v.string(), v.regex(/^[^/\s]+\/[^/\s]+$/, "A team is named as org/team-slug, such as acme/core.")),
+  }),
   v.object({ kind: v.literal("user"), login: v.string() }),
+  v.object({ kind: v.literal("user"), id: v.pipe(v.number(), v.integer()) }),
 ]);
 export type AuthorSet = v.InferOutput<typeof authorSet>;
 
-/** Users with write access to the repo. */
+/** People with write access to the repo. */
 export const collaborators = (): AuthorSet => ({ kind: "collaborators" });
-/** Members of a team, e.g. `"acme/core"`. */
+/**
+ * Active members of a team, named as `org/team-slug`, such as `"acme/core"`.
+ * The App must be installed in the org, with the organization permission
+ * Members read.
+ */
 export const team = (slug: string): AuthorSet => ({ kind: "team", slug });
-/** One user, by login. */
-export const user = (login: string): AuthorSet => ({ kind: "user", login });
+/** One user, by login or by numeric account id. An id keeps matching after the user renames their account. */
+export const user = (user: string | number): AuthorSet =>
+  typeof user === "number" ? { kind: "user", id: user } : { kind: "user", login: user };
 
-/** Required: nothing is trusted by default. */
-const from = v.union([authorSet, v.array(authorSet)]);
+/** One author set, or a list. Nothing is trusted by default. */
+export const authorSets = v.union([authorSet, v.array(authorSet)]);
 
 /**
  * With `mention`: the label that a run started by a mention adds to the
@@ -34,7 +43,7 @@ export const issueSelector = v.object({
   mention: v.optional(v.string()),
   listen,
   labels: v.optional(v.array(v.string())),
-  from,
+  from: authorSets,
 });
 export type IssueSelector = v.InferInput<typeof issueSelector>;
 
@@ -43,7 +52,7 @@ export const issueCommentSelector = v.object({
   mention: v.optional(v.string()),
   listen,
   labels: v.optional(v.array(v.string())),
-  from,
+  from: authorSets,
 });
 export type IssueCommentSelector = v.InferInput<typeof issueCommentSelector>;
 

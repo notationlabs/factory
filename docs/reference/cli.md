@@ -1,6 +1,6 @@
 # `@notation/factory-cli`
 
-The `factory` binary manages Notation Factory hubs from a hub repository and connects subscriber repositories to a hub. Only `infra` and `repo` subcommands are implemented today.
+The `factory` binary manages Notation Factory hubs from a hub repository, connects subscriber repositories to a hub, and connects the terminal to an outpost's container instances. It has `infra`, `repo` and `container` subcommands.
 
 ## Installation
 
@@ -11,6 +11,8 @@ The `factory` binary manages Notation Factory hubs from a hub repository and con
 Hub lifecycle commands (`infra up` and `infra down`) require Bun to invoke `bun x --bun notation`.
 
 Repository commands (`repo install` and `repo status`) require GitHub CLI (`gh`) and git.
+
+Container commands (`container ssh` and `container resume`) run the command that the hub's deployer answers with. On Cloudflare that needs OpenSSH, and the `cf` CLI or `wrangler`. If the connection fails as it starts, with `ssh`'s exit code 255, the CLI tries again for up to 30 seconds, since a woken instance can take a few seconds to accept SSH.
 
 ## `factory infra`
 
@@ -31,7 +33,7 @@ factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
 
 ### `factory infra status`
 
-Calls `GET /admin/repos` and `GET /admin/deliveries` against `router` in `factory.config.ts`, printing each repository's latest deploy status, each container's latest image build, and failed deliveries from the last 7 days.
+Calls `GET /admin/repos` and `GET /admin/deliveries` against `router` in `factory.config.ts`, printing each repository's latest deploy status, each container's latest image build, and failed deliveries from the last 7 days. The router answers only the repos where a role grants `deploys:read` or `deliveries:read`, so either list may be empty.
 
 ### `factory infra replay`
 
@@ -41,11 +43,19 @@ Retries failed deliveries via `POST /admin/replay` against `router` in `factory.
 factory infra replay [<connection>/<id>]
 ```
 
-Omitting the argument replays every currently failed delivery. When naming a specific `<delivery>` that is no longer marked failed, the command exits with status `1`.
+Omitting the argument replays every currently failed delivery. When naming a specific `<delivery>` that is no longer marked failed, or that is in a repo where no role grants `deliveries:replay`, the router answers it as skipped, and the command exits with status `1`.
 
 ### `factory infra down`
 
 Destroys all deployed hub resources by invoking `bun x --bun notation destroy --pretty`.
+
+### `factory infra sign-in`
+
+Signs in to the router at `<url>` in the browser and caches the session, even when a session is already cached:
+
+```bash [Terminal]
+factory infra sign-in <url>
+```
 
 ## `factory repo`
 
@@ -63,11 +73,53 @@ factory repo install [--repo <owner/name>]
 
 Reads `gh variable get FACTORY_STATUS --repo <repo>` and prints the latest deploy status, exiting with status `1` if `state` is `"failed"`.
 
+## `factory container`
+
+Run `factory container` commands inside an outpost repository, or anywhere with `--repo`. Each call uses the admin session, and the routes are described in [Container Access](../internals/container-access.md).
+
+### `factory container ssh`
+
+```bash [Terminal]
+factory container ssh [--repo <owner/name>] [--container <name>]
+                      [--branch <branch> | --conversation <id>] [--hub <url>] [-- <cmd...>]
+```
+
+| Flag | Behavior |
+| :--- | :--- |
+| `--repo <owner/name>` | Defaults to `repo` in `.factory/config.ts`, then the `origin` remote |
+| `--container <name>` | Required when `GET /admin/serves` lists more than one container for the outpost |
+| `--branch <branch>` | Instance `worktree:<branch>` |
+| `--conversation <id>` | Instance `scratch:<id>`. Fails with `--branch` |
+| `--hub <url>` | The router URL |
+| `-- <cmd...>` | Sent as `command` in `POST /admin/shell`. The CLI exits with the remote command's exit code |
+
+Without `--branch` or `--conversation`, the CLI lists `GET /admin/instances` and asks for a number. It fails when stdin isn't a terminal.
+
+Needs `containers:ssh` on the repository.
+
+### `factory container resume`
+
+```bash [Terminal]
+factory container resume [<session>] [--repo <owner/name>] [--hub <url>]
+```
+
+`<session>` is a session ID or a URL of the form `https://<router>/s/<id>`, whose origin is the hub. The CLI uses that origin only if it is the origin of `--hub` or of `hub` in `.factory/config.ts`, or has an entry in `~/.config/notation-factory/sessions.json`, expired or not. Otherwise it fails before it calls the hub, and says to run `factory infra sign-in <origin>` if you trust it. Without `<session>`, the CLI lists the sessions from `GET /admin/sessions` that are `resumable`, newest first, with the age of each one's last run, and asks for a number.
+
+Needs `sessions:resume` on the session's repository.
+
+### Hub discovery
+
+The container commands use the first of `--hub`, then `hub` in `.factory/config.ts`, then the one hub with an unexpired cached session whose `GET /admin/serves` answers `serves: true`. A hub answers `serves: false` unless a role in its config lets the signed-in person use `containers:ssh` or `sessions:resume` on the repository. Cached hubs are asked in parallel, without opening the browser. A hub that fails to answer counts as not serving the repository. No serving hub, or more than one, is an error.
+
+### Leases
+
+The CLI runs `argv` with `env` added and inherited stdio. It counts each answer's `leaseMs` from when the answer arrives, and renews the lease at half the time left, with at least 10 seconds between attempts, and keeps retrying after a failed renewal. Renewals and the release send the lease token from the first answer in place of the admin session, so they never open the browser to sign in. If a renewal answers 410, the instance no longer has the lease. If it answers 401 or 403, the lease token expired after 24 hours or no role allows the connection any more. In each case the CLI stops renewing, sends SIGTERM to the command, says that the session was detached and why, and doesn't release the lease. It ignores SIGINT while the command runs, since the terminal sends it to the command, and passes SIGTERM and SIGHUP to the command. When the command exits, it waits for a renewal in flight, releases the lease, and exits with the command's exit code, or 128 plus the signal number.
+
 ## Config files and sessions
 
 | File | Schema |
 | :--- | :--- |
 | `factory.config.ts` | `{ router?: string; loadEnv?: string }` |
-| `.factory/config.ts` | `{ repo?: string; githubApps?: Record<string, number> }` |
+| `.factory/config.ts` | `{ repo?: string; githubApps?: Record<string, number>; hub?: string }` |
 
 Hub admin commands cache signed operator sessions (4-hour lifetime, refreshed automatically within 5 minutes of expiry via `http://127.0.0.1:47219/callback`) in `~/.config/notation-factory/sessions.json` with mode `0600`.

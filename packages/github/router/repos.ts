@@ -60,55 +60,149 @@ export const repoToken = async (
   return token;
 };
 
+/** A cached token this close to its expiry is minted again. GitHub's installation tokens last an hour. */
+const TOKEN_MARGIN_MS = 5 * 60 * 1000;
+
+type TokenEntry = { expires: number; token: Promise<string>; value?: string };
+
+const tokens = new Map<string, TokenEntry>();
+
+/** How long the router keeps a repo's or an org's installation ID. */
+const INSTALLATION_TTL_MS = 60 * 60 * 1000;
+
+const installations = new Map<string, { expires: number; id: Promise<number | undefined> }>();
+
+/** Empties the caches of installation tokens and installation IDs. For tests. */
+export const forgetTokens = () => {
+  tokens.clear();
+  installations.clear();
+};
+
+/** Drops `token` from the cache, after GitHub answers 401 to it. */
+const forgetToken = (token: string) => {
+  for (const [key, entry] of tokens) if (entry.value === token) tokens.delete(key);
+};
+
+/**
+ * The ID of the installation at `path`, such as `/repos/<repo>/installation`,
+ * or undefined if GitHub answers 404. A found ID is kept for
+ * `INSTALLATION_TTL_MS`, so a check doesn't sign a JWT and ask GitHub each
+ * time. A 404 or a failure isn't kept.
+ */
+const installationId = (auth: AppAuth, path: string, now = Date.now()) => {
+  const key = `${auth.appId}:${path}`;
+  const hit = installations.get(key);
+  if (hit && hit.expires > now) return hit.id;
+  const entry = {
+    expires: now + INSTALLATION_TTL_MS,
+    id: (async () => {
+      const response = await github("GET", path, await appJwt(auth.appId, auth.privateKey));
+      if (response.status === 404) return undefined;
+      return ((await (await ok(response, `GET ${path}`)).json()) as { id: number }).id;
+    })(),
+  };
+  installations.set(key, entry);
+  const drop = () => {
+    if (installations.get(key) === entry) installations.delete(key);
+  };
+  entry.id.then((id) => id === undefined && drop(), drop);
+  return entry.id;
+};
+
+/**
+ * A token for every repo of the installation `installation`, with only
+ * `permissions`, which the router uses itself. It is kept until 5 minutes
+ * before it expires, so checks on many repos and people share one token. A
+ * mint that fails isn't kept, and a token that GitHub answers 401 to is
+ * dropped.
+ */
+const installationToken = (
+  { appId, privateKey }: AppAuth,
+  installation: number,
+  permissions: Record<string, "read" | "write">,
+  now = Date.now(),
+) => {
+  const key = `${appId}:${installation}:${JSON.stringify(Object.entries(permissions).sort())}`;
+  const hit = tokens.get(key);
+  if (hit && hit.expires - TOKEN_MARGIN_MS > now) return hit.token;
+  const path = `/app/installations/${installation}/access_tokens`;
+  // A mint in flight is shared, so its expiry counts as unknown until GitHub answers.
+  const entry: TokenEntry = { expires: Infinity, token: Promise.resolve("") };
+  entry.token = (async () => {
+    const response = await github("POST", path, await appJwt(appId, privateKey), { body: { permissions } });
+    // GitHub answers 422 when the installation doesn't hold a permission that the token asks for.
+    if (response.status === 422 && permissions.members) {
+      throw new Error(
+        `The App's installation ${installation} doesn't have the organization permission Members read, which team() needs. Give the github.Connection permissions: { members: "read" }, deploy, and have the org's owner accept the new permission. GitHub said: ${await response.text()}`,
+      );
+    }
+    const { token, expires_at } = (await (await ok(response, `POST ${path}`)).json()) as { token: string; expires_at?: string };
+    entry.expires = expires_at ? Date.parse(expires_at) : 0;
+    entry.value = token;
+    return token;
+  })();
+  tokens.set(key, entry);
+  entry.token.catch(() => {
+    if (tokens.get(key) === entry) tokens.delete(key);
+  });
+  return entry.token;
+};
+
+/** `installationToken`, which drops the installation ID found at `path` if the mint fails, since the App may have been installed again. */
+const mintFor = (auth: AppAuth, path: string, installation: number, permissions: Record<string, "read" | "write">) =>
+  installationToken(auth, installation, permissions).catch((error: unknown) => {
+    installations.delete(`${auth.appId}:${path}`);
+    throw error;
+  });
+
+/**
+ * A token with only `permissions` for every repo of the installation that
+ * has `repo`, as `installationToken` keeps it. Only the router uses it.
+ */
+export const sharedRepoToken = async (auth: AppAuth, repo: string, permissions: Record<string, "read" | "write">) => {
+  const path = `/repos/${repo}/installation`;
+  const installation = await installationId(auth, path);
+  if (installation === undefined) throw new Error(`GitHub GET ${path} failed with status 404, so the App isn't installed on ${repo}.`);
+  return mintFor(auth, path, installation, permissions);
+};
+
+/**
+ * Whether `login` is an active member of `team`, as `org/team-slug`. A team
+ * in an org where the App isn't installed has no members that the App can
+ * see. Asking needs the App's organization permission Members read.
+ */
+export const isTeamMember = async (auth: AppAuth, team: string, login: string) => {
+  const [org = "", slug = ""] = team.split("/");
+  const found = `/orgs/${encodeURIComponent(org)}/installation`;
+  const installation = await installationId(auth, found);
+  if (installation === undefined) return false;
+  const token = await mintFor(auth, found, installation, { members: "read" });
+  const path = `/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(slug)}/memberships/${encodeURIComponent(login)}`;
+  const response = await github("GET", path, token);
+  if (response.status === 401) forgetToken(token);
+  if (response.status === 404) return false;
+  const { state } = (await (await ok(response, `GET ${path}`)).json()) as { state: string };
+  return state === "active";
+};
+
 /** Roles that let a user push to a repo. */
 export const PUSH_ROLES = new Set(["admin", "maintain", "write"]);
 
 /**
- * Each login's role on `repo`, asked of GitHub: `admin`, `maintain`,
- * `write`, `triage`, `read`, an org's custom role, or `none`.
+ * `login`'s role on `repo`, asked of GitHub: `admin`, `maintain`, `write`,
+ * `triage`, `read`, an org's custom role, or `none`.
  */
-export const roles = async (token: string, repo: string, logins: string[]) => {
-  const role = async (login: string) => {
-    const path = `/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`;
-    const response = await github("GET", path, token);
-    if (response.status === 404) return "none";
-    const { permission, role_name } = (await (await ok(response, `GET ${path}`)).json()) as {
-      permission: string;
-      role_name?: string;
-    };
-    return role_name || permission;
+export const role = async (token: string, repo: string, login: string): Promise<string> => {
+  const path = `/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`;
+  const response = await github("GET", path, token);
+  // A cached installation token that GitHub no longer takes is minted again next time.
+  if (response.status === 401) forgetToken(token);
+  if (response.status === 404) return "none";
+  const { permission, role_name } = (await (await ok(response, `GET ${path}`)).json()) as {
+    permission: string;
+    role_name?: string;
   };
-  return new Map(await Promise.all(logins.map(async (login) => [login, await role(login)] as const)));
-};
-
-/** How long `collaborators` keeps each answer. A collaborator added or removed in that time isn't noticed yet. */
-const COLLABORATOR_TTL_MS = 10 * 60 * 1000;
-
-const collaboratorCache = new Map<string, { collaborator: boolean; expires: number }>();
-
-/**
- * The logins among `logins` that are collaborators on `repo`, including org
- * members with access. It keeps each answer for `COLLABORATOR_TTL_MS`, so it
- * asks GitHub only about logins it hasn't seen recently, and only then calls
- * `token`.
- */
-export const collaborators = async (token: () => Promise<string>, repo: string, logins: string[]) => {
-  const now = Date.now();
-  for (const [key, { expires }] of collaboratorCache) if (expires <= now) collaboratorCache.delete(key);
-  const key = (login: string) => `${repo}:${login}`.toLowerCase();
-  const unknown = logins.filter((login) => !collaboratorCache.has(key(login)));
-  if (unknown.length) {
-    const t = await token();
-    await Promise.all(
-      unknown.map(async (login) => {
-        const path = `/repos/${repo}/collaborators/${encodeURIComponent(login)}`;
-        const response = await github("GET", path, t);
-        if (response.status !== 404) await ok(response, `GET ${path}`);
-        collaboratorCache.set(key(login), { collaborator: response.status === 204, expires: now + COLLABORATOR_TTL_MS });
-      }),
-    );
-  }
-  return logins.filter((login) => collaboratorCache.get(key(login))?.collaborator);
+  return role_name || permission;
 };
 
 /**
@@ -241,14 +335,26 @@ export const issueComments = async (auth: AppAuth, repo: string, issue: number) 
 /** GitHub's limit on a comment's body. */
 const MAX_COMMENT_CHARS = 65536;
 
+const CUT = "\n\n…(cut)";
+
 /**
- * Comments `body` on an issue or a pull request, as the App, or replaces the
- * body of the App's comment `replace` on it. If that comment is gone, it
- * comments anew. Resolves to the comment's id.
+ * `body`, then `footer` after a blank line, in at most `MAX_COMMENT_CHARS`.
+ * A body that is too long is cut, and the footer is kept whole.
  */
-export const comment = async (auth: AppAuth, repo: string, issue: number, body: string, replace?: number) => {
+export const commentText = (body: string, footer?: string) => {
+  const tail = footer ? `\n\n${footer}` : "";
+  const room = MAX_COMMENT_CHARS - tail.length;
+  return `${body.length > room ? `${body.slice(0, Math.max(0, room - CUT.length))}${CUT}` : body}${tail}`;
+};
+
+/**
+ * Comments `body`, then `footer`, on an issue or a pull request, as the
+ * App, or replaces the body of the App's comment `replace` on it. If that
+ * comment is gone, it comments anew. Resolves to the comment's id.
+ */
+export const comment = async (auth: AppAuth, repo: string, issue: number, body: string, replace?: number, footer?: string) => {
   const token = await repoToken(auth, repo, { issues: "write" });
-  const text = body.length > MAX_COMMENT_CHARS ? `${body.slice(0, MAX_COMMENT_CHARS - 20)}\n\n…(cut)` : body;
+  const text = commentText(body, footer);
   if (replace !== undefined) {
     const path = `/repos/${repo}/issues/comments/${replace}`;
     const response = await github("PATCH", path, token, { body: { body: text } });
@@ -260,6 +366,14 @@ export const comment = async (auth: AppAuth, repo: string, issue: number, body: 
   const path = `/repos/${repo}/issues/${issue}/comments`;
   const response = await ok(await github("POST", path, token, { body: { body: text } }), `POST ${path}`);
   return ((await response.json()) as { id: number }).id;
+};
+
+/** Deletes a comment. A comment that's gone already is no error. */
+export const deleteComment = async (auth: AppAuth, repo: string, id: number) => {
+  const token = await repoToken(auth, repo, { issues: "write" });
+  const path = `/repos/${repo}/issues/comments/${id}`;
+  const response = await github("DELETE", path, token);
+  if (response.status !== 404) await ok(response, `DELETE ${path}`);
 };
 
 /** Reacts with 👀 to a comment, or to an issue's opening post if there's no `comment`. */
@@ -293,6 +407,14 @@ export const addLabels = async (auth: AppAuth, repo: string, issue: number, labe
   const token = await repoToken(auth, repo, { issues: "write" });
   const path = `/repos/${repo}/issues/${issue}/labels`;
   await ok(await github("POST", path, token, { body: { labels } }), `POST ${path}`);
+};
+
+/** Removes a label from an issue or a pull request. A label that the issue doesn't have is no error. */
+export const removeLabel = async (auth: AppAuth, repo: string, issue: number, label: string) => {
+  const token = await repoToken(auth, repo, { issues: "write" });
+  const path = `/repos/${repo}/issues/${issue}/labels/${encodeURIComponent(label)}`;
+  const response = await github("DELETE", path, token);
+  if (response.status !== 404) await ok(response, `DELETE ${path}`);
 };
 
 const fullNames = (repos: { full_name: string }[] | undefined) => (repos ?? []).map((r) => r.full_name);

@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { RuntimeRunner } from "@notation/factory";
+import type { AgentEntry, RuntimeRunner } from "@notation/factory";
 
 /** One line of Droid's stream-json output. */
 type StreamEvent = {
@@ -12,6 +12,8 @@ type StreamEvent = {
   finalText?: string;
   message?: string;
   session_id?: string;
+  numTurns?: number;
+  num_turns?: number;
   toolName?: string;
   parameters?: unknown;
 };
@@ -47,6 +49,14 @@ const hideThinking = async (configDir: string) => {
   await writeFile(path, `${JSON.stringify({ ...current, showThinkingInMainView: true }, null, 2)}\n`);
 };
 
+/** Writes the agent's settings to a file for `--settings`, which Droid merges for that process only, and resolves to its path. */
+const settingsFile = async (agent: { id: string } & AgentEntry, dataDir: string) => {
+  const path = join(dataDir, "agents", agent.id, "settings.json");
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${JSON.stringify(agent.settings, null, 2)}\n`);
+  return path;
+};
+
 /** How the runner runs Droid. Containers import it with no packages, so it imports only Node's. */
 const droid: RuntimeRunner = {
   command: "droid",
@@ -69,23 +79,36 @@ const droid: RuntimeRunner = {
     if (typeof agent.model === "string") args.push("--model", agent.model);
     if (typeof agent.effort === "string") args.push("--reasoning-effort", agent.effort);
     args.push("--append-system-prompt", systemPrompt);
-    if (agent.settings) {
-      // `--settings` takes a file, which a run merges for that run only.
-      const path = join(dataDir, "agents", agent.id, "settings.json");
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, `${JSON.stringify(agent.settings, null, 2)}\n`);
-      args.push("--settings", path);
-    }
+    if (agent.settings) args.push("--settings", await settingsFile(agent, dataDir));
     return args;
   },
   resume: (sessionId) => ["--session-id", sessionId],
+  // Droid's interactive interface has no flags for the model or the
+  // reasoning effort, so the session keeps the ones it ran with. A person
+  // is there to answer its permission prompts.
+  interactive: async (sessionId, agent, { systemPrompt, dataDir }) => {
+    const argv = ["droid", "--resume", sessionId];
+    if (typeof agent.autonomy === "string") argv.push("--auto", agent.autonomy);
+    if (systemPrompt) argv.push("--append-system-prompt", systemPrompt);
+    if (agent.settings) argv.push("--settings", await settingsFile(agent, dataDir));
+    return { argv };
+  },
   // A run that succeeds ends with a completion event. A run that fails ends
   // with an error event instead, and exits with code 1.
   parse: (stdout) => {
     const lines = stdout.split("\n");
     for (let i = lines.length - 1; i >= 0; i--) {
       const event = parseLine(lines[i]!);
-      if (event?.type === "completion") return { result: event.finalText, sessionId: event.session_id };
+      // Droid reports no version, cost or context window. Its usage is the
+      // whole run's, not the context in use, so only the turns are kept.
+      if (event?.type === "completion") {
+        const turns = event.numTurns ?? event.num_turns;
+        return {
+          result: event.finalText,
+          sessionId: event.session_id,
+          stats: typeof turns === "number" ? { turns } : {},
+        };
+      }
       if (event?.type === "error") return { result: event.message, isError: true, sessionId: event.session_id };
     }
     return undefined;

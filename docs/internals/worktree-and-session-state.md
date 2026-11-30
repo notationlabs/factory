@@ -65,4 +65,6 @@ Each save uploads that file and a gzip tarball of the transcript files to `sessi
 
 A new session's ID first appears in the CLI's output, so the runner reads it with the runtime's `session` function. Until then, saves during the run upload only the worktree.
 
+A resumed session is saved the same way, every `SAVE_INTERVAL_MS` while someone has it open with `factory container resume`, and again when they disconnect. See [Container Access](./container-access.md).
+
 Saves during a run keep the `seen` hashes from before the run. If the run is lost, the next run treats the lost run's messages as new and handles them again.

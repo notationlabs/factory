@@ -1,9 +1,12 @@
-import type { Run } from "@notation/factory/router";
+import type { ShellRefusal } from "@notation/factory";
+import type { Attach, AttachResult, Run } from "@notation/factory/router";
 
 /** What an outpost Worker calls on the hub's deployer, over its service binding. */
 export type DeployerService = {
   /** Whether `signature` is the deployer's signature of a run for the outpost Worker `worker`. */
   verifyRun(worker: string, timestamp: string, body: string, signature: string): Promise<boolean>;
+  /** Whether `signature` is the deployer's signature of a request to `path` of the outpost Worker `worker`, other than a run. */
+  verifyRequest(worker: string, path: string, timestamp: string, body: string, signature: string): Promise<boolean>;
   /** The secrets of the accounts of `runtimes`, and the outpost secrets that allow `repo`, by the env var names that containers read them as. */
   credentials(runtimes: string[], repo: string): Promise<Record<string, string>>;
   /** The source of the hub's runner module at `path`, such as `runtimes/claude.ts`, or null if it has none. */
@@ -13,8 +16,40 @@ export type DeployerService = {
   putState(container: string, key: string, body: ReadableStream | null, length: number): Promise<void>;
 };
 
-/** The headers that the deployer signs a run with. */
-export const RUN_HEADERS = { timestamp: "x-factory-timestamp", signature: "x-factory-signature" } as const;
+/** The headers that the deployer signs its requests to an outpost Worker with, runs and the others alike. */
+export const OUTPOST_HEADERS = { timestamp: "x-factory-timestamp", signature: "x-factory-signature" } as const;
+
+/** How long a connection's lease keeps an instance awake, unless the CLI asks again. */
+export const LEASE_MS = 5 * 60 * 1000;
+
+/** The outpost Worker's answer to `POST /instances`: each instance that has taken a run, and whether its container runs now. */
+export type OutpostInstances = { instances: { name: string; running: boolean }[] };
+
+/**
+ * What the deployer posts to an outpost Worker's `POST /shell`. The
+ * instance's Durable Object adds the worktree, the lease's length and the
+ * credentials to `attach`, and posts it to the runner. `renew` asks to renew
+ * `lease`, which the runner must still have.
+ */
+export type OutpostShell = {
+  name: string;
+  container: string;
+  lease: string;
+  renew?: boolean;
+  runtimes: string[];
+  attach: Omit<Attach, "lease" | "renew" | "ms" | "env" | "worktree" | "conversation">;
+};
+
+/**
+ * The outpost Worker's answer to `POST /shell`: the instance's Durable
+ * Object ID, and the runner's answer. `lapsed` answers a renewal of a lease
+ * that the runner no longer has, and a `ShellRefusal` passes on the runner's
+ * 409 or 422.
+ */
+export type OutpostShellResult = { id: string; answer: AttachResult } | { lapsed: true } | ShellRefusal;
+
+/** What the deployer posts to an outpost Worker's `POST /release`. */
+export type OutpostRelease = { name: string; lease: string };
 
 /** The router Worker's entrypoint that outpost Workers bind to reach the hub's services. */
 export const SERVICE_GATEWAY = "ServiceGateway";
@@ -25,10 +60,19 @@ export const CONTAINER_CLASS = "OutpostContainer";
 /**
  * The name of the Durable Object that takes `run`, which has its own
  * container: one for each branch worktree, and one for each conversation's
- * scratch worktree. Runs in the same worktree queue in its container.
+ * scratch worktree. Runs in the same worktree queue in its container. It is
+ * `instanceName` of `@notation/factory/router`, copied so that the outpost
+ * Worker's bundle takes only types from the router.
  */
 export const instanceName = (run: Pick<Run, "worktree" | "conversation">) =>
   run.worktree ? `worktree:${run.worktree.branch}` : `scratch:${run.conversation.id}`;
+
+/** The worktree of an instance name, as an `Attach` names it. Undefined if it isn't an instance name. */
+export const instanceWorktree = (name: string): Pick<Attach, "worktree" | "conversation"> | undefined => {
+  if (name.startsWith("worktree:") && name.length > "worktree:".length) return { worktree: { branch: name.slice("worktree:".length) } };
+  if (name.startsWith("scratch:") && name.length > "scratch:".length) return { conversation: name.slice("scratch:".length) };
+  return undefined;
+};
 
 /**
  * The name of the Durable Object whose id keys the state store of every
@@ -37,7 +81,7 @@ export const instanceName = (run: Pick<Run, "worktree" | "conversation">) =>
  */
 export const STATE_INSTANCE = "outpost";
 
-/** How long a run waits for a free container instance before it fails. GitHub's clone token in the run lasts an hour. */
+/** How long a run waits for a free container instance before it fails. */
 export const CAPACITY_WAIT_MS = 30 * 60 * 1000;
 
 /** How long a run waits between tries to get a container instance. */
@@ -64,6 +108,10 @@ export const capacityNotice = (container: string, maxInstances: number) =>
 /** What a run that found no free container instance in time posts. */
 export const capacityFailure = (container: string, maxInstances: number) =>
   `The container \`${container}\` had no free instance for ${CAPACITY_WAIT_MS / 60_000} minutes, so this run didn't start. It runs at most ${maxInstances} at once (\`maxInstances\` on the deployer). Mention the agent again to try again.`;
+
+/** Why a shell or resume couldn't wake an instance. */
+export const shellCapacityFailure = (container: string, maxInstances: number) =>
+  `The container \`${container}\` is already running its maximum of ${maxInstances} instances, one for each worktree, or Cloudflare may still be provisioning it. Try again when an instance sleeps, or raise \`maxInstances\` on the deployer.`;
 
 /** Resolves as `promise` does, or rejects with `reason` once `ms` have passed. */
 export const within = async <T>(promise: Promise<T>, ms: number, reason: string) => {

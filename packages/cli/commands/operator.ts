@@ -103,33 +103,91 @@ const signIn = async (router: string): Promise<SessionResult> => {
   }
 };
 
+const usable = (cached: SessionResult | undefined, now: number) => cached !== undefined && cached.expires - EXPIRY_MARGIN_MS > now;
+
 /** The admin session for the hub at `router`: the cached one if it's still good, or a new one. */
 const session = async (router: string) => {
   const { origin } = new URL(router);
   const cached = (await readSessions())[origin];
-  if (cached && cached.expires - EXPIRY_MARGIN_MS > Date.now()) return cached.session;
+  if (usable(cached, Date.now())) return cached!.session;
   const fresh = await signIn(router);
   await saveSession(origin, fresh);
   return fresh.session;
 };
 
-/** Calls an admin route of the hub at `router`. A refused session is dropped, and the operator signs in again once. */
-export const admin = async <T>(router: string, method: string, path: string, body?: unknown): Promise<T> => {
-  const call = async () =>
-    fetch(new URL(path, router), {
-      method,
-      headers: {
-        authorization: `Bearer ${await session(router)}`,
-        ...(body !== undefined && { "content-type": "application/json" }),
-      },
-      ...(body !== undefined && { body: JSON.stringify(body) }),
-    });
-  let response = await call();
-  if (response.status === 401) {
-    await saveSession(new URL(router).origin, undefined);
-    response = await call();
+/** Signs in to the hub at `router` in the browser, even if a session is cached, and caches the new session. */
+export const signInTo = async (router: string) => {
+  if (!URL.canParse(router)) throw new Error(`${router} isn't a URL. Give the URL of the hub's router.`);
+  const fresh = await signIn(router);
+  await saveSession(new URL(router).origin, fresh);
+};
+
+/** The origins of the hubs that have a cached session which is still good. */
+export const signedInHubs = async () => {
+  const now = Date.now();
+  return Object.entries(await readSessions())
+    .filter(([, cached]) => usable(cached, now))
+    .map(([origin]) => origin);
+};
+
+/** The origins of the hubs that have a cached session, whether or not it has expired. */
+export const knownHubs = async () => Object.keys(await readSessions());
+
+/** An admin route's refusal, with the status the hub answered. */
+export class HubError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
   }
+}
+
+const call = (router: string, method: string, path: string, bearer: string, body?: unknown) =>
+  fetch(new URL(path, router), {
+    method,
+    headers: {
+      authorization: `Bearer ${bearer}`,
+      ...(body !== undefined && { "content-type": "application/json" }),
+    },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
+  });
+
+const answer = async <T>(response: Response, method: string, path: string): Promise<T> => {
   const result = (await response.json().catch(() => ({}))) as T & { error?: string };
-  if (!response.ok) throw new Error(`The hub's ${method} ${path} failed: ${result.error ?? `status ${response.status}`}`);
+  if (!response.ok) throw new HubError(`The hub's ${method} ${path} failed: ${result.error ?? `status ${response.status}`}`, response.status);
   return result;
 };
+
+/**
+ * Calls an admin route of the hub at `router`. A refused session is dropped,
+ * and the person signs in again once. Throws a `HubError` if the hub refuses
+ * the call.
+ */
+export const admin = async <T>(router: string, method: string, path: string, body?: unknown): Promise<T> => {
+  let response = await call(router, method, path, await session(router), body);
+  if (response.status === 401) {
+    await saveSession(new URL(router).origin, undefined);
+    response = await call(router, method, path, await session(router), body);
+  }
+  return answer<T>(response, method, path);
+};
+
+/**
+ * Calls an admin route with the cached session only, and never opens the
+ * browser to sign in. Throws a `HubError` with status 401 if no session is
+ * cached for the hub.
+ */
+export const adminIfSignedIn = async <T>(router: string, method: string, path: string, body?: unknown): Promise<T> => {
+  const cached = (await readSessions())[new URL(router).origin];
+  if (!usable(cached, Date.now())) throw new HubError(`You aren't signed in to ${new URL(router).origin}.`, 401);
+  return answer<T>(await call(router, method, path, cached!.session, body), method, path);
+};
+
+/**
+ * Calls a renewal or release route with a lease token in place of the admin
+ * session, so that it never opens the browser to sign in. Throws a
+ * `HubError` if the hub refuses the call.
+ */
+export const withLeaseToken = async <T>(router: string, method: string, path: string, token: string, body: unknown): Promise<T> =>
+  answer<T>(await call(router, method, path, token, body), method, path);

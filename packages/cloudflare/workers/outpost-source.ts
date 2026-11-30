@@ -1,6 +1,15 @@
 import type { OutpostConfig } from "@notation/factory/router";
 import { CONTAINER_CLASS, SERVICE_GATEWAY } from "./outpost-api.ts";
-import type { OutpostSettings } from "./outpost-settings.ts";
+import type { AuthorizedKey, OutpostSettings } from "./outpost-settings.ts";
+
+/**
+ * The SSH settings of an outpost Worker's container in its `wrangler.json`.
+ * Without keys, SSH stays off.
+ */
+export const sshConfig = (keys: AuthorizedKey[] = []) =>
+  keys.length
+    ? { ssh: { enabled: true }, authorized_keys: keys.map(({ name, publicKey }) => ({ name, public_key: publicKey })) }
+    : {};
 
 /** A runtime's account, as the deployer binds it. `setup` is the script that installs the runtime's CLI. */
 export type RuntimeAccount = { setup?: string };
@@ -9,7 +18,8 @@ export type RuntimeAccount = { setup?: string };
  * The layers the deployer adds to the end of every container's Dockerfile:
  * bun, which runs the runner, git, earlyoom if the image has apt-get, the
  * container's runtimes' setups as root, and a user other than root who owns
- * `/data`. The runner runs without earlyoom if the image doesn't have it.
+ * `/data`, whom the entrypoint becomes. The runner runs without earlyoom if
+ * the image doesn't have it.
  */
 const factoryLayers = (runtimes: number) => `
 
@@ -29,11 +39,12 @@ ${
 RUN for setup in /tmp/factory-runtimes/*.sh; do sh "$setup"; done \\
  && rm -rf /tmp/factory-runtimes`
 }
-# Claude Code refuses --dangerously-skip-permissions as root.
+# Claude Code refuses --dangerously-skip-permissions as root, so the
+# entrypoint starts as root, lowers its OOM score and becomes factory.
 RUN { id -u factory >/dev/null 2>&1 || useradd --create-home --home-dir /data/home --shell /bin/bash factory; } \\
  && mkdir -p /data/home \\
  && chown -R factory:factory /data
-USER factory
+USER root
 ENV HOME=/data/home
 WORKDIR /data/home
 EXPOSE 8080
@@ -140,6 +151,7 @@ export const wranglerConfig = (
         max_instances: settings.maxInstances,
         instance_type: instanceType(container),
         ...(settings.regions && { constraints: { regions: settings.regions } }),
+        ...sshConfig(settings.authorizedKeys),
       },
     ],
     durable_objects: { bindings: [{ name: "OUTPOSTS", class_name: CONTAINER_CLASS }] },

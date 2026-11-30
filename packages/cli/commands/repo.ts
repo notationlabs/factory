@@ -28,7 +28,7 @@ const gh = async <T>(path: string) =>
   JSON.parse(await output("gh", ["api", path])) as T;
 
 /** The outpost's directory: this one if it has `.factory/infra.ts`, otherwise the root of its git repo. */
-const outpostDir = async () => {
+export const outpostDir = async () => {
   if (existsSync(join(process.cwd(), ".factory", "infra.ts"))) {
     return process.cwd();
   }
@@ -40,14 +40,14 @@ const outpostDir = async () => {
 };
 
 /** The outpost's `.factory/config.ts`. */
-const outpostConfig = (dir: string) => loadConfig<OutpostCliConfig>(join(dir, ".factory", "config.ts"));
+export const outpostConfig = (dir: string) => loadConfig<OutpostCliConfig>(join(dir, ".factory", "config.ts"));
 
 /**
  * The outpost's repo: `given`, then `repo` in `.factory/config.ts`, then the
  * `origin` remote. The remote only names the outpost's repo when the outpost
  * is at the root of the git repo.
  */
-const outpostRepo = async (dir: string, given?: string) => {
+export const outpostRepo = async (dir: string, given?: string) => {
   const repo = given ?? (await outpostConfig(dir)).repo;
   if (repo) return repo;
   const root = await output("git", ["rev-parse", "--show-toplevel"], dir);

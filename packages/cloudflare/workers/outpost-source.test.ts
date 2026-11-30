@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { imageSource, instanceType, wranglerConfig } from "./outpost-source.ts";
+import * as v from "valibot";
+import { AuthorizedKeySchema } from "./outpost-settings.ts";
+import { imageSource, instanceType, sshConfig, wranglerConfig } from "./outpost-source.ts";
 
 const DOCKERFILE = "FROM oven/bun:1-debian\nRUN apt-get install -y git\n";
 const accounts = { claude: { setup: "install claude\n" }, droid: { setup: "install droid\n" } };
@@ -8,7 +10,7 @@ const container = { runtimes: ["claude"], policies: [], files: {} };
 
 /** The lines of Factory's layers, in order, as a pattern. */
 const LAYERS =
-  /USER root\nCOPY --from=oven\/bun:1-debian \/usr\/local\/bin\/bun \/usr\/local\/bin\/bun\n[\s\S]*RUN command -v earlyoom [\s\S]*apt-get install -y --no-install-recommends earlyoom[\s\S]*COPY factory-runtimes \/tmp\/factory-runtimes\n[\s\S]*useradd[\s\S]*USER factory\nENV HOME=\/data\/home\nWORKDIR \/data\/home\n/;
+  /USER root\nCOPY --from=oven\/bun:1-debian \/usr\/local\/bin\/bun \/usr\/local\/bin\/bun\n[\s\S]*RUN command -v earlyoom [\s\S]*apt-get install -y --no-install-recommends earlyoom[\s\S]*COPY factory-runtimes \/tmp\/factory-runtimes\n[\s\S]*useradd[\s\S]*USER root\nENV HOME=\/data\/home\nWORKDIR \/data\/home\n/;
 
 test("a container with no image gets the default Dockerfile, with Factory's layers and its runtimes' setups", () => {
   const { source, image, context } = imageSource(container, {}, accounts, DOCKERFILE);
@@ -24,7 +26,7 @@ test("a container with no runtimes gets Factory's layers with no setups", () => 
   const { source } = imageSource({ ...container, runtimes: [] }, {}, accounts, DOCKERFILE);
   assert.match(source.Dockerfile!, /lists no runtimes/);
   assert.doesNotMatch(source.Dockerfile!, /factory-runtimes/);
-  assert.match(source.Dockerfile!, /USER factory\n/);
+  assert.match(source.Dockerfile!, /useradd[\s\S]*USER root\n/);
 });
 
 test("a container with its own image gets its Dockerfile, with Factory's layers, and the setups in its .factory context", () => {
@@ -104,4 +106,19 @@ test("a container with a custom size under Cloudflare's minimum fails its deploy
     () => instanceType({ ...container, instanceType: { vcpu: 1, memoryMib: 128, diskMb: 4000 } }),
     /memoryMib 256, and the container asks for 128/,
   );
+});
+
+test("SSH is on only with authorized keys, which wrangler.json takes as name and public_key", () => {
+  assert.deepEqual(sshConfig(), {});
+  assert.deepEqual(sshConfig([{ name: "alice", publicKey: "ssh-ed25519 AAAAC3Nz alice@laptop" }]), {
+    ssh: { enabled: true },
+    authorized_keys: [{ name: "alice", public_key: "ssh-ed25519 AAAAC3Nz alice@laptop" }],
+  });
+});
+
+test("an authorized key must be an ssh-ed25519 key", () => {
+  assert.ok(v.safeParse(AuthorizedKeySchema, { name: "alice", publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC0chNcj alice" }).success);
+  const rsa = v.safeParse(AuthorizedKeySchema, { name: "bob", publicKey: "ssh-rsa AAAAB3NzaC1yc2E bob" });
+  assert.ok(!rsa.success);
+  assert.match(rsa.issues[0].message, /ssh-ed25519/);
 });

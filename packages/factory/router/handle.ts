@@ -1,11 +1,12 @@
+import type { Instance, ReleaseRequest, ShellAccess, ShellRefusal, ShellRequest } from "../contracts/hub.ts";
 import type { OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
-import type { RepoPattern, RouterConfig } from "../contracts/router.ts";
+import type { AccessPermission, RepoPattern, RouterConfig } from "../contracts/router.ts";
 import { allowsRepo } from "../lib/repos.ts";
+import { allowedRepos, granted } from "./access.ts";
 import {
   type ContainerBuild,
   type DeliveriesResult,
   type DeployLog,
-  isOperator,
   type ReplayRequest,
   type ReplayResult,
   type ReposResult,
@@ -54,15 +55,18 @@ import {
   type MessagesResult,
   type Relay,
   type RelayResult,
+  type ReplyTicket,
   REPLY_TTL_MS,
   type RestartTicket,
   type Run,
+  type RunReport,
   type RunResult,
   signMessage,
   signRestart,
   signTicket,
   signTokenTicket,
   type TokenRequest,
+  type TokenResult,
   type Tokens,
   verifyBuildReport,
   verifyMessage,
@@ -70,6 +74,17 @@ import {
   verifyTicket,
   verifyTokenTicket,
 } from "./run.ts";
+import { containerRoutes, sessionPage } from "./containers.ts";
+import { replyFooter } from "./footer.ts";
+import {
+  assignSession,
+  instanceName,
+  noteRuntimeSession,
+  SESSION_PATH,
+  type SessionRecord,
+  type SessionStore,
+  sessionUrl,
+} from "./sessions.ts";
 import { SYNC_HEADER, verifySync } from "./sync.ts";
 
 /** The KV key that the deployer stores a repo's outpost config under. `repo` is `owner/name`. */
@@ -92,6 +107,8 @@ export type RouterStore = {
   inbox: Inbox;
   /** Where the router keeps each repo's last deploy. Without it, operators can't list deploys. */
   deploys?: DeployLog;
+  /** Where the router keeps each session's record, by its session ID. Without it, runs get no session ID, and replies no footer. */
+  sessions?: SessionStore;
   /**
    * Deploys each change with `redeployRepo`, one at a time, until all are
    * done, without the time limit of a request. A new call replaces the
@@ -111,6 +128,19 @@ export type RemoteDeployer = {
   worktree(repo: string, trigger: string, payload: unknown): Promise<string | undefined>;
   /** Hands `run` to its container, which queues it. Throws if the container refuses it or doesn't answer. */
   run(run: Run): Promise<RunResult>;
+  /** The container's instances that have taken a run. */
+  instances?(repo: string, container: string): Promise<Instance[]>;
+  /**
+   * Wakes the instance, restores its worktree, keeps it awake for
+   * `leaseMs`, and says how to connect. With `session`, it also restores
+   * the session's transcript, and holds the worktree until the lease ends.
+   * Resolves to "lapsed" for a renewal of a lease that the instance no
+   * longer has, and to a `ShellRefusal` when the instance refuses the
+   * connection. Throws with a message for the person if it can't.
+   */
+  shell?(request: ShellRequest): Promise<ShellAccess | ShellRefusal | "lapsed">;
+  /** Ends a lease that `shell` gave. A resumed session's worktree and transcript are saved first. */
+  release?(request: ReleaseRequest): Promise<void>;
 };
 
 /** The name of the check that shows the build of a container's image, such as `factory/build dev`. */
@@ -183,7 +213,6 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
     if (!listens(outpost, trigger, entry.provider, name, delivery)) continue;
     const author = await channel.match(trigger.match, delivery, selectors);
     if (!author) continue;
-    // Team checks need a call to the platform, which the router doesn't make yet.
     if (author.result !== "allowed") {
       matches.push({ trigger: id, author });
       continue;
@@ -239,7 +268,8 @@ const selectorsOf = (outpost: OutpostConfig, provider: string, delivery: Deliver
  * 1. Reads the repo's outpost config as it is now.
  * 2. Has the channel show on the delivery's post that a run is starting,
  *    once. It passes the channel the selectors of the delivery's triggers,
- *    as the outpost has them now.
+ *    and of all the outpost's triggers on the provider, as the outpost has
+ *    them now.
  *    Then it dispatches each due trigger with new tokens.
  * 3. A dispatch whose container's first image build hasn't finished waits
  *    for it. See `waitForBuild`. It isn't tried again while the deploy log
@@ -262,7 +292,8 @@ export const advance = async (record: DeliveryRecord, store: RouterStore, now = 
         const trigger = outpost?.triggers?.[d.trigger];
         return trigger ? [trigger.match] : [];
       });
-      await channel.acknowledge(record.delivery, selectors).catch((error) =>
+      const all = outpost ? selectorsOf(outpost, entry.provider, record.delivery) : [];
+      await channel.acknowledge(record.delivery, selectors, all).catch((error) =>
         console.error(JSON.stringify({ delivery: record.id, state: "acknowledge failed", error: message(error) })),
       );
       record.acknowledged = true;
@@ -419,8 +450,8 @@ const codeHostChannel = (store: RouterStore) => {
   return { provider: codeHost.provider, channel: channels(store).find((c) => c.key === key)?.channel };
 };
 
-/** Has the code host's channel mint a token for each of the container's code host policies. */
-const mintTokens = async (store: RouterStore, outpost: OutpostConfig, repo: string, container: string) => {
+/** Has the code host's channel mint a token for each of the container's code host policies, and a read-only token for the clone. */
+export const mintTokens = async (store: RouterStore, outpost: OutpostConfig, repo: string, container: string): Promise<TokenResult> => {
   const codeHost = codeHostChannel(store);
   if (!codeHost?.channel) throw new Error("The hub has no code host whose channel mints tokens.");
   const entry = outpost.containers[container];
@@ -435,7 +466,30 @@ const mintTokens = async (store: RouterStore, outpost: OutpostConfig, repo: stri
     const permissions = policyEntry.permissions as Record<string, "read" | "write">;
     tokens.push({ policy, repo: target, token: await codeHost.channel.token(target, permissions) });
   }
-  return tokens;
+  return { tokens, cloneToken: await codeHost.channel.token(repo, { contents: "read" }) };
+};
+
+/**
+ * The session ID of the agent in the conversation, and where the run goes,
+ * if the store keeps sessions. A store that fails only costs the run its
+ * footer.
+ */
+const sessionOf = async (
+  store: RouterStore,
+  repo: string,
+  conversation: string,
+  agent: string,
+  container: string,
+  worktree: Run["worktree"],
+) => {
+  if (!store.sessions) return undefined;
+  try {
+    const place = { container, instance: instanceName(conversation, worktree) };
+    return { id: (await assignSession(store.sessions, { repo, conversation, agent }, place)).id, ...place };
+  } catch (error) {
+    console.error(JSON.stringify({ repo, conversation, agent, state: "session failed", error: message(error) }));
+    return undefined;
+  }
 };
 
 /**
@@ -443,14 +497,17 @@ const mintTokens = async (store: RouterStore, outpost: OutpostConfig, repo: stri
  * if its first image build hasn't finished. Throws if the run can't start.
  * 1. Checks that the outpost still has the trigger, and that it still
  *    matches the delivery and its author. Has the delivery's channel name
- *    the conversation, and signs a ticket for reading and replying to its
- *    thread, and for the run's heartbeats. The run's first reply replaces
- *    the thread's waiting message, if there is one.
+ *    the conversation.
  * 2. Has the deployer call the trigger's worktree function, if it has one.
- * 3. Has the code host's channel mint a read-only token for the clone, and a
+ * 3. Gives the agent's session in the conversation its session ID, or
+ *    keeps the one it has, and records the run's container and instance.
+ *    Signs a ticket for reading and replying to the thread, and for the
+ *    run's heartbeats, which names the session. The run's first reply
+ *    replaces the thread's waiting message, if there is one.
+ * 4. Has the code host's channel mint a read-only token for the clone, and a
  *    token for each of the container's code host policies. Signs a ticket
  *    for new tokens.
- * 4. Hands the run to the deployer.
+ * 5. Hands the run to the deployer.
  */
 const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undefined> => {
   const { delivery, outpost } = d;
@@ -466,19 +523,12 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
   }
   const conversation = await d.channel.conversation(delivery, { selector: trigger.match, agent: trigger.agent });
   d.dispatch.thread = conversation.thread;
-  const ticket = { connection: d.key, thread: conversation.thread, delivery: d.id, run: runId, expires: Date.now() + REPLY_TTL_MS };
-  const rootKey = await store.rootKey();
-  const signature = await signTicket(rootKey, ticket);
-  const reply: Run["reply"] = { url: `${d.origin}/relay`, ticket, signature, heartbeat: `${d.origin}/heartbeat` };
-  if (waiting) reply.message = { id: waiting, signature: await signMessage(rootKey, signature, waiting) };
   const { deployer } = store;
   if (!deployer) throw new Error("The hub has no deployer.");
   const container = outpost.containers[trigger.container];
   const agent = outpost.agents[trigger.agent];
   if (!container) throw new Error(`The outpost has no container ${trigger.container}.`);
   if (!agent) throw new Error(`The outpost has no agent ${trigger.agent}.`);
-  const codeHost = codeHostChannel(store);
-  if (!codeHost?.channel) throw new Error("The hub has no code host whose channel mints tokens.");
 
   let worktree: Run["worktree"];
   if (trigger.worktree) {
@@ -491,7 +541,21 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
     }
   }
 
-  const tokens = await mintTokens(store, outpost, repo, trigger.container);
+  const session = await sessionOf(store, repo, conversation.id, trigger.agent, trigger.container, worktree);
+  const ticket: ReplyTicket = {
+    connection: d.key,
+    thread: conversation.thread,
+    delivery: d.id,
+    run: runId,
+    ...(session && { session: session.id, container: session.container, instance: session.instance }),
+    expires: Date.now() + REPLY_TTL_MS,
+  };
+  const rootKey = await store.rootKey();
+  const signature = await signTicket(rootKey, ticket);
+  const reply: Run["reply"] = { url: `${d.origin}/relay`, ticket, signature, heartbeat: `${d.origin}/heartbeat` };
+  if (waiting) reply.message = { id: waiting, signature: await signMessage(rootKey, signature, waiting) };
+
+  const { tokens, cloneToken } = await mintTokens(store, outpost, repo, trigger.container);
   const tokenTicket = { repo, container: trigger.container, expires: Date.now() + REPLY_TTL_MS };
   const refresh = { url: `${d.origin}/tokens`, ticket: tokenTicket, signature: await signTokenTicket(rootKey, tokenTicket) };
 
@@ -511,7 +575,7 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
       ...(conversation.context && { context: conversation.context }),
     },
     ...(worktree && { worktree }),
-    cloneToken: await codeHost.channel.token(repo, { contents: "read" }),
+    cloneToken,
     tokens,
     refresh,
     reply,
@@ -563,12 +627,21 @@ const answered = (channel: RemoteChannel, delivery: Delivery<unknown>, run: stri
  *    message, if a heartbeat started watching the run. A run that stops
  *    before its next heartbeat then still has its last reply replaced by
  *    the lost notice.
+ * 4. With `silent`, posts nothing and deletes `message`, which holds the
+ *    run's progress or the router's waiting message. If the channel can't
+ *    delete it, it replaces it with `SILENT_NOTE`.
+ * 5. With `done`, for a ticket that names a session, notes the runtime's
+ *    session ID that the report has in the session's record, if the record
+ *    still has the ticket's container and instance. If the relay has a
+ *    report, it has the channel add the footer to the end of the reply,
+ *    unless it's silent. The footer shows the ticket's container and
+ *    instance. A skipped run's note has no report.
  */
 const relay = async (request: Request, store: RouterStore) => {
   const found = await ticketed<Relay>(request, store);
   if (found instanceof Response) return found;
   const { body, rootKey, channel } = found;
-  const { ticket, signature, text, message, done } = body;
+  const { ticket, signature, text, message, done, silent } = body;
   const { delivery, run } = ticket;
   if (typeof text !== "string") return json(400, { error: "the body needs text" });
   if (message !== undefined && (typeof message?.id !== "string" || typeof message.signature !== "string")) {
@@ -582,7 +655,13 @@ const relay = async (request: Request, store: RouterStore) => {
   if (named && isLost(record, run)) {
     return json(409, { error: "the router marked the run lost", lost: true });
   }
-  const id = await channel.reply(ticket.thread, text, message?.id);
+  const session = done === true ? await sessionRecord(store, ticket, body.report) : undefined;
+  const reported = body.report !== null && typeof body.report === "object";
+  const footer = session && reported && silent !== true ? await footerOf(store, session, body.report, record, run, new URL(request.url).origin) : undefined;
+  const id =
+    silent === true
+      ? await removeReply(channel, ticket.thread, message?.id, run)
+      : await channel.reply(ticket.thread, text, message?.id, footer);
   const beat = done === true ? { done: true } : typeof id === "string" ? { message: id, reply: true } : undefined;
   if (named && beat) {
     // The reply is posted, so answer 200 even if the heartbeat or the answered call fails.
@@ -594,6 +673,72 @@ const relay = async (request: Request, store: RouterStore) => {
   const result: RelayResult = { ok: true };
   if (typeof id === "string") result.message = { id, signature: await signMessage(rootKey, signature, id) };
   return json(200, result);
+};
+
+/**
+ * The ticket's session, at the container and instance that the run was
+ * dispatched to, for the footer. The record notes the runtime's session ID
+ * from the run's report, unless a later dispatch moved the session to
+ * another instance. A store that fails only costs the reply its footer.
+ */
+const sessionRecord = async (store: RouterStore, ticket: ReplyTicket, report: RunReport | undefined): Promise<SessionRecord | undefined> => {
+  const { session: id, container, instance } = ticket;
+  if (!store.sessions || typeof id !== "string" || typeof container !== "string" || typeof instance !== "string") return undefined;
+  const runtimeSession = typeof report?.sessionId === "string" ? report.sessionId : undefined;
+  try {
+    const record = await noteRuntimeSession(store.sessions, id, runtimeSession, { container, instance });
+    return record && { ...record, container, instance };
+  } catch (error) {
+    console.error(JSON.stringify({ session: id, state: "session failed", error: message(error) }));
+    return undefined;
+  }
+};
+
+/**
+ * The footer of a run's last reply. The agent's model and effort come from
+ * the outpost config as it is now, and its mention from the selector of the
+ * run's trigger.
+ */
+const footerOf = async (
+  store: RouterStore,
+  session: SessionRecord,
+  report: RunReport | undefined,
+  record: DeliveryRecord | undefined,
+  run: string | undefined,
+  origin: string,
+) => {
+  const outpost = await store.outpost(session.repo).catch(() => undefined);
+  const trigger = record?.dispatches.find((d) => d.run === run)?.trigger;
+  const selector = trigger ? outpost?.triggers?.[trigger]?.match : undefined;
+  const mention = (selector as { mention?: unknown } | undefined)?.mention;
+  const resume = granted(store.config.operators, "sessions:resume", session.repo);
+  const ssh = granted(store.config.operators, "containers:ssh", session.repo);
+  return replyFooter({
+    session,
+    agent: outpost?.agents?.[session.agent],
+    ...(typeof mention === "string" && { mention }),
+    ...(report && typeof report === "object" && { report }),
+    ...(resume && { resume: sessionUrl(origin, session.id) }),
+    ...(ssh && { ssh: { container: Object.keys(outpost?.containers ?? {}).length > 1 } }),
+  });
+};
+
+/** What replaces a silent run's message on a channel that can't delete it. */
+const SILENT_NOTE = "> The agent read these messages and had nothing to add.";
+
+/**
+ * Deletes a silent run's message, if it has one. If the channel can't, it
+ * replaces it with `SILENT_NOTE` and resolves to its id.
+ */
+const removeReply = async (channel: RemoteChannel, thread: unknown, posted: string | undefined, run: unknown) => {
+  if (posted === undefined) return undefined;
+  try {
+    await channel.remove(thread, posted);
+    return undefined;
+  } catch (error) {
+    console.error(JSON.stringify({ run, state: "remove failed", error: message(error) }));
+    return channel.reply(thread, SILENT_NOTE, posted);
+  }
 };
 
 /**
@@ -642,7 +787,8 @@ const heartbeat = async (request: Request, store: RouterStore) => {
 
 /**
  * Mints a container's policy tokens again, if the router signed the
- * ticket. The tokens follow the outpost config that the repo has now.
+ * ticket. The tokens follow the outpost config that the repo has now. If
+ * the request sets `clone`, it also mints a read-only token for the clone.
  */
 const tokens = async (request: Request, store: RouterStore) => {
   let body: TokenRequest;
@@ -660,7 +806,8 @@ const tokens = async (request: Request, store: RouterStore) => {
   if (!outpost) return json(404, { error: `${ticket.repo} has no outpost` });
   if (!outpost.containers[ticket.container]) return json(404, { error: `the outpost has no container ${ticket.container}` });
   try {
-    return json(200, await mintTokens(store, outpost, ticket.repo, ticket.container));
+    const minted = await mintTokens(store, outpost, ticket.repo, ticket.container);
+    return json(200, body.clone ? minted : minted.tokens);
   } catch (error) {
     return json(502, { error: message(error) });
   }
@@ -873,11 +1020,11 @@ const sync = async (request: Request, store: RouterStore) => {
   return json(failed ? 502 : 200, { connections: results });
 };
 
-const escapeHtml = (text: string) =>
+export const escapeHtml = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
 /** A page for a person's browser, with one paragraph of text. */
-const page = (status: number, text: string) =>
+export const page = (status: number, text: string) =>
   new Response(`<!doctype html><meta charset="utf-8"><title>Notation Factory</title><p>${escapeHtml(text)}</p>`, {
     status,
     headers: { "content-type": "text/html; charset=utf-8" },
@@ -979,11 +1126,11 @@ const readJson = async <T>(request: Request): Promise<T | Response> => {
   return json(400, { error: "the body isn't a JSON object" });
 };
 
-/** The channel that signs operators in, for an operator auth that signs in through a connection's platform. */
-const signInChannel = (store: RouterStore) => {
+/** The channel that signs people in, for an operator auth that signs in through a connection's platform. */
+export const signInChannel = (store: RouterStore) => {
   const operators = store.config.operators;
   if (!operators) return json(404, { error: "the hub has no operator auth" });
-  // Only GitHub sign-in is built. `isOperator` relies on this check.
+  // Only GitHub sign-in is built.
   if (operators.provider !== "github") {
     return json(501, { error: `the router can't sign operators in with ${operators.provider} yet` });
   }
@@ -993,7 +1140,7 @@ const signInChannel = (store: RouterStore) => {
   return channel;
 };
 
-/** Answers the page that signs an operator in, which sends their browser back to the CLI's callback. */
+/** Answers the page that signs a person in, which sends their browser back to the CLI's callback. */
 const signIn = async (request: Request, store: RouterStore) => {
   const body = await readJson<SignInRequest>(request);
   if (body instanceof Response) return body;
@@ -1008,7 +1155,10 @@ const signIn = async (request: Request, store: RouterStore) => {
   }
 };
 
-/** Exchanges a sign-in code for an admin session, if the operator auth lets the operator in. */
+/**
+ * Exchanges a sign-in code for an admin session. Anyone who can sign in to
+ * the platform gets one. Each request with it is checked against the roles.
+ */
 const session = async (request: Request, store: RouterStore) => {
   const body = await readJson<SessionRequest>(request);
   if (body instanceof Response) return body;
@@ -1021,9 +1171,6 @@ const session = async (request: Request, store: RouterStore) => {
   } catch (error) {
     return json(401, { error: message(error) });
   }
-  if (!isOperator(store.config.operators, operator)) {
-    return json(403, { error: `${operator.login} isn't one of the hub's operators` });
-  }
   const expires = Date.now() + SESSION_TTL_MS;
   const session = await signSession(await store.rootKey(), { ...operator, expires });
   const result: SessionResult = { session, operator: operator.login, expires };
@@ -1031,64 +1178,122 @@ const session = async (request: Request, store: RouterStore) => {
   return json(200, result);
 };
 
-/** The operator of the request's admin session, or a 401. The operator must still be in the operator auth. */
-const operatorOf = async (request: Request, store: RouterStore) => {
+/** The person of the request's admin session, and the channel that checks their roles, or a 401. */
+export const signedIn = async (request: Request, store: RouterStore) => {
   const header = request.headers.get("authorization") ?? "";
   const token = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
   const found = token ? await verifySession(await store.rootKey(), token) : undefined;
-  if (!found || !isOperator(store.config.operators, found)) {
-    return json(401, { error: "sign in as an operator" });
-  }
-  return found.login;
+  if (!found) return json(401, { error: "sign in to the hub" });
+  const channel = signInChannel(store);
+  if (channel instanceof Response) return channel;
+  return { person: { login: found.login, id: found.id }, channel };
 };
 
-/** Lists each repo's last deploy, and its containers' latest builds. */
-const listRepos = async (store: RouterStore) => {
+/** Signed in, as `signedIn` finds them. */
+export type SignedIn = { person: Operator; channel: RemoteChannel };
+
+/**
+ * The repos among `repos` where the signed-in person has `permission`, as
+ * `allowedRepos` finds them, or a 502 if the platform can't say.
+ */
+const allowedFor = async (store: RouterStore, { person, channel }: SignedIn, permission: AccessPermission, repos: string[]) => {
+  try {
+    return await allowedRepos(store.config.operators, channel, person, permission, repos);
+  } catch (error) {
+    return json(502, { error: `the hub couldn't check ${person.login}'s roles: ${message(error)}` });
+  }
+};
+
+/**
+ * The person, if a role lets them do `permission` on `repo`. Otherwise a
+ * response: 403 without the permission, and 502 if the platform can't say.
+ */
+export const permitted = async (store: RouterStore, found: SignedIn, permission: AccessPermission, repo: string) => {
+  const allowed = await allowedFor(store, found, permission, [repo]);
+  if (allowed instanceof Response) return allowed;
+  if (!allowed.length) return json(403, { error: `no role lets ${found.person.login} use ${permission} on ${repo}` });
+  return found.person;
+};
+
+/**
+ * The person of the request's admin session, if a role lets them do
+ * `permission` on `repo`. Otherwise a response: 401 without a good session,
+ * 403 without the permission, and 502 if the platform can't say.
+ */
+export const authorize = async (request: Request, store: RouterStore, permission: AccessPermission, repo: string) => {
+  const found = await signedIn(request, store);
+  if (found instanceof Response) return found;
+  return permitted(store, found, permission, repo);
+};
+
+/** Lists the last deploy, and the containers' latest builds, of each repo where the person has `deploys:read`. */
+const listRepos = async (store: RouterStore, found: SignedIn) => {
   if (!store.deploys) return json(501, { error: "the router keeps no deploys" });
-  const result: ReposResult = { repos: await store.deploys.list() };
+  const repos = await store.deploys.list();
+  const allowed = await allowedFor(store, found, "deploys:read", repos.map((r) => r.repo));
+  if (allowed instanceof Response) return allowed;
+  const result: ReposResult = { repos: repos.filter((r) => allowed.includes(r.repo)) };
   result.repos.sort((a, b) => a.repo.localeCompare(b.repo));
   return json(200, result);
 };
 
-const listDeliveries = async (store: RouterStore) => {
+/** Lists the failed deliveries of the repos where the person has `deliveries:read`. */
+const listDeliveries = async (store: RouterStore, found: SignedIn) => {
   const failed = await store.inbox.failed();
-  failed.sort((a, b) => a.received - b.received);
-  const result: DeliveriesResult = { failed };
+  const allowed = await allowedFor(store, found, "deliveries:read", failed.map((d) => d.repo));
+  if (allowed instanceof Response) return allowed;
+  const result: DeliveriesResult = { failed: failed.filter((d) => allowed.includes(d.repo)) };
+  result.failed.sort((a, b) => a.received - b.received);
   return json(200, result);
 };
 
-/** Replays one failed delivery, or every one. Runs reply to this router's origin. */
-const replay = async (request: Request, store: RouterStore, operator: string) => {
+/**
+ * Replays one failed delivery, or every one of the repos where the person
+ * has `deliveries:replay`. A named delivery that isn't failed, or that the
+ * person may not replay, is skipped. Runs reply to this router's origin.
+ */
+const replay = async (request: Request, store: RouterStore, found: SignedIn) => {
   const body = await readJson<ReplayRequest>(request);
   if (body instanceof Response) return body;
   const { inbox } = store;
   if ((body.connection === undefined) !== (body.id === undefined)) {
     return json(400, { error: "name both connection and id, or neither" });
   }
-  const targets =
-    body.connection !== undefined && body.id !== undefined
-      ? [{ connection: body.connection, id: body.id }]
-      : (await inbox.failed()).map(({ connection, id }) => ({ connection, id }));
-  const { origin } = new URL(request.url);
+  const failed = await inbox.failed();
+  const allowed = await allowedFor(store, found, "deliveries:replay", failed.map((d) => d.repo));
+  if (allowed instanceof Response) return allowed;
+  let targets = failed.filter((d) => allowed.includes(d.repo));
   const result: ReplayResult = { replayed: [], skipped: [] };
-  for (const target of targets) {
-    const replayed = await inbox.replay(target.connection, target.id, origin);
-    result[replayed ? "replayed" : "skipped"].push(target);
+  if (body.connection !== undefined && body.id !== undefined) {
+    const { connection, id } = body;
+    targets = targets.filter((d) => d.connection === connection && d.id === id);
+    if (!targets.length) result.skipped.push({ connection, id });
   }
-  console.log(JSON.stringify({ operator, ...result }));
+  const { origin } = new URL(request.url);
+  for (const { connection, id } of targets) {
+    const replayed = await inbox.replay(connection, id, origin);
+    result[replayed ? "replayed" : "skipped"].push({ connection, id });
+  }
+  console.log(JSON.stringify({ operator: found.person.login, ...result }));
   return json(200, result);
 };
 
-/** The routes under `/admin/`. Signing in needs no session. The others need an operator's admin session. */
+/**
+ * The routes under `/admin/`. Signing in needs no session. The others need
+ * an admin session, and check its person's roles. `containerRoutes` has the
+ * routes for containers and sessions.
+ */
 const admin = async (request: Request, route: string, store: RouterStore) => {
   const { method } = request;
   if (method === "POST" && route === "sign-in") return signIn(request, store);
   if (method === "POST" && route === "session") return session(request, store);
-  const operator = await operatorOf(request, store);
-  if (operator instanceof Response) return operator;
-  if (method === "GET" && route === "repos") return listRepos(store);
-  if (method === "GET" && route === "deliveries") return listDeliveries(store);
-  if (method === "POST" && route === "replay") return replay(request, store, operator);
+  const routed = containerRoutes(request, route, store);
+  if (routed) return routed;
+  const found = await signedIn(request, store);
+  if (found instanceof Response) return found;
+  if (method === "GET" && route === "repos") return listRepos(store, found);
+  if (method === "GET" && route === "deliveries") return listDeliveries(store, found);
+  if (method === "POST" && route === "replay") return replay(request, store, found);
   return json(404, { error: "not found" });
 };
 
@@ -1097,9 +1302,10 @@ const admin = async (request: Request, route: string, store: RouterStore) => {
  * the sync key. `POST /relay`, `POST /messages`, `POST /heartbeat`
  * and `POST /tokens` take tickets that the router signed when it started a
  * run. `POST /builds` takes reports that the deployer signed. The routes
- * under `/admin/` are for operators. `GET /restart`, `GET
+ * under `/admin/` check the signed-in person against the roles. `GET /restart`, `GET
  * /restart/callback` and `GET /restart/started` are the pages of a lost
- * run's restart link, which the router signed.
+ * run's restart link, which the router signed. `GET /s/<id>` is a session's
+ * page, which says how to resume it.
  */
 export const handle = (request: Request, store: RouterStore) => {
   const { pathname } = new URL(request.url);
@@ -1135,6 +1341,9 @@ export const handle = (request: Request, store: RouterStore) => {
   }
   if (pathname.startsWith("/admin/")) {
     return admin(request, pathname.slice("/admin/".length), store);
+  }
+  if (request.method === "GET" && pathname.startsWith(SESSION_PATH)) {
+    return Promise.resolve(sessionPage(request));
   }
   return Promise.resolve(json(404, { error: "not found" }));
 };

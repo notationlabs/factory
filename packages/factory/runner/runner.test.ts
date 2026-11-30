@@ -6,23 +6,33 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ThreadMessage } from "../router/channel.ts";
-import type { Heartbeat, MessagesRequest, Relay, Run, TokenRequest } from "../router/run.ts";
+import type { Attach, AttachResult, Heartbeat, MessagesRequest, Relay, Run, TokenRequest } from "../router/run.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-runner-")));
 const bin = join(root, "bin");
 const data = join(root, "data");
 const home = join(root, "home");
 const calls = join(root, "calls");
+// The runner looks for a lease's processes here, as it does in /proc.
+const proc = join(root, "proc");
 const port = 40000 + Math.floor(Math.random() * 20000);
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 // A fake Claude Code: it records how it was called, the prompt on its stdin
 // and the token that gh gets, and writes a transcript for a session named after its
 // working directory, and writes stream-json. It fails, edits the worktree,
 // exits with no result after it reports its session, runs until it's stopped the first time,
 // waits for the runner to refresh its tokens, hangs, writes messages
-// before its result, has the fake earlyoom stop it, or stalls after it edits the worktree and reports its
+// before its result, has the fake earlyoom stop it, keeps running after its result, or stalls after it edits the worktree and reports its
 // session the first time, when the prompt says so.
 const FAKE_CLAUDE = `#!/bin/sh
 prompt="$(cat)"
@@ -64,6 +74,13 @@ case "$prompt" in
     echo '{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/src/a.ts"}}]}}'
     echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Found it."}]}}'
     sleep 0.3 ;;
+  *"stay quiet"*)
+    echo '{"type":"system","subtype":"init","model":"claude-opus-5-5"}'
+    echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Looking."}]}}'
+    sleep 0.3
+    echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"**[no reply]**"}]}}'
+    echo "{\\"type\\":\\"result\\",\\"result\\":\\" [No reply]. \\",\\"session_id\\":\\"$session\\"}"
+    exit 0 ;;
   *"use memory"*)
     echo "sending SIGTERM to process $$ uid 1000 \\"tsc\\": badness 900, VmRSS 3174 MiB" > "${calls}.oom.new"
     echo "sending SIGKILL to process $$ uid 1000 \\"tsc\\": badness 900, VmRSS 3174 MiB" >> "${calls}.oom.new"
@@ -82,6 +99,11 @@ case "$prompt" in
       echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Looking."}]}}'
       exec sleep 30
     fi ;;
+  *linger*)
+    sleep 30 >/dev/null 2>&1 &
+    echo $! > linger.pid
+    echo "{\\"type\\":\\"result\\",\\"result\\":\\"lingered\\",\\"session_id\\":\\"$session\\"}"
+    wait ;;
   *stall*)
     if [ ! -e draft.txt ]; then
       echo draft > draft.txt
@@ -192,6 +214,8 @@ let relays = 0;
 /** The token that the fake router mints when the runner asks for new tokens. */
 let freshToken = "push-token";
 const tokenRequests: TokenRequest[] = [];
+/** Whether the fake router answers like a router that can't mint clone tokens. */
+let oldRouter = false;
 /** The heartbeats that the runner has posted. */
 const heartbeats: Heartbeat[] = [];
 /** The runs that the fake router answers heartbeats for as lost, and whose replies it refuses as lost. */
@@ -301,7 +325,9 @@ before(async () => {
       if (pathname === "/tokens") {
         const body = JSON.parse(Buffer.concat(chunks).toString()) as TokenRequest;
         tokenRequests.push(body);
-        return response.end(JSON.stringify([{ policy: "code", repo: body.ticket.repo, token: freshToken }]));
+        const tokens = [{ policy: "code", repo: body.ticket.repo, token: freshToken }];
+        if (!body.clone || oldRouter) return response.end(JSON.stringify(tokens));
+        return response.end(JSON.stringify({ tokens, cloneToken: `clone-${freshToken}` }));
       }
       // Like the router, it names the message that each reply posted or replaced.
       const relay = JSON.parse(Buffer.concat(chunks).toString()) as Relay;
@@ -335,6 +361,7 @@ const startRunner = async () => {
       PATH: `${bin}:${process.env.PATH}`,
       HOME: home,
       FACTORY_DATA: data,
+      FACTORY_PROC_DIR: proc,
       FACTORY_RUNNER_PORT: String(port),
       FACTORY_STATE_URL: `${serverUrl()}/state`,
       FACTORY_MODULES_URL: `${serverUrl()}/modules`,
@@ -343,6 +370,7 @@ const startRunner = async () => {
       FACTORY_SAVE_INTERVAL_MS: "200",
       FACTORY_HEARTBEAT_INTERVAL_MS: "200",
       FACTORY_DONE_RETRY_MS: "50",
+      FACTORY_RESULT_GRACE_MS: "300",
       // Clones of github.com come from the local remotes.
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: `url.${join(root, "remotes")}/.insteadOf`,
@@ -449,7 +477,7 @@ test("runs the agent on its branch's worktree, and replies with its final messag
   assert.equal(cwd, worktree);
   assert.equal(token, "push-token");
   // The runner's prompt comes first, then the agent's own.
-  assert.match(args!, /--model claude-opus-5-5 --effort high --append-system-prompt You're running headless, .* Be brief\./);
+  assert.match(args!, /--model claude-opus-5-5 --effort high --system-prompt-snapshot off --append-system-prompt You're running headless, .* Be brief\./);
   assert.equal(sh(worktree, "branch", "--show-current"), "issue-1");
   assert.equal(readFileSync(join(home, ".npmrc"), "utf8"), "registry=x");
   assert.deepEqual(JSON.parse(readFileSync(join(home, ".config", "app.json"), "utf8")), { region: "eu" });
@@ -576,12 +604,12 @@ test("a droid agent's messages during a run share one comment, which its final r
   const body = run({ id: conversation, message: say(conversation, "talk to me") }, { runtimes: ["droid"], agent });
   await post(body);
   const first = await nextReply();
-  assert.match(first.text, /^> Looking\.\n\n<sub>Claude Sonnet 5\.5 working • 0:0\d<\/sub>$/);
+  assert.match(first.text, /^> Looking\.\n\n<sub>claude-sonnet-5-5 working • 0:0\d<\/sub>$/);
   const thinking = await nextReply();
-  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>Claude Sonnet 5\.5 working • 0:0\d<\/sub>$/);
+  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>claude-sonnet-5-5 working • 0:0\d<\/sub>$/);
   assert.deepEqual(thinking.message, { id, signature: "msig" });
   const second = await nextReply();
-  assert.match(second.text, /^> Found it\.\n\n<sub>Claude Sonnet 5\.5 working • 0:0\d<\/sub>$/);
+  assert.match(second.text, /^> Found it\.\n\n<sub>claude-sonnet-5-5 working • 0:0\d<\/sub>$/);
   assert.deepEqual(second.message, { id, signature: "msig" });
   const final = await nextReply();
   assert.equal(final.text, "done");
@@ -850,23 +878,60 @@ test("the agent's messages during a run share one comment, which its final reply
   const body = run({ id: conversation, message: say(conversation, "talk to me") }, { worktree: { branch: "issue-5" } });
   await post(body);
   const first = await nextReply();
-  assert.match(first.text, /^> Looking\.\n\n<sub>Claude Opus 5\.5 working • 0:0\d<\/sub>$/);
+  assert.match(first.text, /^> Looking\.\n\n<sub>claude-opus-5-5 working • 0:0\d<\/sub>$/);
   assert.equal(first.message, undefined);
   // Each thought shows as "Thinking...", posted once.
   const thinking = await nextReply();
-  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>Claude Opus 5\.5 working • 0:0\d<\/sub>$/);
+  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>claude-opus-5-5 working • 0:0\d<\/sub>$/);
   assert.deepEqual(thinking.message, { id, signature: "msig" });
   const second = await nextReply();
-  assert.match(second.text, /^> Found it\.\n\n<sub>Claude Opus 5\.5 working • 0:0\d<\/sub>$/);
+  assert.match(second.text, /^> Found it\.\n\n<sub>claude-opus-5-5 working • 0:0\d<\/sub>$/);
   assert.deepEqual(second.message, { id, signature: "msig" });
   const final = await nextReply();
   assert.equal(final.text, "done");
   assert.deepEqual(final.message, { id, signature: "msig" });
+  // Only the last reply carries the report, with the model that the CLI named and the worktree's commit.
+  assert.equal(first.report, undefined);
+  const { ms, commit, ...report } = final.report!;
+  assert.deepEqual(report, { runtime: "Claude Code", sessionId: "s-issue-5", stats: {}, model: "claude-opus-5-5" });
+  assert.equal(typeof ms, "number");
+  assert.match(commit!, /^[0-9a-f]{40}$/);
   // A subagent's tool calls are logged too, and a command is logged on one line.
   assert.deepEqual(toolLogs(body.id), [
     { run: body.id, worktree: "issue-5", tool: "Bash", argument: "npm test -- --watch=false" },
     { run: body.id, worktree: "issue-5", tool: "Read", argument: "/src/a.ts" },
   ]);
+});
+
+test("an agent that ends with the no-reply marker posts nothing, and has the router delete its message", async () => {
+  const id = `m${relays + 1}`;
+  const conversation = "github:acme/api#6";
+  await post(run({ id: conversation, message: say(conversation, "stay quiet") }, { worktree: { branch: "issue-6" } }));
+  const progress = await nextReply();
+  assert.match(progress.text, /^> Looking\./);
+  const last = await nextReply();
+  assert.equal(last.silent, true);
+  assert.equal(last.done, true);
+  assert.deepEqual(last.message, { id, signature: "msig" });
+  assert.ok(!replies.some((r) => /no reply/i.test(r.text)));
+});
+
+test("an agent that ends with the no-reply marker on a run with notes posts the notes", async () => {
+  state.set("worktrees/issue-66.bundle", Buffer.from("not a bundle"));
+  const conversation = "github:acme/api#66";
+  await post(run({ id: conversation, message: say(conversation, "stay quiet") }, { worktree: { branch: "issue-66" } }));
+  let last = await nextReply();
+  while (!last.done) last = await nextReply();
+  assert.equal(last.silent, undefined);
+  assert.match(last.text, /^> Factory couldn't restore this worktree's saved state/);
+});
+
+test("the system prompt tells the agent how not to reply", async () => {
+  const id = "github:acme/api#7";
+  await post(run({ id, message: say(id, "fix it") }));
+  await nextReply();
+  const [, , args] = lastCall();
+  assert.match(args!, /make your final message exactly \[no reply\] and nothing else/);
 });
 
 test("a run of a runtime that the hub has no runner module for replies with the error", async () => {
@@ -969,6 +1034,31 @@ test("during a long run, the runner refreshes the tokens that gh and git read", 
   assert.equal(readFileSync(join(data, "github", "code"), "utf8"), "fresh-token");
 });
 
+test("before a run starts, the runner asks the router for new tokens and a new clone token", async () => {
+  freshToken = "start-token";
+  tokenRequests.length = 0;
+  const id = "github:acme/api#66";
+  await post(run({ id, message: say(id, "hello") }));
+  assert.equal((await nextReply()).text, "done");
+  assert.equal(tokenRequests[0]!.clone, true);
+  assert.equal(lastCall()[1], "start-token");
+});
+
+test("a run starts with its own tokens when the router doesn't mint a clone token", async () => {
+  oldRouter = true;
+  freshToken = "old-router-token";
+  tokenRequests.length = 0;
+  try {
+    const id = "github:acme/api#67";
+    await post(run({ id, message: say(id, "hello") }));
+    assert.equal((await nextReply()).text, "done");
+    assert.equal(tokenRequests[0]!.clone, true);
+    assert.equal(lastCall()[1], "old-router-token");
+  } finally {
+    oldRouter = false;
+  }
+});
+
 test("the runner starts earlyoom, logs its output, and says in a run's reply when earlyoom stopped its agent's process", async () => {
   assert.equal(readFileSync(`${calls}.earlyoom`, "utf8"), "-r 60 -s 100,100");
   const id = "github:acme/api#14";
@@ -979,6 +1069,10 @@ test("the runner starts earlyoom, logs its output, and says in a run's reply whe
     "done\n\n> earlyoom stopped `tsc` (3.1 GiB) because the container was out of memory.",
   );
   assert.match(output, /\{"at":"[^"]+","earlyoom":"sending SIGTERM to process \d+ uid 1000 \\"tsc\\": badness 900, VmRSS 3174 MiB"\}/);
+});
+
+test("a runner at the default OOM score raises its agents' processes above it, and logs both scores", () => {
+  assert.match(output, /"state":"listening","port":\d+,"oomScoreAdj":\{"runner":0,"agents":500\}/);
 });
 
 /** A run whose reply ticket names it, with the router's heartbeat route. */
@@ -1050,6 +1144,14 @@ test("a running run that the router marks lost stops its agent, saves its work, 
   assert.match(lastPrompt(), /### Messages in thread since last turn[^]*run forever[^]*carry on/);
 });
 
+test("a CLI that keeps running after its result is stopped, and its result is the reply", async () => {
+  const id = "github:acme/api#65";
+  await post(run({ id, message: say(id, "linger") }, { worktree: { branch: "issue-65" } }));
+  assert.equal((await nextReply()).text, "lingered");
+  const child = Number(readFileSync(join(data, "worktrees", "acme-api", "issue-65", "linger.pid"), "utf8"));
+  await until(() => !alive(child));
+});
+
 test("stopping a run's agent stops the processes that the agent started too", async () => {
   const id = "github:acme/api#64";
   const body = watched({ id, message: say(id, "leave a child") }, { worktree: { branch: "issue-64" } });
@@ -1057,18 +1159,10 @@ test("stopping a run's agent stops the processes that the agent started too", as
   const pidFile = join(data, "worktrees", "acme-api", "issue-64", "child.pid");
   await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "");
   const child = Number(readFileSync(pidFile, "utf8"));
-  const alive = () => {
-    try {
-      process.kill(child, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  assert.ok(alive());
+  assert.ok(alive(child));
   lostRuns.add(body.id);
   await endedLost(body.id);
-  await until(() => !alive());
+  await until(() => !alive(child));
 });
 
 test("a run whose reply the router refuses because it marked the run lost stops its agent and posts nothing more", async () => {
@@ -1099,9 +1193,156 @@ test("a skipped run that posts nothing posts its done heartbeat, again if the ro
   assert.equal(replies.filter((r) => r.ticket.run === skipped.id).length, 0);
 });
 
+const attach = (body: Partial<Attach> & { lease: string }) =>
+  fetch(`http://127.0.0.1:${port}/attach`, {
+    method: "POST",
+    body: JSON.stringify({
+      ms: 60_000,
+      repo: "acme/api",
+      files: { "~/.npmrc": "npmrc" },
+      cloneToken: "clone-token",
+      tokens: [{ policy: "code", repo: "acme/api", token: "push-token" }],
+      env: { CLAUDE_CODE_OAUTH_TOKEN: "it's-secret" },
+      ...body,
+    } satisfies Attach),
+  });
+
+/** The next reply in the conversation `id`. Replies in other conversations stay for the tests that wait for them. */
+const nextReplyIn = (id: string) =>
+  new Promise<Relay>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("no reply")), 20_000);
+    const check = () => {
+      const index = replies.findIndex((r) => (r.ticket.thread as { conversation: string }).conversation === id);
+      if (index < 0) return void (waiting = check);
+      waiting = undefined;
+      clearTimeout(timer);
+      resolve(replies.splice(index, 1)[0]!);
+    };
+    check();
+  });
+
+const releaseLease = (lease: string) => fetch(`http://127.0.0.1:${port}/release`, { method: "POST", body: JSON.stringify({ lease }) });
+
+const status = async () => (await (await fetch(`http://127.0.0.1:${port}/status`)).json()) as { active: number; leases: number };
+
+test("after the container sleeps, an attach restores the worktree, writes the credentials for a shell, and holds a lease until it lapses or is released, after which a renewal is refused", async () => {
+  const id = "github:acme/api#80";
+  await post(run({ id, message: say(id, "edit the code") }, { worktree: { branch: "issue-80" } }));
+  assert.equal((await nextReplyIn(id)).text, "done");
+  await sleepContainer();
+  await startRunner();
+
+  const response = await attach({ lease: "l1", worktree: { branch: "issue-80" } });
+  assert.equal(response.status, 200);
+  const answer = (await response.json()) as AttachResult;
+  const worktree = join(data, "worktrees", "acme-api", "issue-80");
+  assert.deepEqual(answer, { script: join(data, "shell", "leases", "l1") });
+  assert.equal(readFileSync(join(worktree, "notes.txt"), "utf8"), "draft\n");
+  assert.equal(readFileSync(join(home, ".npmrc"), "utf8"), "registry=x");
+  const printed = 'printf "%s|" "$PWD" "$CLAUDE_CODE_OAUTH_TOKEN" "$FACTORY_TOKEN_FILE" "$PATH" "$HOME" "$USER" "$LOGNAME" "$FACTORY_LEASE"';
+  const env = execFileSync("sh", [answer.script, "sh", "-c", printed], { env: { PATH: "/usr/bin:/bin", HOME: "/root", USER: "root" } }).toString();
+  const [cwd, token, tokenFile, path, ...rest] = env.split("|");
+  assert.equal(cwd, worktree);
+  assert.equal(token, "it's-secret");
+  assert.equal(readFileSync(tokenFile!, "utf8"), "push-token");
+  assert.ok(path!.startsWith(join(data, "bin")));
+  assert.deepEqual(rest, [home, "factory", "factory", "l1", ""]);
+  assert.deepEqual(await status(), { active: 0, leases: 1 });
+
+  assert.deepEqual(await (await attach({ lease: "l1", worktree: { branch: "issue-80" }, ms: 200 })).json(), answer);
+  await until(() => output.includes('"lease":"l1","state":"released","reason":"lapsed"'));
+  assert.deepEqual(await status(), { active: 0, leases: 0 });
+  // A renewal of the lapsed lease doesn't attach again.
+  assert.equal((await attach({ lease: "l1", renew: true, worktree: { branch: "issue-80" } })).status, 410);
+  assert.deepEqual(await status(), { active: 0, leases: 0 });
+
+  await attach({ lease: "l2", conversation: "github:acme/api#81" });
+  assert.equal((await status()).leases, 1);
+  assert.equal((await releaseLease("l2")).status, 200);
+  assert.deepEqual(await status(), { active: 0, leases: 0 });
+});
+
+test("a resumed session holds its worktree: runs wait and post a notice once, and the session is saved while attached and when released", async () => {
+  const id = "github:acme/api#82";
+  await post(run({ id, message: say(id, "go") }, { worktree: { branch: "issue-82" } }));
+  assert.equal((await nextReplyIn(id)).text, "done");
+  await sleepContainer();
+  await startRunner();
+
+  const agent = { id: "coder", runtime: "claude", model: "claude-opus-5-5" };
+  const session = { conversation: id, agent, runtimeSession: "s-issue-82" };
+  const response = await attach({ lease: "r1", worktree: { branch: "issue-82" }, session });
+  assert.equal(response.status, 200);
+  const answer = (await response.json()) as AttachResult;
+  const configDir = join(data, "agents", "coder", ".claude");
+  const worktree = join(data, "worktrees", "acme-api", "issue-82");
+  const script = readFileSync(answer.script, "utf8");
+  assert.match(script, new RegExp(`cd '${worktree}' \\|\\| exit 1`));
+  const command = /^exec ('env' .*)$/m.exec(script)![1]!.split(" ").map((part) => part.slice(1, -1));
+  assert.deepEqual(command.filter((part) => !part.startsWith("CLAUDE_ENV_FILE=")), [
+    "env",
+    "DISABLE_AUTOUPDATER=1",
+    `CLAUDE_CONFIG_DIR=${configDir}`,
+    "claude",
+    "--resume",
+    "s-issue-82",
+    "--model",
+    "claude-opus-5-5",
+    "--system-prompt-snapshot",
+    "off",
+  ]);
+  const transcript = join(configDir, "projects", "-p-issue-82", "s-issue-82.jsonl");
+  assert.match(readFileSync(transcript, "utf8"), /go/);
+
+  assert.equal((await attach({ lease: "r2", worktree: { branch: "issue-82" }, session })).status, 409);
+
+  const waiting = run({ id, message: say(id, "after you") }, { worktree: { branch: "issue-82" } });
+  const calledBefore = readFileSync(calls, "utf8");
+  await post(waiting);
+  const notice = await nextReplyIn(id);
+  assert.match(notice.text, /^> Someone has this worktree's session open with `factory container resume`/);
+  assert.equal(notice.done, undefined);
+
+  // The person's work in the session is saved while they're attached.
+  const written = (key: string) => writes.get(key) ?? 0;
+  const [bundle, tarball] = ["worktrees/issue-82.bundle", "sessions/github-acme-api-82/coder.tar.gz"];
+  const before = [written(bundle), written(tarball)];
+  writeFileSync(join(worktree, "resumed.txt"), "by hand\n");
+  execFileSync("sh", ["-c", `echo "by hand" >> "${transcript}"`]);
+  await until(() => written(bundle) > before[0]! && written(tarball) > before[1]!);
+  assert.equal(readFileSync(calls, "utf8"), calledBefore);
+
+  // A process that the connection started, which the runner finds by the lease in its environment.
+  const agentProcess = spawn("sh", [answer.script, "sleep", "100"], { stdio: "ignore" });
+  mkdirSync(join(proc, String(agentProcess.pid)), { recursive: true });
+  writeFileSync(join(proc, String(agentProcess.pid), "environ"), "HOME=/h\0FACTORY_LEASE=r1\0");
+  assert.ok(alive(agentProcess.pid!));
+
+  assert.equal((await releaseLease("r1")).status, 200);
+  await until(() => !alive(agentProcess.pid!));
+  assert.ok(!existsSync(answer.script));
+  const reply = await nextReplyIn(id);
+  assert.equal(reply.text, "done");
+  assert.equal(reply.message?.id, `m${relays - 1}`);
+  assert.match(lastCall()[2]!, /--resume s-issue-82/);
+  assert.equal(readFileSync(join(worktree, "resumed.txt"), "utf8"), "by hand\n");
+});
+
+test("a session can't be resumed while a run is in progress in its worktree", async () => {
+  const id = "github:acme/api#83";
+  const running = run({ id, message: say(id, "wait for it") }, { worktree: { branch: "issue-83" } });
+  await post(running);
+  await until(() => output.includes(`"run":"${running.id}"`) && output.includes('"state":"started"'));
+  const session = { conversation: id, agent: { id: "coder", runtime: "claude" }, runtimeSession: "s-issue-83" };
+  const response = await attach({ lease: "r3", worktree: { branch: "issue-83" }, session });
+  assert.equal(response.status, 409);
+  assert.match(((await response.json()) as { error: string }).error, /A run is in progress/);
+  await nextReplyIn(id);
+});
+
 test("status counts the runs that are running or queued", async () => {
   const response = await fetch(`http://127.0.0.1:${port}/status`);
-  assert.deepEqual(await response.json(), { active: 0 });
+  assert.deepEqual(await response.json(), { active: 0, leases: 0 });
 });
 
 test("when the container stops during a run, the runner tells the router that the run stopped", async () => {

@@ -9,7 +9,7 @@ allowBuilds:
   "@notation/docs@git+ssh://git@github.com/djgrant/docs.git#9b19b945c04aa81df20208c21e9cd975394a09a4&path:/packages/docs": true
 minimumReleaseAgeExclude:
   - '@notation/*'
-  - isomorphic-git@1.44.16
+  - '@pokit/*'
 packages:
   - packages/*
   - examples/*

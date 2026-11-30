@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import claude from "./runner.ts";
 
@@ -37,7 +40,7 @@ test("parse leaves out the stats that the output doesn't have", () => {
   assert.deepEqual(claude.parse(lines({ type: "result", result: "done", session_id: "s1" }))?.stats, {});
 });
 
-const context = { cwd: "/w", dataDir: "/data", configDir: "/c" };
+const context = { cwd: "/w", dataDir: "/data", configDir: mkdtempSync(join(tmpdir(), "claude-config-")) };
 
 test("interactive opens the CLI's interface on the session, with the agent's model, effort, settings and own system prompt", async () => {
   assert.deepEqual(await claude.interactive?.("s1", { id: "coder", runtime: "claude" }, context), {
@@ -60,5 +63,26 @@ test("interactive opens the CLI's interface on the session, with the agent's mod
       "--settings",
       '{"theme":"dark"}',
     ],
+  });
+});
+
+test("interactive marks onboarding as done and the worktree as trusted, and keeps the config's other entries", async () => {
+  const configDir = mkdtempSync(join(tmpdir(), "claude-config-"));
+  const file = join(configDir, ".claude.json");
+  writeFileSync(file, JSON.stringify({ theme: "light", userID: "u1", projects: { "/w": { allowedTools: ["Bash"] }, "/other": {} } }));
+  await claude.interactive?.("s1", { id: "coder", runtime: "claude" }, { ...context, configDir });
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+    theme: "light",
+    userID: "u1",
+    hasCompletedOnboarding: true,
+    projects: { "/w": { allowedTools: ["Bash"], hasTrustDialogAccepted: true }, "/other": {} },
+  });
+  // A container that has slept has no file.
+  const fresh = mkdtempSync(join(tmpdir(), "claude-config-"));
+  await claude.interactive?.("s1", { id: "coder", runtime: "claude" }, { ...context, configDir: fresh });
+  assert.deepEqual(JSON.parse(readFileSync(join(fresh, ".claude.json"), "utf8")), {
+    hasCompletedOnboarding: true,
+    theme: "dark",
+    projects: { "/w": { hasTrustDialogAccepted: true } },
   });
 });

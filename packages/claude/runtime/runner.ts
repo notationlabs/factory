@@ -1,4 +1,5 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunStats, RuntimeRunner } from "@notation/factory";
@@ -12,6 +13,23 @@ function envFile(): Record<string, string> {
   const file = join(mkdtempSync(join(tmpdir(), "claude-env-")), "env.sh");
   writeFileSync(file, `export CLAUDE_CODE_OAUTH_TOKEN='${token.replaceAll("'", "'\\''")}'\n`, { mode: 0o600 });
   return { CLAUDE_ENV_FILE: file };
+}
+
+/**
+ * Marks Claude Code's onboarding as done and the worktree as trusted in the
+ * config directory's `.claude.json`, and keeps the file's other entries. The
+ * container loses the file when it sleeps, and without these entries the
+ * interactive CLI asks for a theme and whether to trust the folder.
+ */
+async function skipPrompts(configDir: string, cwd: string) {
+  const path = join(configDir, ".claude.json");
+  const config = await readFile(path, "utf8")
+    .then((text) => JSON.parse(text) as Record<string, any>)
+    .catch(() => ({}) as Record<string, any>);
+  config.hasCompletedOnboarding = true;
+  config.theme ??= "dark";
+  config.projects = { ...config.projects, [cwd]: { ...config.projects?.[cwd], hasTrustDialogAccepted: true } };
+  await writeFile(path, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
 }
 
 /** One line of Claude Code's stream-json output. */
@@ -107,7 +125,8 @@ const claude: RuntimeRunner = {
   resume: (sessionId) => ["--resume", sessionId],
   // The interactive session drops the runner's headless system prompt, and
   // keeps the agent's own.
-  interactive: (sessionId, agent, { systemPrompt }) => {
+  interactive: async (sessionId, agent, { systemPrompt, configDir, cwd }) => {
+    await skipPrompts(configDir, cwd);
     const argv = ["claude", "--resume", sessionId];
     if (typeof agent.model === "string") argv.push("--model", agent.model);
     if (typeof agent.effort === "string") argv.push("--effort", agent.effort);

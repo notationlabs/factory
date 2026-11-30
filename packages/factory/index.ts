@@ -3,3 +3,4 @@ export { RandomKey, type RandomKeyInstance, RecordedKey } from "./resources/rand
 export { RouterSync } from "./resources/router-sync.ts";
 export { OutpostSecret, type OutpostSecretOptions } from "./implementations/outpost-secret.ts";
 export { reposOverlap } from "./lib/repos.ts";
+export { isServiceName } from "./contracts/hub.ts";

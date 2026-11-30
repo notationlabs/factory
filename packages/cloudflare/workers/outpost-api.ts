@@ -51,6 +51,9 @@ export type OutpostShellResult = { id: string; answer: AttachResult } | { lapsed
 /** What the deployer posts to an outpost Worker's `POST /release`. */
 export type OutpostRelease = { name: string; lease: string };
 
+/** The router Worker's entrypoint that outpost Workers bind to reach the hub's services. */
+export const SERVICE_GATEWAY = "ServiceGateway";
+
 /** The class of an outpost Worker's container, which its `wrangler.json` names. */
 export const CONTAINER_CLASS = "OutpostContainer";
 

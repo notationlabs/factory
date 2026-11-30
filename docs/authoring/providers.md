@@ -80,6 +80,8 @@ Bind platform secrets and runner endpoints before starting each container, witho
 | `FACTORY_MODULES_URL` | Base URL serving `code-host.ts` and runtime modules |
 | `FACTORY_STATE_URL` | Persistent state endpoint scoped per container ID |
 
+If the provider has hub services, make `<name>.factory` reach each service from the container, as [Services](./services.md#services-on-other-providers) describes.
+
 Also inject every `Account` secret under its declared variable name, plus matching `OutpostSecret` entries filtered with `allowsRepo`. Start a run by posting its signed `Run` payload to the container.
 
 ### Container access

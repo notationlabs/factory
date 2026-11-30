@@ -40,6 +40,12 @@ test("the router answers 404 for a service the hub doesn't have", async () => {
   assert.equal(response.status, 404);
 });
 
+test("the router answers 404 when a service's binding name holds something other than a Worker", async () => {
+  const env = { SERVICE_FOO: { get: async () => "" } };
+  const response = await forwardToService(new Request("http://foo.factory/"), env);
+  assert.equal(response.status, 404);
+});
+
 test("a service's binding is SERVICE_ and its name in capitals, with underscores for hyphens", () => {
   assert.equal(serviceBinding("drafts"), "SERVICE_DRAFTS");
   assert.equal(serviceBinding("my-notes-2"), "SERVICE_MY_NOTES_2");

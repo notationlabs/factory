@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, normalize, resolve } from "node:path";
@@ -73,6 +73,12 @@ const STOP_SAVE_TIMEOUT_MS = Number(process.env.FACTORY_STOP_SAVE_TIMEOUT_MS ?? 
 
 /** How often the runner saves a run's worktree and session to the state store while the agent runs. */
 const SAVE_INTERVAL_MS = Number(process.env.FACTORY_SAVE_INTERVAL_MS ?? 60 * 1000);
+
+/** The directory that agents use as a working area, which the runner saves with the worktree. */
+const TMP = process.env.FACTORY_TMP ?? "/tmp";
+
+/** The most that the runner saves of `TMP`, before compression. A bigger `TMP` isn't saved. */
+const TMP_SAVE_LIMIT = Number(process.env.FACTORY_TMP_SAVE_LIMIT ?? 512 * 1024 * 1024);
 
 /**
  * earlyoom's options. It stops the process with the highest OOM score once
@@ -352,7 +358,7 @@ const withTempDir = async <T>(task: (dir: string) => Promise<T>) => {
  * worktree per conversation under `/data/scratch`. `key` is its snapshot in
  * the state store, and `ref` the snapshot's ref in the repo's clone.
  */
-type Worktree = { path: string; branch?: string; key: string; ref: string };
+type Worktree = { path: string; branch?: string; key: string; ref: string; tmpKey: string };
 
 const worktreeOf = (run: Pick<Run, "repo" | "worktree" | "conversation">): Worktree => {
   if (run.worktree) {
@@ -362,10 +368,16 @@ const worktreeOf = (run: Pick<Run, "repo" | "worktree" | "conversation">): Workt
       branch,
       key: `worktrees/${encodeURIComponent(branch)}.bundle`,
       ref: `refs/factory/worktrees/${branch}`,
+      tmpKey: `worktrees/${encodeURIComponent(branch)}.tmp.tar.gz`,
     };
   }
   const name = slug(run.conversation.id);
-  return { path: join(DATA, "scratch", name), key: `scratch/${name}.bundle`, ref: `refs/factory/scratch/${name}` };
+  return {
+    path: join(DATA, "scratch", name),
+    key: `scratch/${name}.bundle`,
+    ref: `refs/factory/scratch/${name}`,
+    tmpKey: `scratch/${name}.tmp.tar.gz`,
+  };
 };
 
 /**
@@ -416,6 +428,64 @@ const restoreWorktree = (run: Pick<Run, "repo">, worktree: Worktree, repo: { pat
     return true;
   });
 
+/** `TMP`'s entries, without the runner's own temporary directories. */
+const tmpEntries = async () =>
+  (await readdir(TMP).catch(() => [])).filter((name) => TMP !== tmpdir() || !/^factory-/.test(name));
+
+/**
+ * The size of `entries` in `TMP`, and a summary of their files' paths,
+ * sizes and times that changes when they change. It stops counting once
+ * the size is over `TMP_SAVE_LIMIT`.
+ */
+const tmpContents = async (entries: string[]) => {
+  let bytes = 0;
+  const hash = createHash("sha256");
+  const visit = async (path: string): Promise<void> => {
+    const info = await lstat(path).catch(() => undefined);
+    if (!info || bytes > TMP_SAVE_LIMIT) return;
+    bytes += info.isFile() ? info.size : 0;
+    hash.update(`${path}\0${info.size}\0${info.mtimeMs}\0`);
+    if (info.isDirectory()) for (const name of await readdir(path).catch(() => [])) await visit(join(path, name));
+  };
+  for (const name of entries) await visit(join(TMP, name));
+  return { bytes, summary: hash.digest("hex") };
+};
+
+/**
+ * Saves `TMP` to the state store, as a tarball next to the worktree's
+ * snapshot, since a container serves one worktree. Returns a summary of
+ * its contents, and skips the upload if it is `previous`, which an earlier
+ * save returned. Returns the size instead, and uploads nothing, when `TMP`
+ * is bigger than `TMP_SAVE_LIMIT`.
+ */
+const saveTmp = async (worktree: Worktree, previous?: string) => {
+  const entries = await tmpEntries();
+  const { bytes, summary } = await tmpContents(entries);
+  if (bytes > TMP_SAVE_LIMIT) return { tooBig: bytes };
+  if (summary === previous) return { summary };
+  await withTempDir(async (dir) => {
+    const tarball = join(dir, "tmp.tar.gz");
+    // tar exits with 1 when a file changes or vanishes while it reads it,
+    // which agents' processes may do, and still writes the rest.
+    const result = await exec("tar", ["-czf", tarball, "-C", TMP, ...entries.map((name) => `./${name}`)]);
+    if (result.code !== 0 && !(result.code === 1 && existsSync(tarball))) throw new Error(`tar failed: ${result.stderr.trim()}`);
+    await putState(worktree.tmpKey, await readFile(tarball));
+  });
+  return { summary };
+};
+
+/** Restores `TMP` from the state store, if it has a save of it. */
+const restoreTmp = async (worktree: Worktree) => {
+  const tarball = await getState(worktree.tmpKey);
+  if (!tarball) return;
+  await mkdir(TMP, { recursive: true });
+  await withTempDir(async (dir) => {
+    await writeFile(join(dir, "tmp.tar.gz"), tarball);
+    const result = await exec("tar", ["-xzf", join(dir, "tmp.tar.gz"), "-C", TMP]);
+    if (result.code !== 0) throw new Error(`tar failed: ${result.stderr.trim()}`);
+  });
+};
+
 /**
  * Checks out the run's worktree, if it isn't checked out yet. It restores
  * the worktree's snapshot if there is one. Otherwise a branch worktree
@@ -432,6 +502,10 @@ const checkout = async (
 ) => {
   const { path, branch } = worktree;
   if (existsSync(path)) return;
+  // The worktree isn't on disk, so the container has just started, and its `TMP` is empty.
+  await restoreTmp(worktree).catch((error: unknown) =>
+    notes.push(`Factory couldn't restore ${TMP} for this worktree, so it started empty: ${message(error)}`),
+  );
   try {
     if (await restoreWorktree(run, worktree, repo)) {
       if (branch && (await hasRef(repo.path, `refs/remotes/origin/${branch}`))) {
@@ -648,21 +722,40 @@ const saveSession = async (run: SessionOwner, transcripts: string, session: Sess
 };
 
 /**
- * Saves a run's worktree and session to the state store, one save at a
- * time. `session` returns the session to save, or undefined while the runner
+ * Saves a run's worktree, session and `TMP` to the state store, one save
+ * at a time. A `TMP` too big to save adds a note to `notes`, once. `session` returns the session to save, or undefined while the runner
  * doesn't know the session's id. `during` starts a save every
  * `SAVE_INTERVAL_MS` while the agent runs, unless one is in progress, and
  * returns a function that stops them. `final` waits for a save in progress,
  * and then saves. Each save skips an upload whose contents haven't changed
  * since the last one.
  */
-const saver = (run: SessionOwner & Pick<Run, "id">, worktree: Worktree, transcripts: string, session: () => Session | undefined) => {
-  const last: { worktree?: string; session?: string } = {};
+const saver = (
+  run: SessionOwner & Pick<Run, "id">,
+  worktree: Worktree,
+  transcripts: string,
+  session: () => Session | undefined,
+  notes?: string[],
+) => {
+  const last: { worktree?: string; session?: string; tmp?: string } = {};
   let inflight: Promise<void> | undefined;
+  let warned = false;
   const save = async () => {
     last.worktree = await saveWorktree(worktree, last.worktree);
     const current = session();
     if (current) last.session = await saveSession(run, transcripts, current, last.session);
+    // A failed save of `TMP` leaves the worktree and session saved, so it's reported apart from theirs.
+    try {
+      const tmp = await saveTmp(worktree, last.tmp);
+      if ("summary" in tmp) last.tmp = tmp.summary;
+      else if (!warned) {
+        warned = true;
+        log({ run: run.id, state: "tmp too big to save", bytes: tmp.tooBig });
+        notes?.push(`Factory saves at most ${size(TMP_SAVE_LIMIT / 1024 / 1024)} of ${TMP}, and it has more, so its files will be lost when the container sleeps.`);
+      }
+    } catch (error) {
+      log({ run: run.id, state: "tmp save failed", error: message(error) });
+    }
   };
   return {
     during() {
@@ -1055,7 +1148,7 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
   let sessionId = session?.id;
   let sessionSeen = session?.seen ?? {};
   const current = () => (sessionId ? { id: sessionId, cwd: worktree.path, seen: sessionSeen } : undefined);
-  const saves = saver(run, worktree, transcripts, current);
+  const saves = saver(run, worktree, transcripts, current, notes);
   try {
     await writeFiles([run.files, agentFiles(run)], {
       worktree: worktree.path,

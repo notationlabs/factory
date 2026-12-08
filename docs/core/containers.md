@@ -179,7 +179,9 @@ GitHub's runner setup configures a global `git` credential helper and a `/data/b
 
 ## Persistence across container sleep
 
-When a container sleeps, everything on its local filesystem is discarded. The runner saves the worktree and the agent's session to the hub's R2 bucket through `http://state.factory`. It saves every 60 seconds during a run, and again when the run ends, whether it succeeded or failed. A save with no changes uploads nothing.
+When a container sleeps, everything on its local filesystem is discarded. The runner saves the worktree, the agent's session and `/tmp` to the hub's R2 bucket through `http://state.factory`. It saves every 60 seconds during a run, and again when the run ends, whether it succeeded or failed. A save with no changes uploads nothing.
+
+Agents often use `/tmp` as a working area, so the runner saves it with the worktree, and restores it when a new instance checks out the worktree. It saves at most 512 MiB of `/tmp`. A bigger `/tmp` isn't saved, and the run's reply says so.
 
 If a container fails during a run, the work up to the last save is kept. The next run in that worktree restores it and resumes the agent's session. See [Lost runs](#lost-runs).
 

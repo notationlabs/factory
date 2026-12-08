@@ -35,7 +35,7 @@ const alive = (pid: number) => {
 // exits with no result after it reports its session, runs until it's stopped the first time,
 // waits for the runner to refresh its tokens, hangs, writes messages
 // before its result, has the fake earlyoom stop it, keeps running after its result, stalls after it edits the worktree and reports its
-// session the first time, or writes to /tmp, when the prompt says so.
+// session the first time, or writes to or empties /tmp, when the prompt says so.
 const FAKE_CLAUDE = `#!/bin/sh
 prompt="$(cat)"
 case "$prompt" in
@@ -110,6 +110,7 @@ case "$prompt" in
     mkdir -p "${tmp}/work"
     echo scratch > "${tmp}/work/notes.txt" ;;
   *"fill tmp"*) head -c 2000000 /dev/zero > "${tmp}/big" ;;
+  *"empty tmp"*) rm -f "${tmp}/big" ;;
   *stall*)
     if [ ! -e draft.txt ]; then
       echo draft > draft.txt
@@ -1008,12 +1009,23 @@ test("after the container sleeps, a run restores /tmp as the agent left it", asy
   rmSync(join(tmp, "work"), { recursive: true });
 });
 
-test("a /tmp too big to save isn't saved, and the run's reply says so", async () => {
+test("a /tmp too big to save isn't saved, and the agent's next prompt says so until it's small enough", async () => {
   const id = "github:acme/api#31";
-  await post(run({ id, message: say(id, "fill tmp") }, { worktree: { branch: "issue-31" } }));
-  assert.match((await nextReply()).text, /^done\n\n> Factory saves at most 1 MiB of \S+\/tmp, and it has more, so its files will be lost when the container sleeps\.$/);
+  const at = { worktree: { branch: "issue-31" } };
+  await post(run({ id, message: say(id, "fill tmp") }, at));
+  assert.equal((await nextReply()).text, "done");
   assert.ok(!state.has("worktrees/issue-31.tmp.tar.gz"));
-  rmSync(join(tmp, "big"));
+  assert.match(output, /"state":"tmp too big to save"/);
+
+  await post(run({ id, message: say(id, "carry on") }, at));
+  assert.equal((await nextReply()).text, "done");
+  assert.match(lastPrompt(), /^### Note from Factory\n\nAt the end of your last turn, \S+\/tmp had more than 1 MiB, [^\n]+\n\n### Messages in thread since last turn/);
+
+  await post(run({ id, message: say(id, "empty tmp") }, at));
+  assert.equal((await nextReply()).text, "done");
+  await post(run({ id, message: say(id, "carry on again") }, at));
+  assert.equal((await nextReply()).text, "done");
+  assert.ok(lastPrompt().startsWith("### Messages in thread since last turn"));
 });
 
 test("a snapshot that can't be restored leaves a note, and the run starts from the remote", async () => {

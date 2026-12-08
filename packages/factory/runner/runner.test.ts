@@ -12,6 +12,8 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-runner-")));
 const bin = join(root, "bin");
 const data = join(root, "data");
 const home = join(root, "home");
+// The runner's /tmp.
+const tmp = join(root, "tmp");
 const calls = join(root, "calls");
 // The runner looks for a lease's processes here, as it does in /proc.
 const proc = join(root, "proc");
@@ -32,8 +34,8 @@ const alive = (pid: number) => {
 // working directory, and writes stream-json. It fails, edits the worktree,
 // exits with no result after it reports its session, runs until it's stopped the first time,
 // waits for the runner to refresh its tokens, hangs, writes messages
-// before its result, has the fake earlyoom stop it, keeps running after its result, or stalls after it edits the worktree and reports its
-// session the first time, when the prompt says so.
+// before its result, has the fake earlyoom stop it, keeps running after its result, stalls after it edits the worktree and reports its
+// session the first time, or writes to /tmp, when the prompt says so.
 const FAKE_CLAUDE = `#!/bin/sh
 prompt="$(cat)"
 case "$prompt" in
@@ -104,6 +106,10 @@ case "$prompt" in
     echo $! > linger.pid
     echo "{\\"type\\":\\"result\\",\\"result\\":\\"lingered\\",\\"session_id\\":\\"$session\\"}"
     wait ;;
+  *"use tmp"*)
+    mkdir -p "${tmp}/work"
+    echo scratch > "${tmp}/work/notes.txt" ;;
+  *"fill tmp"*) head -c 2000000 /dev/zero > "${tmp}/big" ;;
   *stall*)
     if [ ! -e draft.txt ]; then
       echo draft > draft.txt
@@ -263,6 +269,7 @@ const nextReply = () =>
 before(async () => {
   mkdirSync(bin);
   mkdirSync(home);
+  mkdirSync(tmp);
   writeFileSync(join(bin, "claude"), FAKE_CLAUDE, { mode: 0o755 });
   writeFileSync(join(bin, "agent"), FAKE_CURSOR, { mode: 0o755 });
   writeFileSync(join(bin, "droid"), FAKE_DROID, { mode: 0o755 });
@@ -361,6 +368,8 @@ const startRunner = async () => {
       PATH: `${bin}:${process.env.PATH}`,
       HOME: home,
       FACTORY_DATA: data,
+      FACTORY_TMP: tmp,
+      FACTORY_TMP_SAVE_LIMIT: String(1024 * 1024),
       FACTORY_PROC_DIR: proc,
       FACTORY_RUNNER_PORT: String(port),
       FACTORY_STATE_URL: `${serverUrl()}/state`,
@@ -397,6 +406,8 @@ const sleepContainer = async () => {
   rmSync(data, { recursive: true, force: true });
   rmSync(home, { recursive: true, force: true });
   mkdirSync(home);
+  rmSync(tmp, { recursive: true, force: true });
+  mkdirSync(tmp);
 };
 
 const run = (conversation: Run["conversation"], over: Partial<Run> = {}): Run => ({
@@ -980,6 +991,29 @@ test("after the container sleeps, a run restores its worktree and its conversati
   assert.equal(sh(worktree, "status", "--porcelain"), "D README.md\n?? notes.txt");
   const transcript = join(data, "agents", "coder", ".claude", "projects", "-p-issue-9", "s-issue-9.jsonl");
   assert.match(readFileSync(transcript, "utf8"), /edit the code\n<\/message>\n### Messages in thread since last turn[^]*carry on\n<\/message>\n$/);
+});
+
+test("after the container sleeps, a run restores /tmp as the agent left it", async () => {
+  const id = "github:acme/api#30";
+  await post(run({ id, message: say(id, "use tmp") }, { worktree: { branch: "issue-30" } }));
+  assert.equal((await nextReply()).text, "done");
+  assert.ok(state.has("worktrees/issue-30.tmp.tar.gz"));
+
+  await sleepContainer();
+  await startRunner();
+
+  await post(run({ id, message: say(id, "carry on") }, { worktree: { branch: "issue-30" } }));
+  assert.equal((await nextReply()).text, "done");
+  assert.equal(readFileSync(join(tmp, "work", "notes.txt"), "utf8"), "scratch\n");
+  rmSync(join(tmp, "work"), { recursive: true });
+});
+
+test("a /tmp too big to save isn't saved, and the run's reply says so", async () => {
+  const id = "github:acme/api#31";
+  await post(run({ id, message: say(id, "fill tmp") }, { worktree: { branch: "issue-31" } }));
+  assert.match((await nextReply()).text, /^done\n\n> Factory saves at most 1 MiB of \S+\/tmp, and it has more, so its files will be lost when the container sleeps\.$/);
+  assert.ok(!state.has("worktrees/issue-31.tmp.tar.gz"));
+  rmSync(join(tmp, "big"));
 });
 
 test("a snapshot that can't be restored leaves a note, and the run starts from the remote", async () => {

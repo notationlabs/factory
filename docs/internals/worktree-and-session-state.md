@@ -47,6 +47,14 @@ On a cold container start, `restoreWorktree` fetches the snapshot commit from th
 
 Gitignored build artifacts such as `node_modules` stay outside snapshot bundles and regenerate on demand.
 
+## `/tmp` snapshots
+
+A container serves one worktree, so the runner saves `/tmp` with it, as a gzip tarball at `worktrees/<branch>.tmp.tar.gz` or `scratch/<conversation>.tmp.tar.gz`. It saves on the same schedule as the worktree, and leaves out its own `factory-*` temporary directories.
+
+Each save first walks `/tmp` and hashes each file's path, size and time. If the hash hasn't changed since the last save, it uploads nothing. If the files add up to more than 512 MiB, it uploads nothing and adds a note to the run's reply, once per run. `FACTORY_TMP_SAVE_LIMIT` sets the limit in bytes. A failed save of `/tmp` is logged, and doesn't stop the worktree and session from being saved.
+
+`checkout` restores `/tmp` when the worktree isn't on disk, which means the instance has just started. If the restore fails, the run's reply says that `/tmp` started empty.
+
 ## Per-agent config and session persistence
 
 Runtimes that support relocating their configuration directory isolate state per agent ID under `/data/agents/<slug(agent.id)>/<configDir>`:

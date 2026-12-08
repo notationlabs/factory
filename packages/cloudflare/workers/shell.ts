@@ -82,10 +82,11 @@ const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
  * a new terminal with `--pty`. The SSH session's terminal isn't the
  * controlling terminal of the process that they start, so without it bash
  * has no job control and full-screen interfaces can't take the terminal.
- * The command also runs them with util-linux's `setsid -w -c`, if the image
- * has it, which makes the SSH session's terminal their controlling terminal.
- * Otherwise they get no SIGWINCH when the person resizes the terminal, and
- * the new terminal keeps its first size. The SSH session sets no `TERM`, so
+ * The command also runs the shell or the user switch with util-linux's
+ * `setsid -w -c`, if the image has it and it can take the terminal, which
+ * makes the SSH session's terminal their controlling terminal. Otherwise
+ * `runuser` and `su` get no SIGWINCH when the person resizes the terminal,
+ * and the new terminal keeps its first size. The SSH session sets no `TERM`, so
  * the command sets one.
  */
 export const remoteCommand = (answer: AttachResult, args: string[] = [], tty = false) => {
@@ -94,7 +95,7 @@ export const remoteCommand = (answer: AttachResult, args: string[] = [], tty = f
   const exec = tty ? "exec $w" : "exec";
   return [
     ...(tty
-      ? ['export TERM="${TERM:-xterm-256color}"', 'w=; if setsid --help 2>&1 | grep -q -- --wait; then w="setsid -w -c"; fi']
+      ? ['export TERM="${TERM:-xterm-256color}"', 'w=; if setsid --help 2>&1 | grep -q -- --wait && setsid -w -c true 2>/dev/null; then w="setsid -w -c"; fi']
       : []),
     `set -- ${args.map(shellQuote).join(" ")}`,
     `s=${shellQuote(answer.script)}`,

@@ -463,6 +463,11 @@ const saveTmp = async (worktree: Worktree, previous?: string) => {
   const { bytes, summary } = await tmpContents(entries);
   if (bytes > TMP_SAVE_LIMIT) return { tooBig: bytes };
   if (summary === previous) return { summary };
+  // tar can't write an archive of no files, so an empty `TMP` is saved as an empty object.
+  if (entries.length === 0) {
+    await putState(worktree.tmpKey, Buffer.alloc(0));
+    return { summary };
+  }
   await withTempDir(async (dir) => {
     const tarball = join(dir, "tmp.tar.gz");
     // tar exits with 1 when a file changes or vanishes while it reads it,
@@ -477,7 +482,7 @@ const saveTmp = async (worktree: Worktree, previous?: string) => {
 /** Restores `TMP` from the state store, if it has a save of it. */
 const restoreTmp = async (worktree: Worktree) => {
   const tarball = await getState(worktree.tmpKey);
-  if (!tarball) return;
+  if (!tarball?.length) return;
   await mkdir(TMP, { recursive: true });
   await withTempDir(async (dir) => {
     await writeFile(join(dir, "tmp.tar.gz"), tarball);
@@ -628,8 +633,12 @@ const refreshTokens = async (run: Run, clone = false) => {
 /** The thread's messages that a session has seen: a hash of each one's body, by its id. */
 type Seen = Record<string, string>;
 
-/** An agent's session in a conversation, with the messages that runs have passed it. */
-type Session = { id: string; cwd: string; seen: Seen };
+/**
+ * An agent's session in a conversation, with the messages that runs have
+ * passed it. `tmpTooBig` is the size of `TMP` when the last save found it too
+ * big to save, which the agent's next prompt tells it.
+ */
+type Session = { id: string; cwd: string; seen: Seen; tmpTooBig?: number };
 
 /** What names a session on the runner: its conversation and agent. */
 type SessionOwner = { conversation: Pick<Run["conversation"], "id">; agent: Pick<Run["agent"], "id"> };
@@ -722,8 +731,9 @@ const saveSession = async (run: SessionOwner, transcripts: string, session: Sess
 };
 
 /**
- * Saves a run's worktree, session and `TMP` to the state store, one save
- * at a time. A `TMP` too big to save adds a note to `notes`, once. `session` returns the session to save, or undefined while the runner
+ * Saves a run's worktree, `TMP` and session to the state store, one save
+ * at a time. When `TMP` is too big to save, the session records its size.
+ * `session` returns the session to save, or undefined while the runner
  * doesn't know the session's id. `during` starts a save every
  * `SAVE_INTERVAL_MS` while the agent runs, unless one is in progress, and
  * returns a function that stops them. `final` waits for a save in progress,
@@ -735,26 +745,29 @@ const saver = (
   worktree: Worktree,
   transcripts: string,
   session: () => Session | undefined,
-  notes?: string[],
 ) => {
-  const last: { worktree?: string; session?: string; tmp?: string } = {};
+  const last: { worktree?: string; session?: string; tmp?: string; tmpTooBig?: number } = {};
   let inflight: Promise<void> | undefined;
-  let warned = false;
   const save = async () => {
     last.worktree = await saveWorktree(worktree, last.worktree);
-    const current = session();
-    if (current) last.session = await saveSession(run, transcripts, current, last.session);
-    // A failed save of `TMP` leaves the worktree and session saved, so it's reported apart from theirs.
+    // A failed save of `TMP` is only logged, so that the session is still saved.
     try {
       const tmp = await saveTmp(worktree, last.tmp);
-      if ("summary" in tmp) last.tmp = tmp.summary;
-      else if (!warned) {
-        warned = true;
-        log({ run: run.id, state: "tmp too big to save", bytes: tmp.tooBig });
-        notes?.push(`Factory saves at most ${size(TMP_SAVE_LIMIT / 1024 / 1024)} of ${TMP}, and it has more, so its files will be lost when the container sleeps.`);
+      if ("tooBig" in tmp && last.tmpTooBig === undefined) {
+        log({ run: run.id, state: "tmp too big to save", bytes: tmp.tooBig, limit: TMP_SAVE_LIMIT });
       }
+      last.tmp = "summary" in tmp ? tmp.summary : undefined;
+      last.tmpTooBig = "tooBig" in tmp ? tmp.tooBig : undefined;
     } catch (error) {
       log({ run: run.id, state: "tmp save failed", error: message(error) });
+    }
+    const current = session();
+    if (current) {
+      const { tmpTooBig: _, ...rest } = current;
+      const saving: Session = last.tmpTooBig === undefined ? rest : { ...rest, tmpTooBig: last.tmpTooBig };
+      // The next run reads the session from disk if the container is still awake.
+      await writeSession(run, saving);
+      last.session = await saveSession(run, transcripts, saving, last.session);
     }
   };
   return {
@@ -839,7 +852,7 @@ const renderMessage = (m: ThreadMessage, { edited, trigger }: { edited: boolean;
  * router admitted the run, even through an author set that the channel
  * can't check for each message, such as a team.
  */
-const buildPrompt = (run: Run, messages: ThreadMessage[], seen: Seen | undefined) => {
+const buildPrompt = (run: Run, messages: ThreadMessage[], seen: Seen | undefined, tmpTooBig?: number) => {
   const { event } = run.conversation;
   const trigger = messages.find((m) => m.id === run.conversation.message);
   const admitted = (m: ThreadMessage) => (trigger && !m.agent && !m.bot && m.author === trigger.author ? { ...m, canTrigger: true } : m);
@@ -847,7 +860,15 @@ const buildPrompt = (run: Run, messages: ThreadMessage[], seen: Seen | undefined
     ? messages.filter((m) => m.agent !== run.agent.id && seen[m.id] !== bodyHash(m.body))
     : messages;
   if (unseen.length === 0 && !event) return undefined;
-  const parts = event ? ["### Event", event] : [];
+  const parts: string[] = [];
+  if (tmpTooBig !== undefined) {
+    const limit = size(Math.round(TMP_SAVE_LIMIT / 1024 / 1024));
+    parts.push(
+      "### Note from Factory",
+      `At the end of your last turn, ${TMP} had more than ${limit}, which is the most that Factory saves for when the container sleeps. So Factory didn't save it, and if the container has slept since, its files are gone. Keep ${TMP} under ${limit} if you need its files to last.`,
+    );
+  }
+  if (event) parts.push("### Event", event);
   if (unseen.length > 0) {
     parts.push(seen ? "### Messages in thread since last turn" : "### Messages in thread");
     for (const m of unseen) {
@@ -1137,7 +1158,7 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
   const saved = await readSession(run);
   const session = saved?.cwd === worktree.path ? saved : undefined;
   const messages = await readThread(run);
-  const prompt = buildPrompt(run, messages, session?.seen);
+  const prompt = buildPrompt(run, messages, session?.seen, session?.tmpTooBig);
   if (prompt === undefined) return undefined;
   const seen = Object.fromEntries(messages.map((m) => [m.id, bodyHash(m.body)]));
   // The router minted the run's tokens when it dispatched the run, and they
@@ -1148,7 +1169,7 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
   let sessionId = session?.id;
   let sessionSeen = session?.seen ?? {};
   const current = () => (sessionId ? { id: sessionId, cwd: worktree.path, seen: sessionSeen } : undefined);
-  const saves = saver(run, worktree, transcripts, current, notes);
+  const saves = saver(run, worktree, transcripts, current);
   try {
     await writeFiles([run.files, agentFiles(run)], {
       worktree: worktree.path,

@@ -82,20 +82,27 @@ const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
  * a new terminal with `--pty`. The SSH session's terminal isn't the
  * controlling terminal of the process that they start, so without it bash
  * has no job control and full-screen interfaces can't take the terminal.
- * The SSH session sets no `TERM`, so the command sets one.
+ * The command also runs them with util-linux's `setsid -w -c`, if the image
+ * has it, which makes the SSH session's terminal their controlling terminal.
+ * Otherwise they get no SIGWINCH when the person resizes the terminal, and
+ * the new terminal keeps its first size. The SSH session sets no `TERM`, so
+ * the command sets one.
  */
 export const remoteCommand = (answer: AttachResult, args: string[] = [], tty = false) => {
   const has = (tool: string) => `command -v ${tool} >/dev/null 2>&1`;
   const pty = tty ? " --pty" : "";
+  const exec = tty ? "exec $w" : "exec";
   return [
-    ...(tty ? ['export TERM="${TERM:-xterm-256color}"'] : []),
+    ...(tty
+      ? ['export TERM="${TERM:-xterm-256color}"', 'w=; if setsid --help 2>&1 | grep -q -- --wait; then w="setsid -w -c"; fi']
+      : []),
     `set -- ${args.map(shellQuote).join(" ")}`,
     `s=${shellQuote(answer.script)}`,
-    `if [ "$(id -u)" != 0 ]; then if [ ! -r "$s" ]; then echo "factory: The SSH session runs as $(id -un), which can't read the instance's credentials. It needs to run as root or as factory." >&2; exit 1; fi; exec sh "$s" "$@"`,
-    `elif ${has("runuser")}; then exec runuser${pty} -u factory -- sh "$s" "$@"`,
-    `elif ${has("setpriv")}; then exec setpriv --reuid="$(id -u factory)" --regid="$(id -g factory)" --init-groups -- sh "$s" "$@"`,
+    `if [ "$(id -u)" != 0 ]; then if [ ! -r "$s" ]; then echo "factory: The SSH session runs as $(id -un), which can't read the instance's credentials. It needs to run as root or as factory." >&2; exit 1; fi; ${exec} sh "$s" "$@"`,
+    `elif ${has("runuser")}; then ${exec} runuser${pty} -u factory -- sh "$s" "$@"`,
+    `elif ${has("setpriv")}; then ${exec} setpriv --reuid="$(id -u factory)" --regid="$(id -g factory)" --init-groups -- sh "$s" "$@"`,
     // su passes the arguments after the user to the shell, which runs them as `$@`.
-    `elif ${has("su")}; then exec su${pty} factory -s /bin/sh -c 'exec "$@"' factory-su sh "$s" "$@"`,
+    `elif ${has("su")}; then ${exec} su${pty} factory -s /bin/sh -c 'exec "$@"' factory-su sh "$s" "$@"`,
     `else echo "factory: The SSH session runs as root, and the container has no runuser, setpriv or su to become factory." >&2; exit 1; fi`,
   ].join("; ");
 };

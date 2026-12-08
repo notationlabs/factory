@@ -166,10 +166,11 @@ test("an interactive remote command opens a new terminal as factory and sets TER
   const answer = { script: "/data/shell/leases/l1" };
   const interactive = remoteCommand(answer, [], true);
   assert.match(interactive, /^export TERM="\$\{TERM:-xterm-256color\}"; /);
-  assert.match(interactive, /exec runuser --pty -u factory -- /);
-  assert.match(interactive, /exec su --pty factory /);
+  assert.match(interactive, /w="setsid -w -c"/);
+  assert.match(interactive, /exec \$w runuser --pty -u factory -- /);
+  assert.match(interactive, /exec \$w su --pty factory /);
   const command = remoteCommand(answer, ["true"]);
-  assert.doesNotMatch(command, /--pty|TERM=/);
+  assert.doesNotMatch(command, /--pty|TERM=|setsid/);
 });
 
 test("the ProxyCommand runs cf containers ssh --stdio, or wrangler without cf, or says it needs one", () => {

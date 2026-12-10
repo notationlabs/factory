@@ -28,9 +28,12 @@ While the agent runs up to the 2-hour `RUN_TIMEOUT_MS` limit, a 30-minute timer 
 
 ## Prompt construction and injection defense
 
-When a run leaves the queue, `readThread` fetches the full thread live from `POST /messages` and compares SHA-256 `bodyHash` digests against the conversation's saved `seen` map:
+When a run leaves the queue, `readThread` fetches the full thread live from `POST /messages`. If the router can't be reached or answers with a 5xx status, the runner waits 5 seconds and asks again, up to 3 times in all. The router's own requests to GitHub are retried as well, so a brief failure between Cloudflare and GitHub doesn't fail the run.
 
-- **Deduplication** – New sessions receive the whole thread; resumed sessions in the same `cwd` receive only unseen or edited messages, skipping the run silently if nothing changed and no `conversation.event` fired.
+`readThread` then compares SHA-256 `bodyHash` digests against the conversation's saved `seen` map:
+
+- **Deduplication** – New sessions receive the whole thread; resumed sessions in the same `cwd` receive only unseen or edited messages, skipping the run silently if nothing changed, no `conversation.event` fired and the run isn't `restarted`.
+- **Restarts** – A run with `restarted` replaces a lost run. Its prompt starts with a note that the last run's reply didn't reach the thread, and it never skips.
 - **Trust attributes** – Rendered `<message>` tags carry sender identity, role, and `can_trigger_agent` attributes for human posts or `agent` for hub replies, escaping embedded message tags in bodies.
 - **System prompt** – `systemPrompt` combines the runner's headless instructions, channel context such as repository and role definitions, and the agent's optional `.factory/` prompt file.
 
@@ -41,6 +44,8 @@ While streaming CLI output, `replies` throttles `POST /relay` edits to every 10 
 Each update passes the router-signed `ReplyMessage` ID so progress overwrites the same comment throughout the run.
 
 The final relay carries a `report`: the runtime's name, the runtime's session ID, the model that the CLI reported, the worktree's `HEAD` commit, the run's duration, and the `stats` that the runtime's `parse` returned. The router records the session ID and builds the reply footer from the report. A skipped run's note carries no report.
+
+If the final relay fails with a network error or a 5xx status, the runner tries it again after 10 seconds, doubling the wait each time, up to 5 times in total (`FINISH_ATTEMPTS`). If it still fails, or the router refuses it because the run is lost, the runner saves the session again with the `seen` hashes from before the run. The next run then gets the run's messages again.
 
 If the agent's final message is `[no reply]`, the runner sends its last relay with `silent` and `done`, and the router deletes the progress comment. Case, markdown and punctuation around the marker don't count, so `**[No reply].**` is the marker too. The runner never shows the marker as progress. A run that has notes, such as a failed save, posts its notes as the reply instead.
 

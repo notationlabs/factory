@@ -4,6 +4,9 @@ import { test } from "node:test";
 import type { Delivery } from "@notation/factory/router";
 import { forgetMemberships } from "./membership.ts";
 import { channel as github, type GithubEvent, mentions, verifySignature, webhookSecret } from "./index.ts";
+import { githubRetry } from "./repos.ts";
+
+githubRetry.delays = [0, 0];
 
 const encode = (s: string) => new TextEncoder().encode(s);
 

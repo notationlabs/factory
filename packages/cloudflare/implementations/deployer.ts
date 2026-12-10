@@ -225,6 +225,7 @@ export class Deployer
         "factory:runner-modules": runnerModulesModule(id, accounts, router),
       }),
       url: false,
+      observability: { enabled: true },
       bindings: () => ({
         [KV_BINDING]: router.kv,
         // Keeps outposts' worktrees and sessions while their containers sleep.

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { forgetMemberships, MEMBERSHIP_TTL_MS, repoRole } from "./membership.ts";
+import { githubRetry } from "./repos.ts";
+
+githubRetry.delays = [0, 0];
 
 /** Runs `body` with GitHub's collaborator permission API answering `role`, and counts the calls. */
 const withRole = async (role: () => string, body: (calls: () => number) => Promise<void>) => {

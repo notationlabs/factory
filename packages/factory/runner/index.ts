@@ -58,6 +58,18 @@ const DONE_RETRY_MS = Number(process.env.FACTORY_DONE_RETRY_MS ?? 10 * 1000);
 /** How many times the runner posts a run's `done` heartbeat, until the router takes it. */
 const DONE_ATTEMPTS = 3;
 
+/** How long the runner waits before it posts a run's last reply again, after the router couldn't be reached or failed. It doubles after each attempt. */
+const FINISH_RETRY_MS = Number(process.env.FACTORY_FINISH_RETRY_MS ?? 10 * 1000);
+
+/** How many times the runner posts a run's last reply, until the router takes it. */
+const FINISH_ATTEMPTS = 5;
+
+/** How long the runner waits before it asks the router for a thread's messages again, after the router couldn't be reached or failed. */
+const THREAD_RETRY_MS = Number(process.env.FACTORY_THREAD_RETRY_MS ?? 5 * 1000);
+
+/** How many times the runner asks the router for a thread's messages, until the router answers. */
+const THREAD_ATTEMPTS = 3;
+
 /** The longest the runner waits, once it's told to stop, for the replies that say its runs were lost. */
 const STOP_REPLY_TIMEOUT_MS = 5000;
 
@@ -662,6 +674,18 @@ const writeSession = async (run: SessionOwner, session: Session) => {
 
 const sessionKey = (run: SessionOwner) => `sessions/${slug(run.conversation.id)}/${slug(run.agent.id)}`;
 
+/**
+ * Saves the session again with `seen` as the messages it has seen, on disk
+ * and in the state store, so that the next run gets the messages again.
+ */
+const unsee = async (run: SessionOwner, seen: Seen) => {
+  const session = await readSession(run);
+  if (!session) return;
+  const saving: Session = { ...session, seen };
+  await writeSession(run, saving);
+  await putState(`${sessionKey(run)}.json`, Buffer.from(JSON.stringify(saving)));
+};
+
 /** Imports the hub's runner module at `path`, once for each version of it. */
 const loadModule = async <T>(path: string): Promise<T> => {
   const response = await fetch(`${MODULES_URL}/${path}`);
@@ -807,18 +831,37 @@ const restoreSession = async (run: SessionOwner, transcripts: string) => {
   await writeFile(sessionPath(run), session);
 };
 
-/** Asks the router's `/messages` route, on the same origin as its `/relay` route, for the messages in the run's thread. */
+/**
+ * Asks the router's `/messages` route, on the same origin as its `/relay`
+ * route, for the messages in the run's thread. Asks up to `THREAD_ATTEMPTS`
+ * times in all, while the router can't be reached or fails.
+ */
 const readThread = async (run: Run) => {
   const body: MessagesRequest = { ticket: run.reply.ticket, signature: run.reply.signature };
-  const response = await fetch(new URL("/messages", run.reply.url), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const response = await askThread(run, JSON.stringify(body));
   if (!response.ok) {
     throw new Error(`The router refused the thread's messages with status ${response.status}: ${await response.text()}`);
   }
   return ((await response.json()) as MessagesResult).messages;
+};
+
+/** Posts `body` to the router's `/messages` route, again after `THREAD_RETRY_MS` while the router can't be reached or fails. */
+const askThread = async (run: Run, body: string): Promise<Response> => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(new URL("/messages", run.reply.url), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      });
+      if (response.status < 500 || attempt === THREAD_ATTEMPTS) return response;
+      log({ run: run.id, state: "thread read refused", status: response.status, error: await response.text() });
+    } catch (error) {
+      if (attempt === THREAD_ATTEMPTS) throw error;
+      log({ run: run.id, state: "thread read failed", error: message(error) });
+    }
+    await new Promise((resolve) => setTimeout(resolve, THREAD_RETRY_MS));
+  }
 };
 
 const bodyHash = (body: string) => createHash("sha256").update(body).digest("hex");
@@ -841,16 +884,21 @@ const renderMessage = (m: ThreadMessage, { edited, trigger }: { edited: boolean;
   return `<message ${attributes}>\n${body}\n</message>`;
 };
 
+/** What a restarted run's prompt tells the agent. */
+const RESTARTED_NOTE =
+  "Your last run in this conversation stopped before its reply reached the thread, so it was restarted. Reply to the thread's latest messages again, even if you answered them in your last turn.";
+
 /**
  * The run's prompt, from its thread's messages, or undefined if the agent
- * has seen them all and no event started the run. Without `seen`, the
- * session is new, and the prompt has the whole thread. With it, the prompt
- * has the messages the session hasn't seen, and those edited since, but not
- * the agent's own replies. The messages keep the thread's order, and the one
- * that started the run is marked as the trigger. An event that started the
+ * has seen them all and neither an event nor a restart started the run.
+ * Without `seen`, the session is new, and the prompt has the whole thread.
+ * With it, the prompt has the messages the session hasn't seen, and those
+ * edited since, but not the agent's own replies. The messages keep the
+ * thread's order, and the one that started the run is marked as the trigger. An event that started the
  * run comes first. The trigger's author can trigger the agent, since the
  * router admitted the run, even through an author set that the channel
- * can't check for each message, such as a team.
+ * can't check for each message, such as a team. Factory's notes come
+ * first: that the run is a restart, and that the last save skipped `TMP`.
  */
 const buildPrompt = (run: Run, messages: ThreadMessage[], seen: Seen | undefined, tmpTooBig?: number) => {
   const { event } = run.conversation;
@@ -859,15 +907,16 @@ const buildPrompt = (run: Run, messages: ThreadMessage[], seen: Seen | undefined
   const unseen = seen
     ? messages.filter((m) => m.agent !== run.agent.id && seen[m.id] !== bodyHash(m.body))
     : messages;
-  if (unseen.length === 0 && !event) return undefined;
-  const parts: string[] = [];
+  if (unseen.length === 0 && !event && !run.restarted) return undefined;
+  const notes: string[] = [];
+  if (run.restarted) notes.push(RESTARTED_NOTE);
   if (tmpTooBig !== undefined) {
     const limit = size(Math.round(TMP_SAVE_LIMIT / 1024 / 1024));
-    parts.push(
-      "### Note from Factory",
+    notes.push(
       `At the end of your last turn, ${TMP} had more than ${limit}, which is the most that Factory saves for when the container sleeps. So Factory didn't save it, and if the container has slept since, its files are gone. Keep ${TMP} under ${limit} if you need its files to last.`,
     );
   }
+  const parts: string[] = notes.length ? ["### Note from Factory", ...notes] : [];
   if (event) parts.push("### Event", event);
   if (unseen.length > 0) {
     parts.push(seen ? "### Messages in thread since last turn" : "### Messages in thread");
@@ -958,6 +1007,18 @@ const assertCommand = async (command: string, name: string) => {
   }
 };
 
+/** A reply that the router answered with an error status. */
+class RelayRefused extends Error {
+  readonly status: number;
+  constructor(status: number, text: string) {
+    super(text);
+    this.status = status;
+  }
+}
+
+/** Whether a reply may land if it's posted again: the router couldn't be reached, or failed. */
+const retryable = (error: unknown) => !(error instanceof RelayRefused) || error.status >= 500;
+
 /**
  * Posts `text` to the run's conversation, in place of `message` if it's set.
  * With `done`, it's the run's last reply. Resolves to the message the router
@@ -985,7 +1046,7 @@ const relay = async (run: Run, text: string, message: ReplyMessage | undefined, 
     result = JSON.parse(answer);
   } catch {}
   if (response.status === 409 && result.lost) return "lost";
-  if (!response.ok) throw new Error(`The router refused the reply with status ${response.status}: ${answer}`);
+  if (!response.ok) throw new RelayRefused(response.status, `The router refused the reply with status ${response.status}: ${answer}`);
   return result.message;
 };
 
@@ -1089,14 +1150,27 @@ const replies = (run: Run, lost: AbortController) => {
         model = name;
       },
     } satisfies Progress,
-    /** Posts the final reply. `report` gets the model that the CLI said it runs. */
-    finish(text: string, done = true, silent = false, report?: RunReport) {
+    /**
+     * Posts the final reply, up to `FINISH_ATTEMPTS` times in all while the
+     * router can't be reached or fails. `report` gets the model that the
+     * CLI said it runs.
+     */
+    async finish(text: string, done = true, silent = false, report?: RunReport) {
       clearTimeout(timer);
       clearTimeout(ticker);
       timer = undefined;
       ticker = undefined;
       pending = undefined;
-      return post(text, done, silent, report && { ...report, ...(model && { model }) });
+      const reported = report && { ...report, ...(model && { model }) };
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await post(text, done, silent, reported);
+        } catch (error) {
+          if (attempt >= FINISH_ATTEMPTS || !retryable(error) || lost.signal.aborted) throw error;
+          log({ run: run.id, state: "reply retry", attempt, error: message(error) });
+          await new Promise((resolve) => setTimeout(resolve, FINISH_RETRY_MS * 2 ** (attempt - 1)));
+        }
+      }
     },
   };
 };
@@ -1140,12 +1214,14 @@ const held = new Map<string, Held>();
  *    is lost gets this run's messages again.
  * 6. Saves the session file, with the messages the agent has now seen, if
  *    the runner knows the session's id, from the CLI's result or from its
- *    output during the run, even if the CLI failed.
+ *    output during the run, even if the CLI failed. Sets `read.before` to
+ *    the messages it had seen before, which `execute` saves again if the
+ *    run's reply doesn't reach the conversation.
  * 7. Saves the worktree and the session to the state store, whether or not
  *    the agent succeeded. The saves in steps 5 and 7 save the same session
  *    that step 6 writes, so the last save never uploads an older session.
  */
-const perform = async (run: Run, notes: string[], report: RunReport, progress: Progress, lost: AbortSignal) => {
+const perform = async (run: Run, notes: string[], report: RunReport, progress: Progress, lost: AbortSignal, read: { before?: Seen }) => {
   const worktree = worktreeOf(run);
   const adapter = await loadRuntime(run.agent.runtime);
   report.runtime = adapter.name;
@@ -1203,7 +1279,10 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
       sessionId = result.sessionId ?? sessionId;
       if (result.stats) report.stats = result.stats;
       // A lost run's session keeps the messages it had seen before the run, so the restarted run gets them again.
-      if (!lost.aborted) sessionSeen = seen;
+      if (!lost.aborted) {
+        read.before = sessionSeen;
+        sessionSeen = seen;
+      }
       const ended = current();
       if (ended) await writeSession(run, ended);
       if (result.error) throw new Error(result.error);
@@ -1243,10 +1322,12 @@ const SKIPPED_NOTE = "> An earlier run already read these messages, so this run 
  * posted a message while the run waited for its container, which the run
  * replaces with `SKIPPED_NOTE`. A run whose agent ends with `NO_REPLY` posts
  * nothing, and the router deletes its message, unless the run has notes,
- * which it then posts alone. A
- * run that the router marks lost is over: if
+ * which it then posts alone. A run that the router marks lost is over: if
  * it's queued, it doesn't start, and if it's running, the runner stops its
- * agent, saves its worktree and session, and posts nothing.
+ * agent, saves its worktree and session, and posts nothing. If the run's
+ * last reply doesn't reach the conversation, its session is saved again
+ * with the messages it had seen before the run, so the next run, such as
+ * its restart, gets them again.
  */
 const execute = async (entry: Held) => {
   const { run, reply, lost } = entry;
@@ -1257,11 +1338,12 @@ const execute = async (entry: Held) => {
   const notes: string[] = [];
   runningNotes = notes;
   const report: RunReport = {};
+  const read: { before?: Seen } = {};
   let text: string;
   let silent = false;
   let skipped = false;
   try {
-    const result = await perform(run, notes, report, reply.progress, lost.signal);
+    const result = await perform(run, notes, report, reply.progress, lost.signal, read);
     if (result === undefined) {
       log({ run: run.id, state: "skipped", reason: "no new messages" });
       if (!reply.message()) return await heartbeatDone(entry);
@@ -1281,13 +1363,20 @@ const execute = async (entry: Held) => {
   } finally {
     runningNotes = undefined;
   }
-  if (lost.signal.aborted) return log({ run: run.id, state: "stopped", reason: "lost", ms: Date.now() - started });
-  try {
-    const parts = [...(silent ? [] : [text || "(The agent finished with no message.)"]), ...notes.map((note) => `> ${note}`)];
-    // A skipped run's note gets no report, so the router adds no footer to it.
-    await reply.finish(parts.join("\n\n"), true, parts.length === 0, skipped ? undefined : { ...report, ms: Date.now() - started });
-  } catch (error) {
-    log({ run: run.id, state: "relay failed", error: message(error) });
+  let delivered = false;
+  if (lost.signal.aborted) log({ run: run.id, state: "stopped", reason: "lost", ms: Date.now() - started });
+  else {
+    try {
+      const parts = [...(silent ? [] : [text || "(The agent finished with no message.)"]), ...notes.map((note) => `> ${note}`)];
+      // A skipped run's note gets no report, so the router adds no footer to it.
+      await reply.finish(parts.join("\n\n"), true, parts.length === 0, skipped ? undefined : { ...report, ms: Date.now() - started });
+      delivered = !lost.signal.aborted;
+    } catch (error) {
+      log({ run: run.id, state: "relay failed", error: message(error) });
+    }
+  }
+  if (read.before && !delivered) {
+    await unsee(run, read.before).catch((error: unknown) => log({ run: run.id, state: "unsee failed", error: message(error) }));
   }
 };
 

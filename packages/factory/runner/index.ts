@@ -58,6 +58,12 @@ const DONE_RETRY_MS = Number(process.env.FACTORY_DONE_RETRY_MS ?? 10 * 1000);
 /** How many times the runner posts a run's `done` heartbeat, until the router takes it. */
 const DONE_ATTEMPTS = 3;
 
+/** How long the runner waits before it asks the router for a thread's messages again, after the router couldn't be reached or failed. */
+const THREAD_RETRY_MS = Number(process.env.FACTORY_THREAD_RETRY_MS ?? 5 * 1000);
+
+/** How many times the runner asks the router for a thread's messages, until the router answers. */
+const THREAD_ATTEMPTS = 3;
+
 /** The longest the runner waits, once it's told to stop, for the replies that say its runs were lost. */
 const STOP_REPLY_TIMEOUT_MS = 5000;
 
@@ -807,18 +813,37 @@ const restoreSession = async (run: SessionOwner, transcripts: string) => {
   await writeFile(sessionPath(run), session);
 };
 
-/** Asks the router's `/messages` route, on the same origin as its `/relay` route, for the messages in the run's thread. */
+/**
+ * Asks the router's `/messages` route, on the same origin as its `/relay`
+ * route, for the messages in the run's thread. Asks up to `THREAD_ATTEMPTS`
+ * times in all, while the router can't be reached or fails.
+ */
 const readThread = async (run: Run) => {
   const body: MessagesRequest = { ticket: run.reply.ticket, signature: run.reply.signature };
-  const response = await fetch(new URL("/messages", run.reply.url), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const response = await askThread(run, JSON.stringify(body));
   if (!response.ok) {
     throw new Error(`The router refused the thread's messages with status ${response.status}: ${await response.text()}`);
   }
   return ((await response.json()) as MessagesResult).messages;
+};
+
+/** Posts `body` to the router's `/messages` route, again after `THREAD_RETRY_MS` while the router can't be reached or fails. */
+const askThread = async (run: Run, body: string): Promise<Response> => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(new URL("/messages", run.reply.url), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      });
+      if (response.status < 500 || attempt === THREAD_ATTEMPTS) return response;
+      log({ run: run.id, state: "thread read refused", status: response.status, error: await response.text() });
+    } catch (error) {
+      if (attempt === THREAD_ATTEMPTS) throw error;
+      log({ run: run.id, state: "thread read failed", error: message(error) });
+    }
+    await new Promise((resolve) => setTimeout(resolve, THREAD_RETRY_MS));
+  }
 };
 
 const bodyHash = (body: string) => createHash("sha256").update(body).digest("hex");

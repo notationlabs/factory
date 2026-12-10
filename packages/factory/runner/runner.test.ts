@@ -242,8 +242,8 @@ const state = new Map<string, Buffer>();
 const writes = new Map<string, number>();
 /** Each conversation's thread, which the fake router answers for its runs. */
 const threads = new Map<string, ThreadMessage[]>();
-/** The conversations whose threads the fake router can't read. */
-const unreadable = new Set<string>();
+/** How many more times the fake router fails to read each conversation's thread. */
+const unreadable = new Map<string, number>();
 let said = 0;
 
 /** Adds a message from alice, who can trigger the agent, to a conversation's thread, and returns its id. */
@@ -314,7 +314,9 @@ before(async () => {
       if (pathname === "/messages") {
         const { ticket } = JSON.parse(Buffer.concat(chunks).toString()) as MessagesRequest;
         const { conversation } = ticket.thread as { conversation: string };
-        if (unreadable.has(conversation)) {
+        const failures = unreadable.get(conversation) ?? 0;
+        if (failures > 0) {
+          unreadable.set(conversation, failures - 1);
           response.statusCode = 502;
           return response.end(JSON.stringify({ error: "GitHub is down" }));
         }
@@ -380,6 +382,7 @@ const startRunner = async () => {
       FACTORY_SAVE_INTERVAL_MS: "200",
       FACTORY_HEARTBEAT_INTERVAL_MS: "200",
       FACTORY_DONE_RETRY_MS: "50",
+      FACTORY_THREAD_RETRY_MS: "50",
       FACTORY_RESULT_GRACE_MS: "300",
       // Clones of github.com come from the local remotes.
       GIT_CONFIG_COUNT: "1",
@@ -828,9 +831,18 @@ test("a run whose session is lost gets the whole thread again", async () => {
 
 test("a run whose thread the router can't read replies with the error", async () => {
   const id = "github:acme/api#42";
-  unreadable.add(id);
+  unreadable.set(id, Infinity);
   await post(run({ id, message: say(id, "go") }, { worktree: { branch: "issue-42" } }));
   assert.match((await nextReply()).text, /^The run failed: The router refused the thread's messages with status 502: .*GitHub is down/);
+});
+
+test("a run asks for its thread again while the router fails, and runs once the router answers", async () => {
+  const id = "github:acme/api#45";
+  unreadable.set(id, 2);
+  await post(run({ id, message: say(id, "go") }, { worktree: { branch: "issue-45" } }));
+  assert.equal((await nextReply()).text, "done");
+  assert.equal(unreadable.get(id), 0);
+  assert.match(lastPrompt(), /<message [^>]+ trigger="true">\ngo\n<\/message>$/);
 });
 
 test("each agent has its own config directory, with its own files over the container's, and its own transcripts", async () => {

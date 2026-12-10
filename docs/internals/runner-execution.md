@@ -28,7 +28,9 @@ While the agent runs up to the 2-hour `RUN_TIMEOUT_MS` limit, a 30-minute timer 
 
 ## Prompt construction and injection defense
 
-When a run leaves the queue, `readThread` fetches the full thread live from `POST /messages` and compares SHA-256 `bodyHash` digests against the conversation's saved `seen` map:
+When a run leaves the queue, `readThread` fetches the full thread live from `POST /messages`. If the router can't be reached or answers with a 5xx status, the runner waits 5 seconds and asks again, up to 3 times in all. The router's own requests to GitHub are retried as well, so a brief failure between Cloudflare and GitHub doesn't fail the run.
+
+`readThread` then compares SHA-256 `bodyHash` digests against the conversation's saved `seen` map:
 
 - **Deduplication** – New sessions receive the whole thread; resumed sessions in the same `cwd` receive only unseen or edited messages, skipping the run silently if nothing changed and no `conversation.event` fired.
 - **Trust attributes** – Rendered `<message>` tags carry sender identity, role, and `can_trigger_agent` attributes for human posts or `agent` for hub replies, escaping embedded message tags in bodies.

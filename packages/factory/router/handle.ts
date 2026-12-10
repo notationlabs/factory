@@ -575,6 +575,7 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
       ...(conversation.context && { context: conversation.context }),
     },
     ...(worktree && { worktree }),
+    ...(d.dispatch.restarted && { restarted: true }),
     cloneToken,
     tokens,
     refresh,
@@ -621,8 +622,9 @@ const answered = (channel: RemoteChannel, delivery: Delivery<unknown>, run: stri
  *    run that comes back doesn't replace the lost notice.
  * 2. With `done`, stops watching the run once the reply is posted, and has
  *    the channel show that the delivery's post is answered. A reply that
- *    fails leaves the run watched, so the lost notice replaces the run's
- *    last message.
+ *    the channel fails to post answers 502, so the runner tries it again,
+ *    and leaves the run watched, so the lost notice replaces the run's last
+ *    message if the runner gives up.
  * 3. Without `done`, counts the reply as a heartbeat that names the posted
  *    message, if a heartbeat started watching the run. A run that stops
  *    before its next heartbeat then still has its last reply replaced by
@@ -658,10 +660,18 @@ const relay = async (request: Request, store: RouterStore) => {
   const session = done === true ? await sessionRecord(store, ticket, body.report) : undefined;
   const reported = body.report !== null && typeof body.report === "object";
   const footer = session && reported && silent !== true ? await footerOf(store, session, body.report, record, run, new URL(request.url).origin) : undefined;
-  const id =
-    silent === true
-      ? await removeReply(channel, ticket.thread, message?.id, run)
-      : await channel.reply(ticket.thread, text, message?.id, footer);
+  let id: string | undefined;
+  try {
+    id =
+      silent === true
+        ? await removeReply(channel, ticket.thread, message?.id, run)
+        : await channel.reply(ticket.thread, text, message?.id, footer);
+  } catch (error) {
+    // The body's `message` shadows the helper that reads an error's message.
+    const detail = error instanceof Error ? error.message : String(error);
+    console.error(JSON.stringify({ run, state: "reply failed", done: done === true, error: detail }));
+    return json(502, { error: detail });
+  }
   const beat = done === true ? { done: true } : typeof id === "string" ? { message: id, reply: true } : undefined;
   if (named && beat) {
     // The reply is posted, so answer 200 even if the heartbeat or the answered call fails.

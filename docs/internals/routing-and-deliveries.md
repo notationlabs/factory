@@ -84,7 +84,7 @@ Factory sends a heartbeat for each run to `POST /heartbeat` every minute:
 
 The router starts watching a run at its first heartbeat. An outpost Worker built before heartbeats existed sends none, so its runs are never marked lost.
 
-A reply posted with `done` ends the watch. So does a `silent` reply, once the router has deleted the run's message. The router records `done` only after the channel has posted the reply, so a failed final reply leaves the run watched. Heartbeats that arrive after `done` are ignored.
+A reply posted with `done` ends the watch. So does a `silent` reply, once the router has deleted the run's message. The router records `done` only after the channel has posted the reply, so a failed final reply leaves the run watched. If the channel fails to post a reply, the router answers 502 with the channel's error, and the runner tries again. Heartbeats that arrive after `done` are ignored.
 
 Once a heartbeat has started the watch, a reply without `done` counts as a heartbeat too. The router records the ID of the message that the reply posted, so the lost notice replaces that message even if the run stops before its next heartbeat. A heartbeat that names no message keeps the recorded ID.
 
@@ -96,7 +96,7 @@ The inbox alarm runs `watch` within 5 minutes (`LOST_AFTER_MS`) of each heartbea
 2. Replaces the run's message with a notice that has a restart link.
 3. Lists the delivery as failed again, and keeps it for 7 more days.
 
-A restart, from the link or from `factory infra replay`, gives the dispatch a new run ID. The router treats the old ID as lost too (`isLost`). If the old run's runner comes back, the router answers its heartbeats with `lost` and its replies with 409, so it can't overwrite the notice. The runner then stops the old run.
+A restart, from the link or from `factory infra replay`, gives the dispatch a new run ID and marks it `restarted`, which the router passes to the new run. The router treats the old ID as lost too (`isLost`). If the old run's runner comes back, the router answers its heartbeats with `lost` and its replies with 409, so it can't overwrite the notice. The runner then stops the old run.
 
 ## Restart links
 

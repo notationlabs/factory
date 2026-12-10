@@ -143,6 +143,13 @@ export type Run = {
   conversation: { id: string; message?: string; event?: string; channel?: string; context?: string };
   /** The branch to run on, cut from `base` if it doesn't exist. Without it, the run gets a scratch checkout of the default branch. */
   worktree?: { branch: string; base?: string };
+  /**
+   * A person restarted a lost run, or an operator replayed it, and this run
+   * replaces it. The lost run may have read the thread's messages without
+   * its reply reaching the thread, so this run answers even if its session
+   * has seen every message.
+   */
+  restarted?: true;
   /** A read-only token for cloning the repo. */
   cloneToken: string;
   /** A token for each of the container's code host policies. */

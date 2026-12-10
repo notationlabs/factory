@@ -231,6 +231,8 @@ const lostRuns = new Set<string>();
 const refused: Relay[] = [];
 /** How many more `done` heartbeats the fake router fails with status 503. */
 let failDone = 0;
+/** How many of each run's replies with `done` the fake router fails, by run id, as the router does when the channel can't post. */
+const failFinish = new Map<string, number>();
 let waiting: (() => void) | undefined;
 let server: Server;
 let runner: ChildProcess;
@@ -346,6 +348,12 @@ before(async () => {
         response.statusCode = 409;
         return response.end(JSON.stringify({ error: "the router marked the run lost", lost: true }));
       }
+      const failing = failFinish.get(relay.ticket.run!) ?? 0;
+      if (relay.done && failing > 0) {
+        failFinish.set(relay.ticket.run!, failing - 1);
+        response.statusCode = 502;
+        return response.end(JSON.stringify({ error: "GitHub failed with status 525" }));
+      }
       replies.push(relay);
       relays++;
       waiting?.();
@@ -382,6 +390,7 @@ const startRunner = async () => {
       FACTORY_SAVE_INTERVAL_MS: "200",
       FACTORY_HEARTBEAT_INTERVAL_MS: "200",
       FACTORY_DONE_RETRY_MS: "50",
+      FACTORY_FINISH_RETRY_MS: "50",
       FACTORY_THREAD_RETRY_MS: "50",
       FACTORY_RESULT_GRACE_MS: "300",
       // Clones of github.com come from the local remotes.
@@ -1249,6 +1258,45 @@ test("a skipped run that posts nothing posts its done heartbeat, again if the ro
   await until(() => beatsOf(skipped.id).filter((h) => h.done).length === 3);
   assert.equal(failDone, 0);
   assert.equal(replies.filter((r) => r.ticket.run === skipped.id).length, 0);
+});
+
+test("a run's last reply that the router fails is posted again", async () => {
+  const id = "github:acme/api#70";
+  const body = watched({ id, message: say(id, "first") }, { worktree: { branch: "issue-70" } });
+  failFinish.set(body.id, 2);
+  await post(body);
+  assert.equal((await nextReplyIn(id)).text, "done");
+  assert.equal(failFinish.get(body.id), 0);
+  assert.equal(output.match(new RegExp(`"run":"${body.id}","state":"reply retry"`, "g"))?.length, 2);
+});
+
+test("a run whose last reply never reaches the thread unsees the thread's messages, so its restart answers them with a note", async () => {
+  const id = "github:acme/api#71";
+  const first = say(id, "first");
+  const body = watched({ id, message: first }, { worktree: { branch: "issue-71" } });
+  failFinish.set(body.id, 5);
+  await post(body);
+  await until(() => new RegExp(`"run":"${body.id}","state":"relay failed"`).test(output));
+  await idle();
+  assert.equal(failFinish.get(body.id), 0);
+  assert.deepEqual(JSON.parse(state.get("sessions/github-acme-api-71/coder.json")!.toString()).seen, {});
+  await post(watched({ id, message: first }, { worktree: { branch: "issue-71" }, restarted: true }));
+  assert.equal((await nextReplyIn(id)).text, "done");
+  assert.match(lastCall()[2]!, /--resume s-issue-71/);
+  assert.match(
+    lastPrompt(),
+    /^### Note from Factory\n\nYour last run in this conversation stopped before its reply reached the thread[^]*### Messages in thread since last turn\n\n<message [^>]+ trigger="true">\nfirst\n<\/message>$/,
+  );
+});
+
+test("a restarted run answers even if its session has seen every message", async () => {
+  const id = "github:acme/api#72";
+  const first = say(id, "first");
+  await post(run({ id, message: first }, { worktree: { branch: "issue-72" } }));
+  assert.equal((await nextReplyIn(id)).text, "done");
+  await post(run({ id, message: first }, { worktree: { branch: "issue-72" }, restarted: true }));
+  assert.equal((await nextReplyIn(id)).text, "done");
+  assert.match(lastPrompt(), /^### Note from Factory\n\nYour last run in this conversation stopped before its reply reached the thread[^#]*$/);
 });
 
 const attach = (body: Partial<Attach> & { lease: string }) =>

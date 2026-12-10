@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
-import { commentText, forgetTokens, isTeamMember, readDir, sharedRepoToken, sourceChanges } from "./repos.ts";
+import { comment, commentText, forgetTokens, githubRetry, isTeamMember, readDir, sharedRepoToken, sourceChanges } from "./repos.ts";
+
+githubRetry.delays = [0, 0];
 
 const repository = { full_name: "acme/api", default_branch: "main" };
 
@@ -190,4 +192,57 @@ test("a cached token that GitHub answers 401 to is minted again", async () => {
     },
     () => (revoked ? new Response("Bad credentials", { status: 401 }) : Response.json({ state: "active" })),
   );
+});
+
+/** Runs `body` with GitHub answering each request with the next of `answers` for its method, and counts the requests by method. */
+const withAnswers = async (answers: Record<string, (() => Response)[]>, body: (sent: Record<string, number>) => Promise<void>) => {
+  const realFetch = globalThis.fetch;
+  const sent: Record<string, number> = {};
+  forgetTokens();
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const { pathname } = new URL(String(input instanceof Request ? input.url : input));
+    const method = init?.method ?? "GET";
+    if (pathname.endsWith("/access_tokens")) return Response.json({ token: "t" });
+    const key = `${method} ${pathname.endsWith("/installation") ? "installation" : "comments"}`;
+    const queue = answers[key] ?? [];
+    const answer = queue[sent[key] ?? 0] ?? queue.at(-1)!;
+    sent[key] = (sent[key] ?? 0) + 1;
+    return answer();
+  }) as typeof fetch;
+  try {
+    await body(sent);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+};
+
+const status = (code: number) => () => new Response(`error code: ${code}`, { status: code });
+
+test("a GET that fails on its way to GitHub, or that GitHub fails, is sent again", async () => {
+  const auth = { appId: "123", privateKey: testKey() };
+  await withAnswers({ "GET installation": [status(525), status(502), () => Response.json({ id: 7 })] }, async (sent) => {
+    assert.equal(await sharedRepoToken(auth, "acme/api", { metadata: "read" }), "t");
+    assert.equal(sent["GET installation"], 3);
+  });
+});
+
+test("a GET that keeps failing fails with GitHub's last answer, after 3 tries", async () => {
+  const auth = { appId: "123", privateKey: testKey() };
+  await withAnswers({ "GET installation": [status(525)] }, async (sent) => {
+    await assert.rejects(sharedRepoToken(auth, "acme/api", { metadata: "read" }), /status 525/);
+    assert.equal(sent["GET installation"], 3);
+  });
+});
+
+test("a comment is sent again only when GitHub didn't get it", async () => {
+  const auth = { appId: "123", privateKey: testKey() };
+  const created = () => Response.json({ id: 9 }, { status: 201 });
+  await withAnswers({ "GET installation": [() => Response.json({ id: 7 })], "POST comments": [status(522), created] }, async (sent) => {
+    assert.equal(await comment(auth, "acme/api", 1, "hi"), 9);
+    assert.equal(sent["POST comments"], 2);
+  });
+  await withAnswers({ "GET installation": [() => Response.json({ id: 7 })], "POST comments": [status(502), created] }, async (sent) => {
+    await assert.rejects(comment(auth, "acme/api", 1, "hi"), /status 502/);
+    assert.equal(sent["POST comments"], 1);
+  });
 });

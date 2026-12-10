@@ -36,6 +36,8 @@ export type TriggerDispatch = {
    * or the failure notice, replaces it.
    */
   waiting?: string;
+  /** A restart or replay of a lost run gave the dispatch its run, so the run tells the agent. */
+  restarted?: true;
 };
 
 /**
@@ -213,13 +215,14 @@ export const failedDelivery = (record: DeliveryRecord, now: number): FailedDeliv
 /**
  * Sets a record's failed and lost dispatches to be tried again, each as a
  * new run, or with `run`, only that lost run. Resolves to false if there was
- * none. A lost run's new run replaces the lost notice.
+ * none. A lost run's new run replaces the lost notice, and is `restarted`.
  */
 export const replayRecord = (record: DeliveryRecord, origin: string, run?: string) => {
   const failed = record.dispatches.filter((d) => (run === undefined ? isFailed(d) : d.run === run && d.state === "lost"));
   if (!failed.length) return false;
   for (const dispatch of failed) {
-    if (dispatch.state !== "lost") delete dispatch.waiting;
+    if (dispatch.state === "lost") dispatch.restarted = true;
+    else delete dispatch.waiting;
     Object.assign(dispatch, { state: "pending", run: crypto.randomUUID() });
     delete dispatch.since;
     delete dispatch.next;

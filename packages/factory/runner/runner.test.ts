@@ -231,6 +231,8 @@ const lostRuns = new Set<string>();
 const refused: Relay[] = [];
 /** How many more `done` heartbeats the fake router fails with status 503. */
 let failDone = 0;
+/** How many of each run's replies with `done` the fake router fails, by run id, as the router does when the channel can't post. */
+const failFinish = new Map<string, number>();
 let waiting: (() => void) | undefined;
 let server: Server;
 let runner: ChildProcess;
@@ -242,8 +244,8 @@ const state = new Map<string, Buffer>();
 const writes = new Map<string, number>();
 /** Each conversation's thread, which the fake router answers for its runs. */
 const threads = new Map<string, ThreadMessage[]>();
-/** The conversations whose threads the fake router can't read. */
-const unreadable = new Set<string>();
+/** How many more times the fake router fails to read each conversation's thread. */
+const unreadable = new Map<string, number>();
 let said = 0;
 
 /** Adds a message from alice, who can trigger the agent, to a conversation's thread, and returns its id. */
@@ -314,7 +316,9 @@ before(async () => {
       if (pathname === "/messages") {
         const { ticket } = JSON.parse(Buffer.concat(chunks).toString()) as MessagesRequest;
         const { conversation } = ticket.thread as { conversation: string };
-        if (unreadable.has(conversation)) {
+        const failures = unreadable.get(conversation) ?? 0;
+        if (failures > 0) {
+          unreadable.set(conversation, failures - 1);
           response.statusCode = 502;
           return response.end(JSON.stringify({ error: "GitHub is down" }));
         }
@@ -343,6 +347,12 @@ before(async () => {
         refused.push(relay);
         response.statusCode = 409;
         return response.end(JSON.stringify({ error: "the router marked the run lost", lost: true }));
+      }
+      const failing = failFinish.get(relay.ticket.run!) ?? 0;
+      if (relay.done && failing > 0) {
+        failFinish.set(relay.ticket.run!, failing - 1);
+        response.statusCode = 502;
+        return response.end(JSON.stringify({ error: "GitHub failed with status 525" }));
       }
       replies.push(relay);
       relays++;
@@ -380,6 +390,8 @@ const startRunner = async () => {
       FACTORY_SAVE_INTERVAL_MS: "200",
       FACTORY_HEARTBEAT_INTERVAL_MS: "200",
       FACTORY_DONE_RETRY_MS: "50",
+      FACTORY_FINISH_RETRY_MS: "50",
+      FACTORY_THREAD_RETRY_MS: "50",
       FACTORY_RESULT_GRACE_MS: "300",
       // Clones of github.com come from the local remotes.
       GIT_CONFIG_COUNT: "1",
@@ -828,9 +840,18 @@ test("a run whose session is lost gets the whole thread again", async () => {
 
 test("a run whose thread the router can't read replies with the error", async () => {
   const id = "github:acme/api#42";
-  unreadable.add(id);
+  unreadable.set(id, Infinity);
   await post(run({ id, message: say(id, "go") }, { worktree: { branch: "issue-42" } }));
   assert.match((await nextReply()).text, /^The run failed: The router refused the thread's messages with status 502: .*GitHub is down/);
+});
+
+test("a run asks for its thread again while the router fails, and runs once the router answers", async () => {
+  const id = "github:acme/api#45";
+  unreadable.set(id, 2);
+  await post(run({ id, message: say(id, "go") }, { worktree: { branch: "issue-45" } }));
+  assert.equal((await nextReply()).text, "done");
+  assert.equal(unreadable.get(id), 0);
+  assert.match(lastPrompt(), /<message [^>]+ trigger="true">\ngo\n<\/message>$/);
 });
 
 test("each agent has its own config directory, with its own files over the container's, and its own transcripts", async () => {
@@ -1237,6 +1258,45 @@ test("a skipped run that posts nothing posts its done heartbeat, again if the ro
   await until(() => beatsOf(skipped.id).filter((h) => h.done).length === 3);
   assert.equal(failDone, 0);
   assert.equal(replies.filter((r) => r.ticket.run === skipped.id).length, 0);
+});
+
+test("a run's last reply that the router fails is posted again", async () => {
+  const id = "github:acme/api#70";
+  const body = watched({ id, message: say(id, "first") }, { worktree: { branch: "issue-70" } });
+  failFinish.set(body.id, 2);
+  await post(body);
+  assert.equal((await nextReplyIn(id)).text, "done");
+  assert.equal(failFinish.get(body.id), 0);
+  assert.equal(output.match(new RegExp(`"run":"${body.id}","state":"reply retry"`, "g"))?.length, 2);
+});
+
+test("a run whose last reply never reaches the thread unsees the thread's messages, so its restart answers them with a note", async () => {
+  const id = "github:acme/api#71";
+  const first = say(id, "first");
+  const body = watched({ id, message: first }, { worktree: { branch: "issue-71" } });
+  failFinish.set(body.id, 5);
+  await post(body);
+  await until(() => new RegExp(`"run":"${body.id}","state":"relay failed"`).test(output));
+  await idle();
+  assert.equal(failFinish.get(body.id), 0);
+  assert.deepEqual(JSON.parse(state.get("sessions/github-acme-api-71/coder.json")!.toString()).seen, {});
+  await post(watched({ id, message: first }, { worktree: { branch: "issue-71" }, restarted: true }));
+  assert.equal((await nextReplyIn(id)).text, "done");
+  assert.match(lastCall()[2]!, /--resume s-issue-71/);
+  assert.match(
+    lastPrompt(),
+    /^### Note from Factory\n\nYour last run in this conversation stopped before its reply reached the thread[^]*### Messages in thread since last turn\n\n<message [^>]+ trigger="true">\nfirst\n<\/message>$/,
+  );
+});
+
+test("a restarted run answers even if its session has seen every message", async () => {
+  const id = "github:acme/api#72";
+  const first = say(id, "first");
+  await post(run({ id, message: first }, { worktree: { branch: "issue-72" } }));
+  assert.equal((await nextReplyIn(id)).text, "done");
+  await post(run({ id, message: first }, { worktree: { branch: "issue-72" }, restarted: true }));
+  assert.equal((await nextReplyIn(id)).text, "done");
+  assert.match(lastPrompt(), /^### Note from Factory\n\nYour last run in this conversation stopped before its reply reached the thread[^#]*$/);
 });
 
 const attach = (body: Partial<Attach> & { lease: string }) =>

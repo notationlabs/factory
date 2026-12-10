@@ -12,24 +12,49 @@ const MAX_ERROR_CHARS = 8000;
 
 export type AppAuth = { appId: string; privateKey: string };
 
+/** How long the router waits before each retry of a GitHub request. Tests empty the waits. */
+export const githubRetry = { delays: [250, 1000] };
+
+/** Statuses that Cloudflare answers when it couldn't connect to GitHub, so GitHub didn't get the request. */
+const UNSENT = new Set([521, 522, 523, 525, 526]);
+
+/**
+ * Whether a request may be sent again after GitHub may have got it. A GET
+ * changes nothing, and a second installation token does no harm. A second
+ * comment or check run would show twice.
+ */
+const repeatable = (method: string, path: string) => method === "GET" || path.endsWith("/access_tokens");
+
 const github = async (
   method: string,
   path: string,
   token: string,
   { body, accept = "application/vnd.github+json" }: { body?: unknown; accept?: string } = {},
 ) => {
-  const response = await fetch(`${GITHUB_API}${path}`, {
-    method,
-    headers: {
-      Accept: accept,
-      Authorization: `Bearer ${token}`,
-      "User-Agent": "notation-factory-router",
-      "X-GitHub-Api-Version": "2022-11-28",
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  return response;
+  const send = () =>
+    fetch(`${GITHUB_API}${path}`, {
+      method,
+      headers: {
+        Accept: accept,
+        Authorization: `Bearer ${token}`,
+        "User-Agent": "notation-factory-router",
+        "X-GitHub-Api-Version": "2022-11-28",
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  const repeat = repeatable(method, path);
+  for (const delay of githubRetry.delays) {
+    try {
+      const response = await send();
+      if (!(UNSENT.has(response.status) || (repeat && response.status >= 500))) return response;
+      await response.body?.cancel();
+    } catch (error) {
+      if (!repeat) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  return send();
 };
 
 const ok = async (response: Response, what: string) => {

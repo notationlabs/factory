@@ -111,6 +111,7 @@ export class Router extends ResourceGroup implements RouterContract {
       id: workerId(id),
       compatibilityDate: COMPATIBILITY_DATE,
       code: workerBundle(`${id}-router`, "router"),
+      observability: { enabled: true },
       bindings: () => ({
         [KV_BINDING]: this.kv,
         [R2_BINDING]: this.bucket,
@@ -176,6 +177,7 @@ export class Router extends ResourceGroup implements RouterContract {
       compatibilityDate: COMPATIBILITY_DATE,
       code,
       url: false,
+      observability: { enabled: true },
       bindings: () => bindings,
     });
     const name = `CHANNEL_${bindingName(connection)}`;

@@ -992,6 +992,19 @@ test("a heartbeat or reply of a run that a restart replaced answers that the run
   assert.deepEqual(replies, [["working"]]);
 });
 
+test("a restart's new run says it's restarted, and the first run doesn't", async () => {
+  const runs: Run[] = [];
+  const channel = { ...accepted(), reply: async () => "n1" };
+  const { record, store, watches } = await savedRecord(runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }));
+  await advance(record, store, 0);
+  watches.set(runs[0]!.id, { at: 0 });
+  await watch(record, watches, store, LOST_AFTER_MS);
+  assert.equal(replayRecord(record, ORIGIN, runs[0]!.id), true);
+  await advance(record, store, LOST_AFTER_MS);
+  assert.equal(runs[0]!.restarted, undefined);
+  assert.equal(runs[1]!.restarted, true);
+});
+
 test("a reply of a lost run posts nothing, so it doesn't replace the lost notice", async () => {
   const replies: unknown[][] = [];
   const runs: Run[] = [];
@@ -1256,7 +1269,7 @@ test("a reply doesn't start watching a run that sent no heartbeat", async () => 
   assert.equal(watches.has(id), false);
 });
 
-test("a run's last reply stops the router watching it, once the reply is posted", async () => {
+test("a run's last reply stops the router watching it, once the reply is posted, and a reply that fails answers 502", async () => {
   const replies: unknown[][] = [];
   const runs: Run[] = [];
   let failing = true;
@@ -1273,8 +1286,11 @@ test("a run's last reply stops the router watching it, once the reply is posted"
   const { reply, id } = runs[0]!;
   assert.equal((await beat(store, { ticket: reply.ticket, signature: reply.signature })).status, 200);
 
-  // A last reply that fails leaves the run watched, so the lost notice replaces the run's message.
-  await assert.rejects(relay(store, { ticket: reply.ticket, signature: reply.signature, text: "done", done: true }), /GitHub is down/);
+  // A last reply that fails answers 502, so the runner tries it again, and
+  // leaves the run watched, so the lost notice replaces the run's message if the runner gives up.
+  const failed = await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "done", done: true });
+  assert.equal(failed.status, 502);
+  assert.match((await failed.json()).error, /GitHub is down/);
   assert.equal("done" in watches.get(id)!, false);
 
   failing = false;

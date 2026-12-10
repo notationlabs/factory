@@ -125,6 +125,8 @@ The router expects a heartbeat from each run every minute. If a run sends none f
 
 The restart link asks you to sign in with GitHub and checks that you are in the trigger's `from`. It then starts the run again from its last save. The link works for 7 days. You can also mention the agent again.
 
+A restarted run always replies. A run can finish its work and then fail to post its reply, for example when GitHub is down. The runner tries the reply up to 5 times. If none of them works, the run's messages count as unread again, and the restarted run is told that its last reply never reached the thread.
+
 If the container recovers, the runner stops the old run so that it doesn't hold up the new one.
 
 ## Image builds and commit checks

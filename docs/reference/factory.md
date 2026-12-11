@@ -87,7 +87,7 @@ Exports marked hub-only below are omitted when `@notation/factory` resolves unde
 | :--- | :--- |
 | `handle(request, store)` | Portable HTTP request handler for webhooks, syncs, relays, and admin routes |
 | `advance(record, store, now?)` | Advances pending dispatches in a saved delivery record |
-| `watch(record, watches, store, now?)` | Marks runs lost after 5 minutes without a heartbeat, or once their container stopped, and posts their notices |
+| `watch(record, watches, store, now?)` | Restarts runs whose container stopped, up to 3 times in a row, and marks runs lost after 5 minutes without a heartbeat, and posts their notices |
 | `redeployRepo(change, store)` | Redeploys a repository outpost config after source changes |
 | `outpostKey(repo)` | Returns the lowercase store key for a repository outpost |
 | `RESTART_PATH`, `RESTART_CALLBACK_PATH` | Router paths for the restart link and its sign-in callback |

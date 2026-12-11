@@ -11,10 +11,13 @@ import {
   type Inbox,
   LOST_ERROR,
   lostNotice,
+  MAX_RESUMES,
   mergeRecord,
   nextTry,
   replayRecord,
   restartingNotice,
+  RESUME_DELAY_MS,
+  resumingNotice,
   STOPPED_ERROR,
   type Watch,
 } from "./deliveries.ts";
@@ -1237,7 +1240,7 @@ test("the lost notice replaces a run's last reply, even if the run stopped befor
   assert.equal(replies[1]![1], "n1");
 });
 
-test("a heartbeat that says the container stopped has the router mark the run lost at once", async () => {
+test("a heartbeat that says the container stopped has the router restart the run after RESUME_DELAY_MS, with the resuming notice in place of its message until the new run replies", async () => {
   const replies: unknown[][] = [];
   const runs: Run[] = [];
   const channel = {
@@ -1247,6 +1250,41 @@ test("a heartbeat that says the container stopped has the router mark the run lo
   const { record, store, watches } = await savedRecord(runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }));
   await advance(record, store, 0);
   const { reply, id } = runs[0]!;
+  assert.equal((await beat(store, { ticket: reply.ticket, signature: reply.signature })).status, 200);
+  assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "working" })).status, 200);
+  assert.equal((await beat(store, { ticket: reply.ticket, signature: reply.signature, stopped: true })).status, 200);
+
+  const now = Date.now();
+  const { forget, next, lost } = await watch(record, watches, store, now);
+  const d = record.dispatches[0]!;
+  assert.equal(d.state, "pending");
+  assert.notEqual(d.run, id);
+  assert.equal(d.restarted, true);
+  assert.equal(d.resumed, 1);
+  assert.equal(d.next, now + RESUME_DELAY_MS);
+  assert.deepEqual(forget, [id]);
+  assert.equal(next, now + RESUME_DELAY_MS);
+  assert.equal(lost, false);
+  assert.deepEqual(replies[1], [resumingNotice, "n1"]);
+
+  await advance(record, store, now + RESUME_DELAY_MS);
+  assert.equal(record.dispatches[0]!.state, "dispatched");
+  assert.equal(runs[1]!.id, d.run);
+  assert.equal(runs[1]!.restarted, true);
+  assert.equal(runs[1]!.reply.message?.id, "n1");
+});
+
+test("after MAX_RESUMES restarts in a row, a heartbeat that says the container stopped has the router mark the run lost at once", async () => {
+  const replies: unknown[][] = [];
+  const runs: Run[] = [];
+  const channel = {
+    ...accepted(),
+    reply: async (_thread: unknown, text: string, message?: string) => (replies.push([text, message]), message ?? "n1"),
+  };
+  const { record, store, watches } = await savedRecord(runStore(channel, { run: async (run) => (runs.push(run), "queued" as const) }));
+  await advance(record, store, 0);
+  record.dispatches[0]!.resumed = MAX_RESUMES;
+  const { reply } = runs[0]!;
   assert.equal((await beat(store, { ticket: reply.ticket, signature: reply.signature })).status, 200);
   assert.equal((await relay(store, { ticket: reply.ticket, signature: reply.signature, text: "working" })).status, 200);
   assert.equal((await beat(store, { ticket: reply.ticket, signature: reply.signature, stopped: true })).status, 200);

@@ -121,7 +121,9 @@ The value is in MiB. It applies to each Node process separately, so leave room f
 
 ## Lost runs
 
-The router expects a heartbeat from each run every minute. If a run sends none for 5 minutes, for example because its container crashed, the router marks the run lost. When Cloudflare stops a container, the runner tells the router, and the router marks the container's runs lost at once. In both cases the router replaces the run's status message with a notice that has a restart link.
+When Cloudflare stops a container during a run, for example to roll out a new image, the runner stops the agent and saves the run's worktree and session. It then tells the router, which restarts the run in a new container 30 seconds later. Meanwhile the run's status message says that the container is restarting. The new run resumes the agent's session, and its progress replaces that message. If the same run's container stops 3 times in a row, the router marks the run lost instead.
+
+The router expects a heartbeat from each run every minute. If a run sends none for 5 minutes, for example because its container crashed, the router marks the run lost. The router replaces a lost run's status message with a notice that has a restart link.
 
 The restart link asks you to sign in with GitHub and checks that you are in the trigger's `from`. It then starts the run again from its last save. The link works for 7 days. You can also mention the agent again.
 

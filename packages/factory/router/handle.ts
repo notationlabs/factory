@@ -39,8 +39,11 @@ import {
   LOST_ERROR,
   lostAt,
   lostNotice,
+  MAX_RESUMES,
   nextTry,
   restartingNotice,
+  RESUME_DELAY_MS,
+  resumingNotice,
   STOPPED_ERROR,
   type TriggerDispatch,
   waitingNotice,
@@ -409,6 +412,12 @@ export const watch = async (record: DeliveryRecord, watches: Map<string, Watch>,
       next = Math.min(next ?? due, due);
       continue;
     }
+    if (beat.stopped && (d.resumed ?? 0) < MAX_RESUMES) {
+      await resume(d, run, beat, channel, now);
+      forget.push(run);
+      next = Math.min(next ?? d.next!, d.next!);
+      continue;
+    }
     Object.assign(d, { state: "lost", error: beat.stopped ? STOPPED_ERROR : LOST_ERROR });
     forget.push(run);
     lost = true;
@@ -424,6 +433,30 @@ export const watch = async (record: DeliveryRecord, watches: Map<string, Watch>,
     }
   }
   return { forget, next, lost };
+};
+
+/**
+ * Gives the run `run` of `d`, whose container stopped, a new run that the
+ * router dispatches after `RESUME_DELAY_MS`. The runner saved the old run's
+ * worktree and session before it said that the container stopped, so the
+ * new run resumes them. The resuming notice replaces the run's message,
+ * and the new run's first reply replaces the notice.
+ */
+const resume = async (d: TriggerDispatch, run: string, beat: { message?: string }, channel: RemoteChannel | undefined, now: number) => {
+  if (channel && d.thread !== undefined) {
+    try {
+      const posted = await channel.reply(d.thread, resumingNotice, beat.message ?? d.waiting);
+      if (posted !== undefined) d.waiting = posted;
+    } catch (error) {
+      console.error(JSON.stringify({ run, state: "resuming notice failed", error: message(error) }));
+    }
+  } else if (beat.message) {
+    d.waiting = beat.message;
+  }
+  Object.assign(d, { state: "pending", run: crypto.randomUUID(), restarted: true, resumed: (d.resumed ?? 0) + 1, next: now + RESUME_DELAY_MS });
+  delete d.since;
+  delete d.error;
+  console.log(JSON.stringify({ run, state: "resuming", next: d.run, resumed: d.resumed }));
 };
 
 type Dispatch = {

@@ -1189,8 +1189,11 @@ const replies = (run: Run, lost: AbortController) => {
   };
 };
 
-/** A run that the runner holds, running or queued, with its replies, and the controller that ends it once the router marks it lost. */
-type Held = { run: Run; reply: ReturnType<typeof replies>; lost: AbortController };
+/**
+ * A run that the runner holds, running or queued, with its replies, the
+ * controller that ends it once the router marks it lost, and its end.
+ */
+type Held = { run: Run; reply: ReturnType<typeof replies>; lost: AbortController; ended: Promise<void> };
 
 /** Ends a run that the router marked lost. See `execute`. */
 const lose = (run: Run, lost: AbortController) => {
@@ -1198,6 +1201,9 @@ const lose = (run: Run, lost: AbortController) => {
   log({ run: run.id, state: "lost", detail: "The router marked the run lost, so the runner stops it." });
   lost.abort();
 };
+
+/** The reason the runner gives when it ends its runs because the container is stopping. */
+const STOPPING = "stopping";
 
 /** The runs that are running or queued, by id. */
 const held = new Map<string, Held>();
@@ -1378,7 +1384,9 @@ const execute = async (entry: Held) => {
     runningNotes = undefined;
   }
   let delivered = false;
-  if (lost.signal.aborted) log({ run: run.id, state: "stopped", reason: "lost", ms: Date.now() - started });
+  if (lost.signal.aborted) {
+    log({ run: run.id, state: "stopped", reason: lost.signal.reason === STOPPING ? "container stopping" : "lost", ms: Date.now() - started });
+  }
   else {
     try {
       const parts = [...(silent ? [] : [text || "(The agent finished with no message.)"]), ...notes.map((note) => `> ${note}`)];
@@ -1485,12 +1493,16 @@ const heartbeatDone = async ({ run, reply }: Held) => {
 
 const enqueue = (run: Run) => {
   const lost = new AbortController();
-  const entry: Held = { run, reply: replies(run, lost), lost };
+  let end = () => {};
+  const entry: Held = { run, reply: replies(run, lost), lost, ended: new Promise((resolve) => (end = resolve)) };
   held.set(run.id, entry);
   void heartbeat(entry);
   const key = lockKey(run);
   if (holds.has(key)) entry.reply.notice(HELD_NOTICE);
-  void worktreeLock(key, () => execute(entry)).finally(() => held.delete(run.id));
+  void worktreeLock(key, () => execute(entry)).finally(() => {
+    held.delete(run.id);
+    end();
+  });
 };
 
 const send = (response: ServerResponse, status: number, body: unknown) => {
@@ -1820,18 +1832,30 @@ const server = createServer(async (request, response) => {
 
 // The runner is the container's PID 1, and Linux ignores a signal to PID 1
 // that the process doesn't handle. The provider stops a sleeping container
-// with SIGTERM, and also a busy one when it rolls out a new image. The runs
-// the runner holds are lost then, so it tells the router, which posts the
-// lost notice and its restart link at once. If the router doesn't hear,
-// it posts the notice once the runs miss their heartbeats.
+// with SIGTERM, and also a busy one when it rolls out a new image. The
+// runner stops the agents of the runs it holds, and saves their worktrees
+// and sessions, as it does for a run that the router marks lost. Only then
+// does it tell the router that the runs stopped, so the router's restart of
+// a run resumes all of its work. If the router doesn't hear, it marks the
+// runs lost once they miss their heartbeats.
 process.on("SIGTERM", async () => {
   log({ state: "stopping", runs: held.size, leases: leases.size });
   const within = (tasks: Promise<unknown>[], ms: number) =>
     Promise.race([Promise.allSettled(tasks), new Promise((resolve) => setTimeout(resolve, ms))]);
-  const lost = [...held.values()].map(({ run, reply }) => postHeartbeat(run, reply.message(), "stopped"));
+  const runs = [...held.values()];
+  for (const { lost } of runs) lost.abort(STOPPING);
   // A resumed session is saved before the container stops, which may take longer than the replies.
   const saved = [...leases.keys()].map((id) => release(id, "stopping"));
-  await Promise.all([within(lost, STOP_REPLY_TIMEOUT_MS), within(saved, STOP_SAVE_TIMEOUT_MS)]);
+  const stopped = within(
+    runs.map(({ ended }) => ended),
+    STOP_SAVE_TIMEOUT_MS,
+  ).then(() =>
+    within(
+      runs.map(({ run, reply }) => postHeartbeat(run, reply.message(), "stopped")),
+      STOP_REPLY_TIMEOUT_MS,
+    ),
+  );
+  await Promise.all([stopped, within(saved, STOP_SAVE_TIMEOUT_MS)]);
   process.exit(0);
 });
 

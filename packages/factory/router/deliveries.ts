@@ -38,6 +38,8 @@ export type TriggerDispatch = {
   waiting?: string;
   /** A restart or replay of a lost run gave the dispatch its run, so the run tells the agent. */
   restarted?: true;
+  /** How many times the router restarted the dispatch's run itself, after its container stopped. */
+  resumed?: number;
 };
 
 /**
@@ -224,6 +226,7 @@ export const replayRecord = (record: DeliveryRecord, origin: string, run?: strin
     if (dispatch.state === "lost") dispatch.restarted = true;
     else delete dispatch.waiting;
     Object.assign(dispatch, { state: "pending", run: crypto.randomUUID() });
+    delete dispatch.resumed;
     delete dispatch.since;
     delete dispatch.next;
     delete dispatch.error;
@@ -257,6 +260,21 @@ export const lostNotice = (restart: string, stopped = false) =>
     : `This run has not responded for ${LOST_AFTER_MS / 60_000} minutes. It may have crashed.`) +
   ` To restart it, you can:\n\n1. Mention the agent again\n2. [Restart the run](${restart})\n\n` +
   "The next run will continue from the last saved snapshot.";
+
+/**
+ * How many times in a row the router restarts a run whose container stopped,
+ * before it marks the run lost and posts the restart link instead.
+ */
+export const MAX_RESUMES = 3;
+
+/**
+ * How long the router waits to dispatch a run whose container stopped, so
+ * that the old container has exited and a new one starts for the run.
+ */
+export const RESUME_DELAY_MS = 30_000;
+
+/** The message that replaces a run's message while the router restarts the run after its container stopped. */
+export const resumingNotice = "> The container is restarting. This run will resume shortly.";
 
 /** The message that replaces the lost notice once a person has restarted the run, until the new run's first reply replaces it. */
 export const restartingNotice = "> Restarting...";

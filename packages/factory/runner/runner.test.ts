@@ -243,6 +243,8 @@ let output = "";
 const state = new Map<string, Buffer>();
 /** How many times the runner has written each of the state store's objects. */
 const writes = new Map<string, number>();
+/** The state store's objects that the runner had written when it last said that a run's container stopped. */
+let writtenBeforeStop: string[] = [];
 /** Each conversation's thread, which the fake router answers for its runs. */
 const threads = new Map<string, ThreadMessage[]>();
 /** How many more times the fake router fails to read each conversation's thread. */
@@ -328,6 +330,7 @@ before(async () => {
       if (pathname === "/heartbeat") {
         const body = JSON.parse(Buffer.concat(chunks).toString()) as Heartbeat;
         heartbeats.push(body);
+        if (body.stopped) writtenBeforeStop = [...writes.keys()];
         if (body.done && failDone > 0) {
           failDone--;
           response.statusCode = 503;
@@ -1460,7 +1463,7 @@ test("status counts the runs that are running or queued", async () => {
   assert.deepEqual(await response.json(), { active: 0, leases: 0 });
 });
 
-test("when the container stops during a run, the runner tells the router that the run stopped", async () => {
+test("when the container stops during a run, the runner stops the agent, saves the run's worktree, and then tells the router that the run stopped", async () => {
   const id = "github:acme/api#12";
   const stopping = watched({ id, message: say(id, "hang") }, { worktree: { branch: "issue-12" } });
   await post(stopping);
@@ -1469,6 +1472,7 @@ test("when the container stops during a run, the runner tells the router that th
   runner.kill("SIGTERM");
   assert.equal(await exited, 0);
   assert.equal(beatsOf(stopping.id).filter((h) => h.stopped).length, 1);
+  assert.ok(writtenBeforeStop.includes("worktrees/issue-12.bundle"), writtenBeforeStop.join(", "));
   assert.equal(replies.filter((r) => r.ticket.run === stopping.id).length, 0);
   await startRunner();
 });

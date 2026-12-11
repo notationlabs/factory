@@ -12,7 +12,8 @@ stateDiagram-v2
   WaitingBuild --> Dispatched: Image live & run queued
   Pending --> Failed: Dispatch throws
   Failed --> Pending: factory infra replay
-  Dispatched --> Lost: No heartbeat for 5 min, or container stopped
+  Dispatched --> Pending: Container stopped (up to 3 times in a row)
+  Dispatched --> Lost: No heartbeat for 5 min, or container stopped again
   Lost --> Pending: Restart link or factory infra replay
   Dispatched --> [*]
   Failed --> [*]: Deleted after 7d
@@ -88,9 +89,15 @@ A reply posted with `done` ends the watch. So does a `silent` reply, once the ro
 
 Once a heartbeat has started the watch, a reply without `done` counts as a heartbeat too. The router records the ID of the message that the reply posted, so the lost notice replaces that message even if the run stops before its next heartbeat. A heartbeat that names no message keeps the recorded ID.
 
-A heartbeat with `stopped` says that the run's container is stopping. The router then marks the run lost at once, without waiting 5 minutes.
+A heartbeat with `stopped` says that the run's container stopped, and that the runner saved the run's worktree and session first. The inbox alarm runs `watch` at once after it (`lostAt`). Unless the router has already restarted the dispatch's run this way `MAX_RESUMES` (3) times, `watch` restarts the run itself:
 
-The inbox alarm runs `watch` within 5 minutes (`LOST_AFTER_MS`) of each heartbeat, and at once after a `stopped` heartbeat (`lostAt`). For each run with no heartbeat in the last 5 minutes, or with a `stopped` heartbeat, `watch`:
+1. Replaces the run's message with "The container is restarting. This run will resume shortly."
+2. Gives the dispatch a new run ID, marks it `restarted`, and counts the restart in `resumed`.
+3. Sets the dispatch to `pending`, due in 30 seconds (`RESUME_DELAY_MS`), so the old container has exited when the router dispatches the new run.
+
+The new run starts a new container, which resumes the saved worktree and session, and its first reply replaces the notice. A restart from a link or from `factory infra replay` resets `resumed`.
+
+The inbox alarm also runs `watch` within 5 minutes (`LOST_AFTER_MS`) of each heartbeat. For each run with no heartbeat in the last 5 minutes, or with a `stopped` heartbeat once the router has restarted it 3 times, `watch`:
 
 1. Marks the dispatch `lost`.
 2. Replaces the run's message with a notice that has a restart link.

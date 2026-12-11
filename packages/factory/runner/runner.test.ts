@@ -994,11 +994,11 @@ test("a run whose CLI exits with no result saves the session that its output rep
   assert.deepEqual(Object.keys(saved.seen), [message]);
 });
 
-test("a run whose CLI a signal stops, with nothing on stderr, says so instead of quoting the CLI's output", async () => {
+test("a run whose CLI a signal stops, with nothing on stderr, names the signal and doesn't quote the CLI's output", async () => {
   const id = "github:acme/api#16";
   await post(run({ id, message: say(id, "stop quietly") }));
   const { text } = await nextReply();
-  assert.match(text, /^The run failed: Claude Code was stopped by SIGTERM \(exit code 143\), and wrote no error\./);
+  assert.match(text, /^The run failed: Claude Code was stopped by SIGTERM \(exit code 143\)\.$/);
   assert.doesNotMatch(text, /session_id/);
 });
 

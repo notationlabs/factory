@@ -61,6 +61,8 @@ The runner starts each command in its own process group. To stop the agent, it s
 
 The final result is the reply if it isn't an error, whatever the CLI's exit code.
 
+If the CLI writes no result, or an error result, the run fails. The error gives the CLI's exit code, or the signal that stopped it, such as `SIGTERM (exit code 143)`. It then quotes the error result, or else the end of the CLI's stderr. It never quotes stdout, which is the CLI's event stream. If stderr is empty, the error says that the CLI wrote no error.
+
 ## Container logs
 
 The runner writes one JSON object per line to stdout, which is the container's log. It logs when each run starts, finishes, fails or is skipped.

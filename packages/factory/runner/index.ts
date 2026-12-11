@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { constants, homedir, tmpdir } from "node:os";
 import { dirname, join, normalize, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { CodeHostRunner, RunStats, RuntimeRunner } from "../contracts/runner.ts";
@@ -196,7 +196,7 @@ const toolArgument = (input: unknown) => {
 };
 
 /** `timedOut` is whether the command was stopped because `timeout` passed. */
-type Result = { code: number | null; stdout: string; stderr: string; timedOut: boolean };
+type Result = { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; timedOut: boolean };
 
 const tail = (text: string) => (text.length > MAX_OUTPUT_BYTES ? text.slice(-MAX_OUTPUT_BYTES) : text);
 
@@ -272,11 +272,11 @@ const exec = (
     if (signal?.aborted) stop();
     else signal?.addEventListener("abort", stop, { once: true });
     child.on("error", reject);
-    child.on("close", (code) => {
+    child.on("close", (code, killedBy) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", stop);
       if (line && onLine) onLine(line);
-      resolve({ code, stdout: tail(stdout), stderr: tail(stderr), timedOut });
+      resolve({ code, signal: killedBy, stdout: tail(stdout), stderr: tail(stderr), timedOut });
     });
   });
 
@@ -990,13 +990,27 @@ const runAgent = async (
   clearTimeout(grace);
   const output = adapter.parse(result.stdout);
   if (!output || output.isError) {
-    const detail = output?.result ?? (result.stderr.trim() || result.stdout.trim()).slice(-4000);
-    const error = result.timedOut
-      ? `${adapter.name} ran for longer than ${RUN_TIMEOUT_MS / (60 * 60 * 1000)} hours, so Factory stopped it: ${detail}`
-      : `${adapter.name} exited with code ${result.code}: ${detail}`;
+    // stdout is the CLI's event stream, so only its result or its stderr can say what went wrong.
+    const detail = output?.result ?? result.stderr.trim().slice(-4000);
+    const what = result.timedOut
+      ? `${adapter.name} ran for longer than ${RUN_TIMEOUT_MS / (60 * 60 * 1000)} hours, so Factory stopped it`
+      : `${adapter.name} ${exitReason(result)}`;
+    const error = detail ? `${what}: ${detail}` : `${what}, and wrote no error.`;
     return { text: "", sessionId: output?.sessionId, stats: output?.stats, error };
   }
   return { text: output.result ?? "", sessionId: output.sessionId, stats: output.stats };
+};
+
+/**
+ * How a command ended. A CLI that a signal stopped either has no code, or
+ * exits with 128 plus the signal's number when it handles the signal.
+ */
+const exitReason = ({ code, signal }: Pick<Result, "code" | "signal">) => {
+  const name =
+    signal ??
+    (code !== null && code > 128 ? Object.entries(constants.signals).find(([, number]) => number === code - 128)?.[0] : undefined);
+  if (!name) return `exited with code ${code}`;
+  return code === null ? `was stopped by ${name}` : `was stopped by ${name} (exit code ${code})`;
 };
 
 /** Throws if `command` isn't on the PATH, since the repo's image installs each runtime's CLI. */

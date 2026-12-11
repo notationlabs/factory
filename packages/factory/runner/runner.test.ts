@@ -55,6 +55,7 @@ case "$prompt" in
       echo "{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"session_id\\":\\"$session\\"}"
       exec sleep 30
     fi ;;
+  *"stop quietly"*) echo "{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"session_id\\":\\"$session\\"}"; exit 143 ;;
   *"crash now"*) echo "{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"session_id\\":\\"$session\\"}"; echo "killed" >&2; exit 137 ;;
   *"fail now"*) echo "{\\"type\\":\\"result\\",\\"is_error\\":true,\\"result\\":\\"it broke\\",\\"session_id\\":\\"$session\\"}"; exit 1 ;;
   *"edit the code"*)
@@ -987,10 +988,18 @@ test("a run whose CLI exits with no result saves the session that its output rep
   const id = "github:acme/api#15";
   const message = say(id, "crash now");
   await post(run({ id, message }, { worktree: { branch: "issue-15" } }));
-  assert.match((await nextReply()).text, /The run failed: Claude Code exited with code 137: killed/);
+  assert.match((await nextReply()).text, /The run failed: Claude Code was stopped by SIGKILL \(exit code 137\): killed/);
   const saved = JSON.parse(state.get("sessions/github-acme-api-15/coder.json")!.toString());
   assert.equal(saved.id, "s-issue-15");
   assert.deepEqual(Object.keys(saved.seen), [message]);
+});
+
+test("a run whose CLI a signal stops, with nothing on stderr, says so instead of quoting the CLI's output", async () => {
+  const id = "github:acme/api#16";
+  await post(run({ id, message: say(id, "stop quietly") }));
+  const { text } = await nextReply();
+  assert.match(text, /^The run failed: Claude Code was stopped by SIGTERM \(exit code 143\), and wrote no error\./);
+  assert.doesNotMatch(text, /session_id/);
 });
 
 test("after the container sleeps, a run restores its worktree and its conversation's session", async () => {

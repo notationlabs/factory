@@ -995,7 +995,7 @@ const runAgent = async (
     const what = result.timedOut
       ? `${adapter.name} ran for longer than ${RUN_TIMEOUT_MS / (60 * 60 * 1000)} hours, so Factory stopped it`
       : `${adapter.name} ${exitReason(result)}`;
-    const error = detail ? `${what}: ${detail}` : `${what}, and wrote no error.`;
+    const error = detail ? `${what}: ${detail}` : `${what}.`;
     return { text: "", sessionId: output?.sessionId, stats: output?.stats, error };
   }
   return { text: output.result ?? "", sessionId: output.sessionId, stats: output.stats };

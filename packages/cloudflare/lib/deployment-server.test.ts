@@ -121,7 +121,7 @@ test("workerd routes the deployment Container's private journal through Containe
   const hub = await buildWatch(t);
   const post = (host: string, operation: unknown) => hub.dispatchFetch(`http://${host}/`, { method: "POST", body: JSON.stringify(operation) });
   const worker = "probe";
-  const pins = { repoId: "test-only" };
+  const pins = { appId: "test-only" };
   const pin = await post("builds.factory", { op: "pin", worker, pins });
   assert.equal(pin.status, 200, await pin.text());
   const read = await post("builds.factory", { op: "read", worker });

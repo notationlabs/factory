@@ -98,12 +98,18 @@ export const buildWatch = async (t: TestContext) => {
     name: "deployer", host: "127.0.0.1", port: 0, cf: false, modulesRoot: import.meta.dirname,
     modules: [
       { type: "ESModule", path: join(import.meta.dirname, "test.mjs"), contents: `
-        import { ContainerProxy, OutpostDeployment, BuildWatch } from "./deployer.mjs";
+        import Deployer, { ContainerProxy, OutpostDeployment, BuildWatch } from "./deployer.mjs";
+        import { approveBuild } from "./approve-build.mjs";
         export { ContainerProxy, BuildWatch };
         export default { async fetch(request, env, ctx) {
+          if (new URL(request.url).pathname === "/_factory/publish") {
+            const deployer = new Deployer(ctx, { ...env, FACTORY_ROOT_KEY: { get: async () => "test-root" } });
+            return approveBuild(request, deployer);
+          }
           const props = { containerId: "test", className: OutpostDeployment.name, enableInternet: false };
           return ctx.exports.ContainerProxy({ props }).fetch(request);
         } };` },
+      { type: "ESModule", path: join(import.meta.dirname, "approve-build.mjs"), contents: await workerModule("../approve-build.ts") },
       { type: "ESModule", path: join(import.meta.dirname, "deployer.mjs"), contents: await deployerCode() },
     ],
     compatibilityDate: COMPATIBILITY_DATE, compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],

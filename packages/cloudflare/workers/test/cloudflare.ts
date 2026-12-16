@@ -41,13 +41,13 @@ export const waitFor = async <T>(what: string, check: () => Promise<T | false>, 
   }
 };
 
-type Worker = { id: string; name: string; subdomain: { enabled: boolean; previews_enabled: boolean; url: string } };
+type Worker = { id: string; name: string; tags?: string[]; subdomain: { enabled: boolean; previews_enabled: boolean; url: string } };
 type Version = { id: string };
 
-export const workerFixture = async ({ accountId, token }: Account, name: string, enabled = false) => {
+export const workerFixture = async ({ accountId, token }: Account, name: string, enabled = false, tags?: string[]) => {
   assert.match(name, /^fx-e2e-[a-f0-9]{16}(-[a-f0-9]{12})?$/);
   const workers = `/accounts/${accountId}/workers/workers`;
-  const reserved = await cloudflare<Worker>(token, "POST", workers, { name, subdomain: { enabled, previews_enabled: false } });
+  const reserved = await cloudflare<Worker>(token, "POST", workers, { name, tags, subdomain: { enabled, previews_enabled: false } });
   assert.equal(reserved.name, name);
   assert.match(reserved.id, /^[a-f0-9-]{20,40}$/);
   const path = `${workers}/${reserved.id}`;

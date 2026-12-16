@@ -1,7 +1,7 @@
 import { getRepo, type Repo } from "./artifacts.ts";
 import { buildsFor, triggerFor } from "./builds.ts";
 import { cloudflare, cloudflareList, cloudflareOrNone } from "./cloudflare-api.ts";
-import { type Outpost, outpostWorkerName, type Receipt, type Target } from "./protocol.ts";
+import { type Outpost, outpostWorkerName, type Pins, type Receipt, type Target } from "./protocol.ts";
 
 export type Identity = Outpost & {
   repoId?: string;
@@ -139,7 +139,7 @@ export const inspect = async (token: string, target: Target, repo: string, ident
     refuse(worker, "The Container application is ambiguous.");
   }
   // A create-only reservation can exist before the legacy service has a script or a serving deployment.
-  if (!found?.default_environment?.script?.tag || (!identity.trigger && identity.tag && !identity.namespaceId && !app)) {
+  if (!found?.default_environment?.script?.tag || (!identity.trigger && !identity.namespaceId && !app)) {
     const reservation = await cloudflareOrNone<{ name: string; id: string; tags?: string[] }>(token, "GET", workers(target, worker));
     if (reservation) {
       const { id } = reservation;
@@ -185,6 +185,14 @@ export const inspect = async (token: string, target: Target, repo: string, ident
 };
 
 export type Observed = Awaited<ReturnType<typeof inspect>>;
+
+export const applyPins = (unit: Identity, pins?: Pins) => {
+  if ((pins?.appId && unit.appId && pins.appId !== unit.appId) ||
+    (pins?.namespaceId && unit.namespaceId && pins.namespaceId !== unit.namespaceId)) {
+    refuse(unit.worker, "Conflicting application or namespace IDs.");
+  }
+  Object.assign(unit, pins);
+};
 
 // Wrangler can create the namespace before the image or application. Only the approved version may introduce either ID.
 export const newBindings = (worker: string, live: Observed, receipt: Receipt, adopting = false) => {

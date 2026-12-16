@@ -50,6 +50,10 @@ export type Receipt = {
   deleting?: boolean;
 };
 
+export const canRetry = (receipt: Receipt | undefined, build: WatchedBuild) =>
+  !!receipt && !receipt.deleting && receipt.commit === build.commit && receipt.hash === build.hash &&
+  (!receipt.pending || (receipt.pending.retried && receipt.pending.previous === build.commit));
+
 export type JournalOperation =
   | { op: "pin"; worker: string; pins: Pins; imported?: string }
   | { op: "cancel"; worker: string; commit: string; head: string | null }
@@ -57,7 +61,7 @@ export type JournalOperation =
   | { op: "checkIdle" | "deleting"; worker: string; builds: BuildEvidence[] }
   | { op: "reserve"; intent: Intent }
   | { op: "accept"; build: WatchedBuild }
-  | { op: "reported"; worker: string; commit: string };
+  | { op: "reported" | "rejected"; worker: string; commit: string };
 
 export type Journal = (operation: JournalOperation) => Promise<Receipt>;
 

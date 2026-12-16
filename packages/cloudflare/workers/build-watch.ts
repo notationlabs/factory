@@ -21,10 +21,6 @@ export class BuildWatch extends DurableObject<DeploymentEnv> {
     return this.#serialize(() => this.#journal.approve(claim));
   }
 
-  adopt(worker: string, hash: string) {
-    return this.#serialize(() => this.#journal.adopt(worker, hash));
-  }
-
   async alarm() {
     const [settings, token, key] = await Promise.all([
       settingsOf(this.env),

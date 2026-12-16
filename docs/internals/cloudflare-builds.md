@@ -106,7 +106,7 @@ The private Container takes one request at a time. Each runs in a Node worker th
 
 `BuildWatch` polls every 30 seconds. It signs reports for the original code host ref and saves a terminal result until the router acknowledges it. The router serializes updates per container. A late queued acknowledgement cannot overwrite a final result.
 
-After a failure or termination, the watch waits two minutes and asks the same deployment Container for one retry. If no job claimed a commit within two hours, the watch closes it before scheduling that retry. A late job cannot publish a closed commit. An approved job keeps permission until Cloudflare lists that UUID as stopped, even if it disappears from history.
+After a failure or termination, the watch waits two minutes and asks the same deployment Container for one retry. If no job claimed a commit within ten minutes, the watch closes it before scheduling that retry. A late job cannot publish a closed commit. An approved job keeps permission until Cloudflare lists that UUID as stopped, even if it disappears from history.
 
 The deployer checks that the original source is still current. It pushes a new commit with the same Git tree without checking out repository code. A newer source cancels the retry. A final failure clears only the failing attempt's source hash.
 

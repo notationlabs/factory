@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { isNameSafe } from "@notation/core/config";
+import { sourceKey } from "./deployment/protocol.ts";
 import { deploymentScope } from "./deployment/deploy.ts";
 import { stateStore } from "../workers/test/workerd.ts";
 import { legacyOutpost, localOutpost, repo, secret, target } from "../workers/test/outpost.ts";
@@ -115,3 +116,27 @@ test("a late legacy inventory cannot roll back a published source or force an ad
   assert.deepEqual((await outpost.deploy()).started, [build]);
   assert.equal(outpost.writes.length, before);
 });
+
+for (const built of [true, false]) {
+  test(`an old watch can fail before adoption of a ${built ? "live Worker" : "placeholder"}`, async (t) => {
+    const outpost = await legacyOutpost(t);
+    const { worker, cloudflare, source } = outpost;
+    cloudflare.app = cloudflare.built = built;
+    outpost.kv.set(sourceKey(worker), source.hash);
+    outpost.values.set(`${worker}/legacy`, {
+      worker, repo, ref: "old", container: source.container, tag: "tag", hash: source.hash, commit: "legacy", since: Date.now(),
+    });
+    cloudflare.builds.push({
+      build_uuid: "old", status: "stopped", build_outcome: "fail", build_trigger_metadata: { commit_hash: "legacy" },
+      created_on: new Date().toISOString(),
+    });
+
+    await outpost.poller.alarm();
+    assert.equal(outpost.reports.at(-1)?.report.state, "failure");
+    await outpost.adopt();
+
+    assert.deepEqual(outpost.writes, []);
+    assert.equal((await outpost.deploy()).started.length, 1);
+    assert.deepEqual(outpost.writes, ["PATCH /builds/workers/tag", "push"]);
+  });
+}

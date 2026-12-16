@@ -57,7 +57,7 @@ If a check fails, keep the hub, vault and state store intact. Restore the origin
 
 Retry the sync. Factory checks Artifacts `main` and resumes the saved commit. Before Wrangler can publish, the build needs permission from your router at `POST /_factory/publish`. Keep that route reachable from Workers Builds. Only one build can get permission for a commit.
 
-If no build gets permission within two hours, Factory closes the attempt. After two minutes it retries once with the same files. If Factory already gave permission, it waits for Cloudflare to confirm that the exact build stopped. Keep the outpost state and build history intact while Factory waits.
+If no build gets permission within ten minutes, Factory closes the attempt. After two minutes it retries once with the same files. If Factory already gave permission, it waits for Cloudflare to confirm that the exact build stopped. Keep the outpost state and build history intact while Factory waits.
 
 If Wrangler published the Worker but failed to create its Container application, push the corrected source. Factory checks the serving version tag and Worker bindings before reusing the Durable Object namespace. If a previously recorded application has disappeared, Factory stops.
 

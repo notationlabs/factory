@@ -3,6 +3,7 @@ import type { KVNamespace } from "../types.ts";
 
 export const memoryJournal = () => {
   const values = new Map<string, unknown>();
+  const kv = new Map<string, string>();
   let alarm: number | null = null;
   const journal = new BuildJournal({
     get: async (key) => values.get(key),
@@ -11,6 +12,6 @@ export const memoryJournal = () => {
     list: async (options) => new Map([...values].filter(([k]) => k.startsWith(options?.prefix ?? ""))),
     setAlarm: async (time) => void (alarm = time),
     getAlarm: async () => alarm,
-  }, { delete: async () => {} } as unknown as KVNamespace);
-  return { journal, values };
+  }, { get: async (key: string) => kv.get(key), delete: async (key: string) => kv.delete(key) } as unknown as KVNamespace);
+  return { journal, values, kv };
 };

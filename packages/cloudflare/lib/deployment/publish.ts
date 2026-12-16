@@ -2,10 +2,11 @@ import { readFileSync } from "node:fs";
 import { recordSecretValue } from "@notation/core";
 import { repoToken, type Repo } from "./artifacts.ts";
 import { publicationSettings, startBuild, updateTrigger } from "./builds.ts";
+import { rejectedPost } from "./cloudflare-api.ts";
 import type { Services } from "./deploy.ts";
 import type { Unit } from "./graph.ts";
-import { idle, inspect, type Observed, requireComplete } from "./ownership.ts";
-import type { Deployment, Intent, Source, Target, WatchedBuild } from "./protocol.ts";
+import { applyPins, idle, inspect, type Observed, requireComplete } from "./ownership.ts";
+import { canRetry, type Deployment, type Intent, type Source, type Target, type WatchedBuild } from "./protocol.ts";
 import { gitRemote } from "./source-commit.ts";
 
 const script = readFileSync(new URL("./factory-deploy.mjs", import.meta.url), "utf8");
@@ -84,7 +85,8 @@ export const publish = async (job: Job, services: Services, unit: Unit, source: 
   if (receipt.deleting || !trigger) throw new Error(`Missing active trigger for ${worker}.`);
   if (job.action === "retry") {
     const prior = job.build;
-    if (receipt.commit !== prior.commit || receipt.hash !== prior.hash || (receipt.pending && !receipt.pending.retried)) return [];
+    applyPins(unit, receipt.pins);
+    if (!canRetry(receipt, prior)) return [];
     if (prior.repoId !== unit.repoId || prior.tag !== unit.tag || prior.trigger !== trigger || prior.owner !== owner || prior.retried) {
       throw new Error(`The retry target for ${worker} changed.`);
     }
@@ -96,7 +98,6 @@ export const publish = async (job: Job, services: Services, unit: Unit, source: 
     if (!("files" in source) || receipt.imported === undefined || receipt.commit) throw new Error(`Unexpected trigger command for ${worker}.`);
     const builds = await idle(token, target, worker, live.tag);
     await journal({ op: "checkIdle", worker, builds });
-    recordSecretValue(source.publishKey);
     await updateTrigger(token, target.accountId, live.tag, publicationSettings(owner, source));
   }
   const intent = await stageSource(job, services, unit, source);
@@ -105,6 +106,13 @@ export const publish = async (job: Job, services: Services, unit: Unit, source: 
   const build = { ...attempt, trigger };
   await journal({ op: "accept", build });
   // Only the first push preceded its trigger. Never repeat an uncertain start. The watch can close an unclaimed attempt.
-  if (!attempt.trigger) await startBuild(token, target.accountId, trigger, attempt.commit);
+  if (!attempt.trigger) {
+    try {
+      await startBuild(token, target.accountId, trigger, attempt.commit);
+    } catch (error) {
+      if (rejectedPost(error)) await journal({ op: "rejected", worker, commit: attempt.commit });
+      throw error;
+    }
+  }
   return [build];
 };

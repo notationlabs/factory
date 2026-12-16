@@ -3,9 +3,9 @@ import { collectResourceGraph, defineResource, ResourceCreationUnknownError, Res
 import * as v from "valibot";
 import { createRepo, deleteRepo, getRepo } from "./artifacts.ts";
 import { createTrigger, publicationSettings } from "./builds.ts";
-import { CloudflareApiError, cloudflareOrNone } from "./cloudflare-api.ts";
+import { cloudflareOrNone, rejectedPost } from "./cloudflare-api.ts";
 import { provider, readGraph, types, type Unit } from "./graph.ts";
-import { checkName, checkedRepo, deleteWorker, idle, inspect, newBindings, requireComplete, reserveWorker, uploadPlaceholder } from "./ownership.ts";
+import { applyPins, checkName, checkedRepo, deleteWorker, idle, inspect, newBindings, requireComplete, reserveWorker, uploadPlaceholder } from "./ownership.ts";
 import { type Deployment, type Journal, sha256, type Target, type WatchedBuild } from "./protocol.ts";
 import { stageSource, publish, verifyHead } from "./publish.ts";
 import type { Repo } from "./artifacts.ts";
@@ -38,7 +38,7 @@ const create = async <T>(write: () => Promise<T>) => {
   try {
     return await write();
   } catch (error) {
-    if (error instanceof CloudflareApiError && error.method === "POST" && [400, 401, 403, 404, 409, 422, 429].includes(error.status)) throw error;
+    if (rejectedPost(error)) throw error;
     throw new ResourceCreationUnknownError(String(error));
   }
 };
@@ -65,10 +65,7 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
     const receipt = await journal({ op: "read", worker });
     const removing = !wanted.has(worker);
     if (!removing && receipt.deleting) throw new Error(`Finish removing ${worker} before redeploying it.`);
-    const pins = receipt.pins;
-    if ((pins?.appId && unit.appId && pins.appId !== unit.appId) ||
-      (pins?.namespaceId && unit.namespaceId && pins.namespaceId !== unit.namespaceId)) throw new Error(`Conflicting bindings for ${worker}.`);
-    Object.assign(unit, pins);
+    applyPins(unit, receipt.pins);
     const live = await inspect(token, target, repo, receipt.deleting ? { ...unit, trigger: undefined } : unit);
     if (live.trigger && unit.trigger && live.trigger !== unit.trigger) throw new Error(`Changed trigger for ${worker}.`);
     if (!receipt.deleting && ((unit.appId && !live.appId) || (unit.tag && !live.tag) || (unit.repoId && !live.artifact))) {
@@ -102,6 +99,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
   const { token, journal } = services;
   const { target, repo } = job;
   const { accountId, namespace } = target;
+  if (job.action === "deploy") for (const source of job.sources) recordSecretValue(source.publishKey);
   const graph = await readGraph(runtime, target, repo);
   if (job.action === "retry") {
     const unit = graph.get(job.build.worker);
@@ -207,7 +205,6 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
       const source = job.sources.find(({ worker }) => worker === Worker)!;
       if ((await observe(Worker)).reserved) await uploadPlaceholder(token, target, Tag);
       await stageSource(job, services, unit, source);
-      recordSecretValue(source.publishKey);
       return create(async () => {
         await createTrigger(token, target, Worker, Tag, RepoId, publicationSettings(Owner, source));
         const live = requireComplete(Worker, await observe(Worker));

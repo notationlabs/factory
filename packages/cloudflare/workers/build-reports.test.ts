@@ -69,3 +69,21 @@ test("an alarm that read an unclaimed watch cannot close a build approved in the
   assert.equal(watch()?.build, "approved");
   assert.equal(await outpost.journal.approve(claim), version);
 });
+
+test("an alarm delivers other results before sending one due retry to Node", async (t) => {
+  const { outpost, watch, build } = await watchedBuild(t, "success");
+  for (const commit of ["retry1", "retry2"]) {
+    const due = { ...watch()!, worker: commit, commit, retryAt: 1 };
+    await outpost.journal.storage.put(`source:${commit}`, { commit, hash: due.hash });
+    await outpost.journal.storage.put(watchKey(due), due);
+  }
+  const retry = t.mock.method(outpost.poller, "retry", async () => {
+    assert.equal(outpost.reports[0]?.report.commit, build.commit);
+    return false;
+  });
+
+  await outpost.poller.alarm();
+
+  assert.equal(retry.mock.callCount(), 1);
+  assert.ok(outpost.values.has("retry2/retry2"));
+});

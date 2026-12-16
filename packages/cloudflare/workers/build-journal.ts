@@ -6,6 +6,7 @@ export type Stored = WatchedBuild & {
   since: number;
   url?: string;
   retryAt?: number;
+  dispatchFailures?: number;
   build?: string;
   terminal?: { state: "success" | "failure" | "cancelled"; url?: string; summary: string };
 };
@@ -20,6 +21,8 @@ export type BuildStorage = {
 };
 
 export const POLL_MS = 30_000;
+export const CLAIM_MS = 10 * 60_000;
+export const RETRY_DELAY_MS = 2 * 60_000;
 export const watchKey = ({ worker, commit }: WatchedBuild) => `${worker}/${commit}`;
 export const receiptPrefix = "source:";
 const key = (worker: string) => `${receiptPrefix}${worker}`;
@@ -38,11 +41,6 @@ export class BuildJournal {
     return (await this.storage.get(key(worker))) as Receipt | undefined;
   }
 
-  async adopt(worker: string, hash: string) {
-    if (await this.read(worker)) return;
-    await this.storage.put(key(worker), { hash });
-  }
-
   async #published(build: WatchedBuild, receipt: Receipt | undefined) {
     if (!receipt) return (await this.kv.get(sourceKey(build.worker))) === build.hash;
     return !receipt.deleting && receipt.hash === build.hash && (!receipt.commit || receipt.commit === build.commit);
@@ -58,7 +56,7 @@ export class BuildJournal {
     // An unpushed intent can still be cancelled, leaving this attempt as the last publication.
     if (!await this.#published(build, saved)) return;
     const { queued: _, ...receipt } = saved ?? { hash: "" };
-    await this.storage.put(key(build.worker), { ...receipt, hash: "", commit: build.commit });
+    await this.storage.put(key(build.worker), { ...receipt, hash: "" });
     await this.kv.delete(sourceKey(build.worker));
   }
 
@@ -75,6 +73,7 @@ export class BuildJournal {
     const watch = await this.storage.get(id) as Stored | undefined;
     if (!watch || !watch.owner || watch.owner !== owner || watch.terminal || watch.retryAt) return;
     if (watch.build) return watch.build === uuid ? receipt.version : undefined;
+    if (Date.now() - watch.since >= CLAIM_MS) return;
     const version = crypto.randomUUID().replaceAll("-", "").slice(0, 24);
     await Promise.all([
       this.storage.put(id, { ...watch, build: uuid }),
@@ -158,10 +157,17 @@ export class BuildJournal {
         // The watch, source and alarm must commit in the same storage transaction.
         await Promise.all([
           this.storage.put(watchKey(build), { ...build, since: Date.now() } satisfies Stored),
+          build.retried && receipt.commit && this.storage.delete(`${worker}/${receipt.commit}`),
           this.storage.put(record, next),
           alarm === null && this.storage.setAlarm(Date.now() + POLL_MS),
         ]);
         return next;
+      }
+      case "rejected": {
+        const name = `${worker}/${operation.commit}`;
+        const watch = await this.storage.get(name) as Stored | undefined;
+        if (watch && !watch.build && !watch.terminal) await this.storage.put(name, { ...watch, retryAt: Date.now() + RETRY_DELAY_MS });
+        return receipt;
       }
       case "reported": {
         if (operation.commit !== receipt.commit) return receipt;

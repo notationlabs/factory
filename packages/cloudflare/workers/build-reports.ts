@@ -1,16 +1,14 @@
 import { type BuildReport, signBuildReport } from "@notation/factory/router";
 import { buildsFor, matchesBuild } from "../lib/deployment/builds.ts";
 import { inspect, newBindings } from "../lib/deployment/ownership.ts";
-import { BuildJournal, POLL_MS, receiptPrefix, type Stored, watchKey } from "./build-journal.ts";
+import { BuildJournal, CLAIM_MS, POLL_MS, receiptPrefix, RETRY_DELAY_MS, type Stored, watchKey } from "./build-journal.ts";
+import { canRetry } from "../lib/deployment/protocol.ts";
 import type { OutpostSettings } from "./outpost-settings.ts";
 
-// Once a publisher has permission, only its stopped status can release it.
-const GIVE_UP_MS = 2 * 60 * 60 * 1000;
+const logError = (build: Stored, error: unknown) =>
+  console.error(JSON.stringify({ worker: build.worker, commit: build.commit, error: String(error) }));
 
-const REPORT_TTL_MS = 5 * 60 * 1000;
-
-/** How long the deployer waits before it starts a failed build again, so that a short outage on Cloudflare's side can pass. */
-const RETRY_DELAY_MS = 2 * 60 * 1000;
+const REPORT_TTL_MS = 5 * 60_000;
 
 const buildUrl = (accountId: string, worker: string, uuid: string) =>
   `https://dash.cloudflare.com/${accountId}/workers/services/view/${worker}/production/builds/${uuid}`;
@@ -32,11 +30,11 @@ export class BuildReports {
   readonly token: string;
   readonly rootKey: string;
   readonly #serialize: ReturnType<typeof journalQueue>;
-  readonly retry: (build: Stored) => Promise<void>;
+  readonly retry: (build: Stored) => Promise<boolean>;
 
   constructor(
     journal: BuildJournal, settings: OutpostSettings, token: string, rootKey: string,
-    serialize: ReturnType<typeof journalQueue>, retry: (build: Stored) => Promise<void>,
+    serialize: ReturnType<typeof journalQueue>, retry: (build: Stored) => Promise<boolean>,
   ) {
     this.retry = retry;
     this.journal = journal;
@@ -47,26 +45,38 @@ export class BuildReports {
   }
 
   async alarm() {
+    let due: Stored | undefined;
     for (const [key, build] of (await this.journal.storage.list()) as Map<string, Stored>) {
       if (key.startsWith(receiptPrefix)) continue;
       try {
-        if (build.terminal) {
-          await this.#finish(build, build.terminal);
-          continue;
-        }
-        if (build.retryAt !== undefined) {
-          if (Date.now() < build.retryAt) continue;
-          await this.retry(build);
-          await this.#serialize(() => this.journal.storage.delete(key));
-          continue;
-        }
-        await this.#poll(build);
+        if (build.terminal) await this.#finish(build, build.terminal);
+        else if (build.retryAt === undefined) await this.#poll(build);
+        else if (build.retryAt <= Date.now() && (!due || build.retryAt < due.retryAt!)) due = build;
       } catch (error) {
-        console.error(JSON.stringify({ worker: build.worker, commit: build.commit, error: String(error) }));
+        logError(build, error);
       }
     }
-    const keys = (await this.journal.storage.list()) as Map<string, unknown>;
+    // Deliver reports before waiting for the serialized deployer. Handle at most one retry per alarm.
+    if (due) await this.#dispatch(due).catch((error) => logError(due, error));
+    const keys = await this.journal.storage.list();
     if ([...keys.keys()].some((k) => !k.startsWith(receiptPrefix))) await this.journal.storage.setAlarm(Date.now() + POLL_MS);
+  }
+
+  async #dispatch(build: Stored) {
+    if (canRetry(await this.journal.read(build.worker), build)) {
+      try {
+        if (await this.retry(build)) return;
+      } catch (error) {
+        logError(build, error);
+        const failures = (build.dispatchFailures ?? 0) + 1;
+        if (failures < 3) {
+          const retryAt = Date.now() + POLL_MS * failures;
+          await this.#serialize(() => this.journal.save({ ...build, retryAt, dispatchFailures: failures }));
+          return;
+        }
+      }
+    }
+    await this.#finish(build, { state: "failure", url: build.url, summary: "Factory could not retry the failed build." });
   }
 
   // A router outage can outlast both the build and its timeout. Keep the result until the check is delivered.
@@ -86,8 +96,12 @@ export class BuildReports {
     const { settings, token, journal } = this;
     const { worker, owner, build: uuid } = watched;
     if (owner && !uuid) {
-      if (!await journal.current(watched)) return this.#finish(watched, { state: "cancelled", summary: "The source changed." });
-      if (Date.now() - watched.since > GIVE_UP_MS) return this.#failure(watched, "No build claimed this commit within 2 hours.");
+      const receipt = await journal.read(worker);
+      if (receipt?.commit !== watched.commit || receipt.deleting) {
+        return this.#finish(watched, { state: "cancelled", summary: "The source changed." });
+      }
+      if (receipt.pending) return;
+      if (Date.now() - watched.since >= CLAIM_MS) return this.#failure(watched, "No build claimed this commit within ten minutes.");
       return;
     }
     const builds = await buildsFor(token, settings.accountId, watched.tag);

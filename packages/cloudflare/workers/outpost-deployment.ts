@@ -69,8 +69,6 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
     }), (request) => this.containerFetch(request));
   };
 
-  #seed = (worker: string, hash: string) => watch(this.env).adopt(worker, hash);
-
   repos() {
     return this.#index.repos();
   }
@@ -79,7 +77,7 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
     return this.#serialize(async (target) => {
       const { action, prefix } = command;
       if (target.prefix !== prefix) throw new Error("The outpost prefix differs from the hub.");
-      const result = await this.#index.step(action, target, this.#run, this.#seed);
+      const result = await this.#index.step(action, target, this.#run);
       if (action === "destroy" && result.done) {
         // The hub can remove the state store and deployer as soon as this step succeeds.
         await waitForEmptyNamespace(await this.env.CLOUDFLARE_BUILDS_TOKEN.get(), target.accountId, target.namespace);
@@ -90,8 +88,9 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
 
   retry(build: WatchedBuild) {
     return this.#serialize(async (target) => {
-      if (await this.ctx.storage.get("draining")) return;
-      await this.#run({ action: "retry", target, repo: build.repo, build });
+      if (await this.ctx.storage.get("draining")) return false;
+      const started = await this.#run({ action: "retry", target, repo: build.repo, build });
+      return started.length > 0;
     });
   }
 
@@ -99,7 +98,7 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
     return this.#serialize(async (target) => {
       if (await this.ctx.storage.get("draining")) throw new Error("The hub is removing its outposts.");
       const { repo } = change;
-      await this.#index.adopt(target, repo, this.#run, this.#seed);
+      await this.#index.adopt(target, repo, this.#run);
       if (change.remove) {
         await this.#index.remove(target, repo, this.#run);
         return [];

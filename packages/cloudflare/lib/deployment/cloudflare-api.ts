@@ -19,6 +19,9 @@ export class CloudflareApiError extends Error {
   }
 }
 
+export const rejectedPost = (error: unknown) => error instanceof CloudflareApiError && error.method === "POST" &&
+  [400, 401, 403, 404, 409, 422, 429].includes(error.status);
+
 /**
  * Calls the Cloudflare API with `token`.
  * `path` is relative to `/client/v4`. A JSON `body` is sent as JSON, and a

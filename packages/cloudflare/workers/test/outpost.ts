@@ -66,7 +66,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     listBuilds: async () => builds,
     beforeStart: async (): Promise<void> => {},
   };
-  const { journal, values } = memoryJournal();
+  const { journal, values, kv } = memoryJournal();
   let outage = "";
   const interrupt = (where: string) => {
     if (cloudflare.interrupt === where) {
@@ -96,7 +96,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
   const serialize = journalQueue();
   const rpc: Journal = (op) => serialize(() => journal.handle(op));
   const open = () => new BuildReports(journal, { ...target, router, sleepAfter: "10m", maxInstances: 5 }, secret, "test-root-key", serialize,
-    async (build) => { await run({ action: "retry", build, target, repo }); });
+    async (build) => (await run({ action: "retry", build, target, repo })).started.length > 0);
   const gateway = { available: true };
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit = {}) => {
     if (outage === "trigger readback") return Response.json({ success: false }, { status: 429 });
@@ -117,7 +117,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
       return ok({});
     }
     if (path === `/workers/services/${worker}`) {
-      return cloudflare.worker ? ok({ default_environment: { script: { tag: cloudflare.tag } } }) : absent();
+      return cloudflare.worker || cloudflare.reserved ? ok({ default_environment: { script: { tag: cloudflare.tag } } }) : absent();
     }
     if (path === "/workers/workers" && method === "POST") {
       if (cloudflare.conflict || cloudflare.reserved) return Response.json({ success: false }, { status: 409 });
@@ -221,13 +221,10 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
   };
   const deploy = (sources: Source[] = [unit]) => run({ action: "deploy", repo, target, sources, ref: "ref" });
   const destroy = (tracked?: Deployment["tracked"]) => run({ action: "destroy", repo: repo.toLowerCase(), target, tracked });
-  const adopt = async (hash = unit.hash) => {
-    const result = await run({ action: "adopt", repo, target, inventory: [{ worker, container: unit.container, hash }] });
-    await journal.adopt(worker, hash);
-    return result;
-  };
+  const adopt = (hash = unit.hash) =>
+    run({ action: "adopt", repo, target, inventory: [{ worker, container: unit.container, hash }] });
   return {
-    deploy, destroy, adopt, run, cloudflare, journal, values, reports, poller: open(), open, rpc, gateway, databasePath,
+    deploy, destroy, adopt, run, cloudflare, journal, values, kv, reports, poller: open(), open, rpc, gateway, databasePath,
     source: unit, worker, writes,
     approve(commit = cloudflare.head!, uuid = "build-0", owner = trigger.deploy_command.split(" ").at(-1)!) {
       return serialize(() => journal.approve({ worker, owner, commit, uuid }));

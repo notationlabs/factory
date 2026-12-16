@@ -19,7 +19,6 @@ type Entry = {
   pending?: Extract<Deployment, { action: "adopt" }>["inventory"];
 };
 type Run = (job: Deployment) => Promise<WatchedBuild[]>;
-type Adopt = (worker: string, hash: string) => Promise<void>;
 const prefix = "repo/";
 const key = (repo: string) => prefix + repo.toLowerCase();
 export const filesKey = (repo: string) => `outpost-files/${repo.toLowerCase()}`;
@@ -74,7 +73,7 @@ export class OutpostIndex {
     return workers;
   }
 
-  async adopt(target: Target, repo: string, run: Run, seed: Adopt) {
+  async adopt(target: Target, repo: string, run: Run) {
     const previous = await this.storage.get(key(repo)) as Entry | undefined;
     const workers = await this.#legacy(repo, previous);
     if (!workers) {
@@ -110,7 +109,6 @@ export class OutpostIndex {
       await this.storage.put(key(repo), { repo, managed: false, pending: inventory });
     }
     await run({ action: "adopt", repo, target, inventory });
-    for (const unit of inventory) await seed(unit.worker, unit.hash);
     await this.storage.put(key(repo), { repo, managed: true, verified: true, workers: tracked });
   }
 
@@ -142,13 +140,13 @@ export class OutpostIndex {
   }
 
   /** Each signed hub request handles at most one repo, including during a resumed teardown. */
-  async step(action: "adopt" | "destroy", target: Target, run: Run, seed: Adopt) {
+  async step(action: "adopt" | "destroy", target: Target, run: Run) {
     if (action === "destroy") await this.storage.put("draining", true);
     await this.discover();
     const entries = [...(await this.storage.list({ prefix })).values()] as Entry[];
     const legacy = entries.find((entry) => !entry.managed);
     if (legacy) {
-      await this.adopt(target, legacy.repo, run, seed);
+      await this.adopt(target, legacy.repo, run);
       return { done: false, repo: legacy.repo };
     }
     if (action === "destroy" && entries.length) {

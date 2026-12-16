@@ -51,16 +51,17 @@ if (import.meta.main) {
     const { target, worker, container, repo, cleanup } = stage;
     const artifact = await artifactsRepo(stage);
     cleanup.defer(artifact.remove);
-    const reserved = await workerFixture(account, worker);
+    const marker = `factory-${crypto.randomUUID().replaceAll("-", "")}`;
+    const reserved = await workerFixture(account, worker, false, [marker]);
     cleanup.defer(reserved.remove);
     assert.deepEqual(await reserved.versions(), []);
-    await reserved.verify();
+    assert.deepEqual((await reserved.verify()).tags, [marker]);
     await uploadPlaceholder(account.token, target, reserved.id);
     const versions = await reserved.versions();
     assert.equal(versions.length, 1);
 
     const wrongId = { worker, container, repoId: artifact.id, tag: crypto.randomUUID() };
-    await assert.rejects(deleteWorker(account.token, target, repo, wrongId), /Worker tag or linked Artifacts repo differs/);
+    await assert.rejects(deleteWorker(account.token, target, repo, wrongId), /reserved Worker ID differs/);
 
     await reserved.verify();
     assert.deepEqual(await reserved.versions(), versions);

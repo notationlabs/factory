@@ -53,6 +53,7 @@ for (const point of ["before push", "after push", "before watch", "after watch"]
     advance(120_000);
     outpost.cloudflare.interrupt = point;
     await outpost.poller.alarm();
+    advance(30_000);
     await outpost.open().alarm();
 
     assert.equal(outpost.pushes, 2);
@@ -64,13 +65,17 @@ for (const point of ["before push", "after push", "before watch", "after watch"]
 test("a new source during the delay cancels the old retry", async (t) => {
   const { outpost, advance } = await failedBuild(t);
   const { started: [next] } = await outpost.deploy([await source("dev", "changed")]);
+  const retry = t.mock.method(outpost.poller, "retry");
 
   advance(120_000);
   await outpost.poller.alarm();
 
   assert.equal(outpost.pushes, 2);
+  assert.equal(retry.mock.callCount(), 0);
   assert.equal(outpost.cloudflare.head, next.commit);
   assert.equal(await outpost.journal.current(next), true);
+  assert.equal(outpost.reports.at(-1)?.report.state, "failure");
+  assert.equal(outpost.reports.at(-1)?.report.ref, "ref");
 });
 
 test("only the first build for the active commit receives a version tag", async (t) => {
@@ -191,4 +196,71 @@ test("even matching bindings cannot authorize a new application on an unrelated 
   outpost.cloudflare.version = version!;
   await outpost.destroy();
   assert.ok(outpost.writes.includes("DELETE /containers/applications/app"));
+});
+
+test("a hub that starts draining during the delay closes the failed check and releases its hash", async (t) => {
+  const { outpost, build, advance } = await failedBuild(t);
+  t.mock.method(outpost.poller, "retry", async () => false);
+  advance(120_000);
+
+  await outpost.poller.alarm();
+
+  assert.equal(outpost.watch(build.commit), undefined);
+  assert.equal(outpost.reports.at(-1)?.report.state, "failure");
+  assert.equal((await outpost.receipt())?.hash, "");
+  assert.equal(outpost.pushes, 1);
+});
+
+test("a definite start rejection schedules one retry without waiting for the claim deadline", async (t) => {
+  const outpost = await localOutpost(t);
+  const before = Date.now();
+
+  await outpost.interruptDeployment("reject");
+
+  const retryAt = outpost.watch(outpost.cloudflare.head!)?.retryAt!;
+  assert.ok(retryAt >= before + 120_000 && retryAt <= Date.now() + 120_000);
+  assert.equal(await outpost.approve(), undefined);
+});
+
+for (const change of ["removed", "replaced"]) {
+  test(`the retry cannot push when an application was ${change} after the failure report`, async (t) => {
+    const outpost = await localOutpost(t);
+    const { started: [build] } = await outpost.deploy();
+    outpost.cloudflare.version = (await outpost.approve())!;
+    outpost.cloudflare.built = outpost.cloudflare.app = true;
+    outpost.cloudflare.builds[0]!.build_outcome = "fail";
+    await outpost.poller.alarm();
+    if (change === "removed") outpost.cloudflare.app = false;
+    else outpost.cloudflare.appRecord.id = "replacement";
+
+    await assert.rejects(outpost.poller.retry(outpost.watch(build.commit)!), /ambiguous|target .* changed/);
+    assert.equal(outpost.pushes, 1);
+  });
+}
+
+test("a build cannot take an expired claim even if the alarm is late", async (t) => {
+  const outpost = await localOutpost(t);
+  const { started: [first] } = await outpost.deploy();
+  outpost.watch(first.commit)!.since = Date.now() - 600_000;
+
+  assert.equal(await outpost.approve(), undefined);
+});
+
+test("a persistent deployment error stops waking the Container after three attempts", async (t) => {
+  const { outpost, build, advance } = await failedBuild(t);
+  const retry = t.mock.method(outpost.poller, "retry", async () => { throw new Error("Ownership changed"); });
+  advance(120_000);
+  await outpost.poller.alarm();
+  await outpost.poller.alarm();
+  assert.equal(retry.mock.callCount(), 1);
+
+  for (const delay of [30_000, 60_000, 120_000]) {
+    advance(delay);
+    await outpost.poller.alarm();
+  }
+
+  assert.equal(retry.mock.callCount(), 3);
+  assert.equal(outpost.reports.at(-1)?.report.state, "failure");
+  assert.equal(outpost.watch(build.commit), undefined);
+  assert.equal((await outpost.receipt())?.hash, "");
 });

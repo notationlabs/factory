@@ -17,7 +17,15 @@ flowchart LR
 
 ## Test on Cloudflare
 
-`pnpm test` runs locally. Use a test account for the live tests. They create billable Cloudflare resources. Set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in an ignored `.env` file. Give the token edit access to Workers Scripts, Artifacts and Containers. Both optional scenarios also need Workers KV edit access and a running Docker daemon with Buildx and `linux/amd64` support.
+`pnpm test` runs locally. To see how Factory handles adoption, ambiguous ownership and lost responses, run the focused tests separately.
+
+```sh
+node --test packages/cloudflare/lib/deployment.test.ts
+node --test packages/cloudflare/lib/cleanup.test.ts
+node --test packages/cloudflare/lib/publication.test.ts
+```
+
+The live tests in `packages/cloudflare/workers/test/cloudflare.e2e.ts` create billable Cloudflare resources. Use a test account. Set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in an ignored `.env` file. Give the token edit access to Workers Scripts, Artifacts and Containers. Both optional suites also need Workers KV edit access and a running Docker daemon with Buildx and `linux/amd64` support.
 
 ```sh
 pnpm test:cloudflare --env-file .env
@@ -28,14 +36,14 @@ pnpm test:cloudflare --env-file .env --container --builds
 | Option | What Factory checks |
 | --- | --- |
 | Always | Deploy an authenticated state Worker, reopen remote Notation state, push reproducible Git commits to Artifacts and refuse to remove a Worker with a different ID. |
-| `--container` | Build and run the private Node Container. Lose a BuildWatch response, introduce a Worker with the expected name but no recorded ID, check that cleanup stops, then verify recovery and removal. |
+| `--container` | Check report signatures and private access. Interrupt deployment before Worker creation. Verify that cleanup preserves a namesake, retries reuse the repo ID and removing the container clears its resources. |
 | `--builds` | Adopt a legacy placeholder and verify that its versions, Git head and build history stay unchanged. Interrupt a subsequent push before BuildWatch accepts it, retry, check the signed terminal report and verify that Workers Builds published once. |
 
 For `--builds`, set `CLOUDFLARE_BUILDS_TOKEN` to a [user-owned API token](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/) with the [deployer permissions](../core/cloudflare.md#interactive-builds-token-prompt). The test checks access before creating resources. If the token has no Workers Builds registration, the test registers it under a unique name and removes that registration during cleanup. It leaves existing registrations alone.
 
 You can pass `--env-file` more than once to keep the user token in a separate file. Omit the option to use exported variables. The tests bind credentials to the temporary private deployer using Worker secrets and use a separate random key for the test gateway.
 
-Each run uses new names starting with `fx-e2e-`. The tests verify identities and removal, including the registry tags and digests. They never run `factory infra up` or `factory infra down`. If you interrupt a test, check its diagnostics and the Cloudflare account before removing any leftovers. A prefix alone cannot prove ownership.
+Each test gets a fresh state store, Artifacts namespace and Worker prefix starting with `fx-e2e-`. The Container tests share an immutable image for the run. The tests verify identities and removal, including the registry tags and digests. They never run `factory infra up` or `factory infra down`. If you interrupt a test, check its diagnostics and the Cloudflare account before removing any leftovers. A prefix alone cannot prove ownership.
 
 ## Deployment state
 

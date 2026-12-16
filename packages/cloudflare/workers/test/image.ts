@@ -79,17 +79,16 @@ export const removeImage = async (account: Account, repository: string, tag: str
   await waitFor(`deletion of ${repository}`, async () => await manifest(tag) === undefined && await manifest(digest) === undefined, 300_000);
 };
 
-export const withImage = async (account: Account, run: (image: string) => Promise<void>) => {
+export const deployerImage = async (account: Account, cleanup: AsyncDisposableStack) => {
   const repository = testName();
   const { image, tag } = await build(repository);
   const [path, digest] = image.split("@");
   assert.match(digest, /^sha256:[0-9a-f]{64}$/);
   assert.match(path, /^registry\.cloudflare\.com\/[a-f0-9]{32}\/fx-e2e-[a-f0-9]{16}$/);
   assert.equal(path.split("/").at(-1), repository);
-  try {
-    await run(image);
-  } finally {
+  cleanup.defer(async () => {
     await removeImage(account, repository, tag, image);
     execFileSync("docker", ["image", "rm", `${path}:${tag}`], { stdio: "ignore" });
-  }
+  });
+  return image;
 };

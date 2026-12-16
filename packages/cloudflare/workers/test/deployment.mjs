@@ -18,13 +18,14 @@ const journal = Deployment.outboundByHost["builds.factory"];
 OutpostDeployment.outboundByHost = {
   async "builds.factory"(request, env, ctx) {
     const operation = await request.clone().json();
-    // Stop after the Git push. The retry has to find the commit and finish the handoff without another push.
-    if (operation.op === "accept" && !await env.BUILDS.getByName("builds").canAccept()) {
+    const watch = env.BUILDS.getByName("builds");
+    if (operation.op === "accept" && await watch.interruption() === "after-push") {
       return new Response(null, { status: 503 });
     }
     const response = await journal(request, env, ctx);
-    // Lose the pin response after the repo is durable and before any Worker is created.
-    if (!env.LEGACY_HASH && operation.op === "pin" && operation.creating === "worker") return new Response(null, { status: 503 });
+    if (operation.op === "pin" && operation.creating === "worker" && await watch.interruption() === "before-worker") {
+      return new Response(null, { status: 503 });
+    }
     return response;
   },
 };
@@ -34,12 +35,12 @@ export class BuildWatch extends Watch {
     super(ctx, bindings(env));
   }
 
-  canAccept() {
-    return this.ctx.storage.get("source:test-resumed");
+  interruption() {
+    return this.ctx.storage.get("source:test-interruption");
   }
 
-  resumeTest() {
-    return this.ctx.storage.put("source:test-resumed", true);
+  interruptAt(point) {
+    return this.ctx.storage.put("source:test-interruption", point);
   }
 }
 
@@ -64,8 +65,10 @@ export default {
           return Response.json(true);
         case "/adopt":
           return Response.json(await deployment.step({ action: "adopt", prefix: env.PREFIX }));
+        case "/before-worker":
+        case "/after-push":
         case "/resume":
-          await watch.resumeTest();
+          await watch.interruptAt(new URL(request.url).pathname.slice(1));
           return Response.json(true);
         case "/repos":
           return Response.json(await deployment.repos());

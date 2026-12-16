@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { signBuildReport } from "@notation/factory/router";
+import { type BuildReport, signBuildReport } from "@notation/factory/router";
 import { cloudflare, CloudflareApiError, cloudflareOrNone } from "../../lib/deployment/cloudflare-api.ts";
-import { outpostWorkerName, type Target } from "../../lib/deployment/protocol.ts";
+import type { Receipt, WatchedBuild } from "../../lib/deployment/protocol.ts";
 import { type Account, durableObject, live, secret, testName, waitFor, waitForAuth, workerFixture } from "./cloudflare.ts";
+import type { Stage } from "./stage.ts";
 import { deployerCode, workerModule } from "./workerd.ts";
 
 type Application = { id: string; name: string; durable_objects: { namespace_id: string }; configuration: { image: string } };
@@ -49,12 +50,10 @@ const application = async (cleanup: AsyncDisposableStack, { accountId, token }: 
 const fixture = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
 const text = (name: string, text: string) => ({ type: "plain_text", name, text });
 
-export const startDeployer = async (
-  cleanup: AsyncDisposableStack, account: Account, target: Target, state: { token: string; url: string }, image: string, repo: string,
-  builds?: { token: string; hash: string },
-) => {
+export const startDeployer = async (stage: Stage, builds?: { token: string; hash: string }) => {
+  const { account, target, cleanup, repo, state, worker } = stage;
+  const image = await stage.image();
   const { accountId, token } = account;
-  const worker = await outpostWorkerName(target, repo, "dev");
   const control = crypto.randomUUID();
   const root = crypto.randomUUID();
   const title = testName();
@@ -119,21 +118,28 @@ export const startDeployer = async (
     return response;
   });
 
-  const report = { repo, container: "dev", ref: "probe", state: "in_progress", expires: Date.now() + 300_000 } as const;
-  const signature = await signBuildReport(root, report);
-  const invalid = await post("/builds", { report: { ...report, ref: "changed" }, signature });
-  assert.equal(invalid.status, 401, "The gateway must reject an altered report.");
-  const valid = await post("/builds", { report, signature });
-  assert.equal(valid.status, 200, "The gateway must accept a signed report.");
-  assert.equal(await valid.text(), "ok");
   const request = async <T>(path: string) => {
     const response = await post(path);
     if (!response.ok) throw new Error(`${path} failed (${response.status}) ${(await response.text()).slice(0, 1500)}`);
     return await response.json() as T;
   };
   await waitFor("KV settings", () => request<boolean>("/ready"));
-  const denied = await post("/private");
-  assert.equal(denied.status, 404);
-  assert.equal(await denied.text(), "not found");
-  return { worker, request };
+  if (!builds) {
+    cleanup.defer(async () => {
+      const repos = await request<string[]>("/repos");
+      if (repos.includes(repo)) await request("/remove");
+    });
+  }
+  return {
+    post,
+    request,
+    sign: (report: BuildReport) => signBuildReport(root, report),
+    interrupt: (point: "before-worker" | "after-push") => request(`/${point}`),
+    resume: () => request("/resume"),
+    deploy: () => request<WatchedBuild[]>("/apply"),
+    remove: () => request("/remove"),
+    receipt: () => request<Receipt>("/receipt"),
+    repos: () => request<string[]>("/repos"),
+    clearContainers: () => request("/clear"),
+  };
 };

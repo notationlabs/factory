@@ -1,230 +1,10 @@
 import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
 import { parseArgs } from "node:util";
-import { createResourceRegistry, NodeDurableRuntime, recordSecretValue, runHoldingDeployment } from "@notation/core";
-import { collectResourceGraph } from "@notation/resource";
-import { sources } from "@notation/std/stateless";
-import { COMPATIBILITY_DATE } from "../../implementations/code.ts";
-import { createRepo, deleteRepo, getNamespace, getRepo, repoToken } from "../../lib/deployment/artifacts.ts";
-import { deploymentScope } from "../../lib/deployment/deploy.ts";
-import { checkedRepo, deleteWorker, uploadPlaceholder } from "../../lib/deployment/ownership.ts";
-import { outpostWorkerName, sourceHash, type Receipt, type Target } from "../../lib/deployment/protocol.ts";
-import { gitRemote } from "../../lib/deployment/source-commit.ts";
-import { ArtifactsNamespace } from "../../resources/artifacts.ts";
-import {
-  type Account, credentials, durableObject, live, redact, secret, testName, waitFor, waitForAuth, workerFixture,
-} from "./cloudflare.ts";
-import { checkBuildsAccess, workersBuild } from "./builds.ts";
+import { deleteWorker, uploadPlaceholder } from "../../lib/deployment/ownership.ts";
+import { checkBuildsAccess, legacyOutpost } from "./builds.ts";
+import { credentials, redact, waitFor, workerFixture } from "./cloudflare.ts";
 import { startDeployer } from "./container.ts";
-import { withImage } from "./image.ts";
-import { stateModules } from "./workerd.ts";
-
-const repo = "factory/cloudflare-e2e";
-const container = "dev";
-
-type State = {
-  url: string;
-  token: string;
-  open(scope: { app: string; stage: string }): Promise<NodeDurableRuntime>;
-};
-
-const withState = async (account: Account, run: (state: State) => Promise<void>) => {
-  const store = await workerFixture(account, testName(), true);
-  const key = `FACTORY_TEST_${crypto.randomUUID().replaceAll("-", "")}`;
-  const token = crypto.randomUUID();
-  process.env[key] = token;
-  try {
-    await store.deploy(await stateModules(), {
-      exports: { OutpostState: live },
-      bindings: [durableObject("STATE_DO", "OutpostState"), secret("TEST_TOKEN", token)],
-    });
-    const url = await store.url();
-    await waitForAuth(url);
-    const credentials = new sources.Env("state-token", { config: { key } }).credentials.value;
-    await run({
-      url, token,
-      async open(scope) {
-        // A new Worker can answer HTTP before its first Durable Object accepts WebSockets.
-        return waitFor("the authenticated state connection", async () => {
-          try {
-            return await NodeDurableRuntime.open({ deployment: { ...scope, state: { url, token: credentials } } });
-          } catch (error) {
-            if (error instanceof Error && error.message.startsWith("Could not connect to the runtime object")) return false;
-            throw error;
-          }
-        });
-      },
-    });
-  } finally {
-    delete process.env[key];
-    await store.remove();
-  }
-};
-
-const withNamespace = async (account: Account, t: TestContext, run: (
-  target: Target, state: State,
-) => Promise<void>) => withState(account, async (state) => {
-  const { accountId, token } = account;
-  const scope = { app: testName(), stage: "test" };
-  const name = "artifacts:outposts";
-  const { resources } = await collectResourceGraph(() => {
-    new ArtifactsNamespace(name, { config: { AccountId: accountId } });
-  }, { scope });
-  const apply = async (workflowId: "deploy" | "destroy") => {
-    const runtime = await state.open(scope);
-    try {
-      const before = await runtime.state.get(name);
-      await runHoldingDeployment({
-        runtime, resources, registry: createResourceRegistry([ArtifactsNamespace]), executionId: crypto.randomUUID(),
-        ...(workflowId === "destroy" ? { workflowId: "destroy" as const } : { workflowId: "deploy" as const }),
-      });
-      return { before, after: await runtime.state.get(name) };
-    } finally {
-      runtime.close();
-    }
-  };
-  const created = await apply("deploy");
-  const namespace = created.after?.params.Name;
-  assert.ok(typeof namespace === "string" && namespace.startsWith(scope.app + "--"), "Missing test namespace in remote state.");
-  const read = () => getNamespace(token, accountId, namespace);
-  const target = {
-    accountId, namespace, prefix: testName(), deployer: testName(), routerWorker: testName(), compatibilityDate: COMPATIBILITY_DATE,
-  };
-  t.diagnostic(`Artifacts namespace ${namespace}, Worker prefix ${target.prefix}`);
-  try {
-    assert.equal(created.before, undefined);
-    assert.ok(await read());
-    const repeated = await apply("deploy");
-    assert.equal(repeated.before?.params.Name, namespace);
-    assert.equal(repeated.after?.params.Name, namespace);
-    const other = await state.open(await deploymentScope(target, repo));
-    try {
-      assert.deepEqual(await other.state.values(), []);
-    } finally {
-      other.close();
-    }
-    await run(target, state);
-  } finally {
-    const removed = await apply("destroy");
-    assert.equal(removed.before?.params.Name, namespace);
-    assert.equal(removed.after, undefined);
-    await waitFor(`deletion of ${namespace}`, async () => !await read());
-  }
-});
-
-const artifactsAndWorker = async (t: TestContext, account: Account) => withNamespace(account, t, async (target) => {
-  const { accountId, namespace } = target;
-  const { token } = account;
-  const worker = await outpostWorkerName(target, repo, container);
-  const read = () => getRepo(token, accountId, namespace, worker);
-  assert.equal(await read(), undefined);
-  const artifact = await createRepo(token, accountId, namespace, worker);
-  try {
-    checkedRepo(target, worker, artifact);
-    const write = await repoToken(token, accountId, namespace, worker);
-    recordSecretValue(write);
-    const remote = () => gitRemote(artifact.remote, write);
-    assert.equal(await remote().head(), null);
-    for (const version of ["initial", "updated"]) {
-      const files = { "worker.js": `export default { fetch() { return new Response("${version}") } }` };
-      const source = { worker, container, files, executables: [], hash: await sourceHash(files, []) };
-      const nonce = crypto.randomUUID();
-      const timestamp = Math.floor(Date.now() / 1000);
-      const prepared = await remote().prepare(source, nonce, timestamp);
-      await prepared.push();
-      const replay = await remote().prepare(source, nonce, timestamp);
-      assert.equal(replay.commit, prepared.commit);
-      assert.equal(await remote().head(), replay.commit);
-    }
-    const reserved = await workerFixture(account, worker);
-    try {
-      assert.deepEqual(await reserved.versions(), []);
-      await reserved.verify();
-      await uploadPlaceholder(token, target, worker, reserved.id, async (operation) => {
-        assert.deepEqual(operation, { op: "pin", worker, pins: { tag: reserved.id } });
-        return { hash: "" };
-      });
-      const versions = await reserved.versions();
-      assert.equal(versions.length, 1);
-      const identity = { worker, container, repoId: artifact.id, tag: crypto.randomUUID() };
-      await assert.rejects(deleteWorker(token, target, repo, identity), /Worker tag or linked Artifacts repo differs/);
-      await reserved.verify();
-      assert.deepEqual(await reserved.versions(), versions);
-    } finally {
-      await reserved.remove();
-    }
-  } finally {
-    const current = await read();
-    assert.ok(current);
-    checkedRepo(target, worker, current, artifact.id);
-    await deleteRepo(token, accountId, namespace, worker);
-    await waitFor(`deletion of ${worker}`, async () => !await read());
-  }
-});
-
-const interruptedDeployment = async (t: TestContext, account: Account) => withImage(account, async (image) => {
-  await withNamespace(account, t, async (target, state) => {
-    await using cleanup = new AsyncDisposableStack();
-    const { worker, request } = await startDeployer(cleanup, account, target, state, image, repo);
-    const { accountId, namespace } = target;
-    const read = () => getRepo(account.token, accountId, namespace, worker);
-    const receipt = () => request<Receipt>("/receipt");
-    const records = async () => {
-      const runtime = await state.open(await deploymentScope(target, repo));
-      try {
-        return await runtime.state.values();
-      } finally {
-        runtime.close();
-      }
-    };
-    assert.equal(await read(), undefined);
-    assert.deepEqual(await records(), []);
-    try {
-      let id: string | undefined;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        await assert.rejects(request("/apply"), /BuildWatch refused pin with status 503/);
-        const saved = await receipt();
-        assert.equal(saved.creating, "worker");
-        assert.ok(saved.pins?.repoId);
-        const artifact = await read();
-        assert.ok(artifact);
-        checkedRepo(target, worker, artifact, saved.pins.repoId);
-        if (id) assert.equal(artifact.id, id);
-        id = artifact.id;
-        const graph = await records();
-        assert.equal(graph.find((r) => r.id === `artifact:${worker}`)?.output.RepoId, id);
-        const serialized = JSON.stringify(graph);
-        assert.ok(!serialized.includes(account.token) && !serialized.includes(state.token));
-        if (attempt === 0) {
-          const stranger = await workerFixture(account, worker);
-          try {
-            await assert.rejects(request("/remove"), /Verify the reserved Worker ID and empty repo before repair/);
-            await stranger.verify();
-            assert.deepEqual(await stranger.versions(), []);
-            assert.equal((await read())?.id, id);
-            assert.deepEqual(await receipt(), saved);
-            assert.deepEqual(await records(), graph);
-          } finally {
-            await stranger.remove();
-          }
-        }
-      }
-      // A corrected sync can drop the interrupted container while keeping the repo managed.
-      assert.deepEqual(await request("/clear"), []);
-      assert.deepEqual(await request("/repos"), [repo]);
-      await waitFor("the interrupted repo to disappear", async () => !await read());
-      assert.deepEqual(await receipt(), { hash: "" });
-      assert.deepEqual(await records(), []);
-    } catch (error) {
-      t.diagnostic(redact(error).message);
-      throw error;
-    } finally {
-      await request("/remove");
-    }
-    assert.deepEqual(await request("/repos"), []);
-    assert.deepEqual(await records(), []);
-  });
-});
+import { artifactsRepo, cloudflareTests } from "./stage.ts";
 
 if (import.meta.main) {
   const { values } = parseArgs({
@@ -236,17 +16,181 @@ if (import.meta.main) {
   if (!values.live) throw new Error("Use pnpm test:cloudflare to run the live Cloudflare tests.");
   const account = credentials(values["env-file"]);
   const userToken = values.builds ? await checkBuildsAccess(account).catch((error) => { throw redact(error); }) : undefined;
-  const run = (name: string, scenario: typeof artifactsAndWorker) => test(name, async (t) => {
-    try {
-      await scenario(t, account);
-    } catch (error) {
-      throw redact(error);
+  const test = cloudflareTests(account);
+
+  test("a fresh Node connection reopens the hub's namespace while the outpost starts empty", async (stage) => {
+    assert.equal(stage.created.before, undefined);
+    assert.ok(await stage.namespace());
+
+    const { before, after } = await stage.redeploy();
+
+    assert.equal(before?.params.Name, stage.target.namespace);
+    assert.equal(after?.params.Name, stage.target.namespace);
+    assert.deepEqual(await stage.records(), []);
+  });
+
+  test("recreating a Git commit from the same inputs gives the hash already on Artifacts main", async (stage) => {
+    const repo = await artifactsRepo(stage);
+    stage.cleanup.defer(repo.remove);
+    assert.equal(await repo.head(), null);
+
+    for (const version of ["initial", "updated"]) {
+      const files = { "worker.js": `export default { fetch() { return new Response("${version}") } }` };
+      const nonce = crypto.randomUUID();
+      const timestamp = Math.floor(Date.now() / 1000);
+      const original = await repo.prepare(files, nonce, timestamp);
+      await original.push();
+
+      const replay = await repo.prepare(files, nonce, timestamp);
+      assert.equal(replay.commit, original.commit);
+      assert.equal(await repo.head(), original.commit);
     }
   });
-  run("Cloudflare persists Notation state, accepts repeatable Git pushes and preserves a Worker with a different ID", artifactsAndWorker);
-  if (values.container) run("The private Node Container refuses an unowned Worker and recovers the interrupted repo", interruptedDeployment);
-  if (userToken) run("Adoption preserves the placeholder and a retried handoff produces one build and a signed report", async (t, account) => {
-    await withImage(account, (image) => withNamespace(account, t, (target, state) =>
-      workersBuild(account, target, state, image, repo, userToken)));
+
+  test("a different Worker ID blocks deletion even when the name and Artifacts repo match", async (stage) => {
+    const { target, worker, container, repo, cleanup } = stage;
+    const artifact = await artifactsRepo(stage);
+    cleanup.defer(artifact.remove);
+    const reserved = await workerFixture(account, worker);
+    cleanup.defer(reserved.remove);
+    assert.deepEqual(await reserved.versions(), []);
+    await reserved.verify();
+    await uploadPlaceholder(account.token, target, worker, reserved.id, async (operation) => {
+      assert.deepEqual(operation, { op: "pin", worker, pins: { tag: reserved.id } });
+      return { hash: "" };
+    });
+    const versions = await reserved.versions();
+    assert.equal(versions.length, 1);
+
+    const wrongId = { worker, container, repoId: artifact.id, tag: crypto.randomUUID() };
+    await assert.rejects(deleteWorker(account.token, target, repo, wrongId), /Worker tag or linked Artifacts repo differs/);
+
+    await reserved.verify();
+    assert.deepEqual(await reserved.versions(), versions);
   });
+
+  if (values.container) {
+    test("the gateway rejects altered reports and blocks direct access to the private Container", async (stage) => {
+      const { post, sign } = await startDeployer(stage);
+      const report = { repo: stage.repo, container: stage.container, ref: "probe", state: "in_progress", expires: Date.now() + 300_000 } as const;
+      const signature = await sign(report);
+
+      const changed = await post("/builds", { report: { ...report, ref: "changed" }, signature });
+      assert.equal(changed.status, 401);
+      const valid = await post("/builds", { report, signature });
+      assert.equal(valid.status, 200);
+      assert.equal(await valid.text(), "ok");
+      const direct = await post("/private");
+      assert.equal(direct.status, 404);
+      assert.equal(await direct.text(), "not found");
+    });
+
+    test("an interrupted deployment cannot delete a Worker that someone else reserved", async (stage) => {
+      const hub = await startDeployer(stage);
+      await hub.interrupt("before-worker");
+      await assert.rejects(hub.deploy(), /BuildWatch refused pin with status 503/);
+      const saved = await hub.receipt();
+      const records = await stage.records();
+      assert.ok(saved.pins?.repoId);
+
+      const stranger = await workerFixture(account, stage.worker);
+      stage.cleanup.defer(stranger.remove);
+      await assert.rejects(hub.remove(), /Verify the reserved Worker ID/);
+
+      await stranger.verify();
+      assert.deepEqual(await stranger.versions(), []);
+      assert.equal((await stage.readRepo())?.id, saved.pins.repoId);
+      assert.deepEqual(await hub.receipt(), saved);
+      assert.deepEqual(await stage.records(), records);
+    });
+
+    test("retrying a lost response reuses the Artifacts repo and keeps credentials out of state", async (stage) => {
+      const hub = await startDeployer(stage);
+      assert.equal(await stage.readRepo(), undefined);
+      assert.deepEqual(await stage.records(), []);
+
+      await hub.interrupt("before-worker");
+      await assert.rejects(hub.deploy(), /BuildWatch refused pin with status 503/);
+      const original = await stage.readRepo();
+      assert.ok(original);
+      await assert.rejects(hub.deploy(), /BuildWatch refused pin with status 503/);
+
+      const saved = await hub.receipt();
+      const records = await stage.records();
+      assert.equal(saved.creating, "worker");
+      assert.equal(saved.pins?.repoId, original.id);
+      assert.equal((await stage.readRepo())?.id, original.id);
+      assert.equal(records.find((r) => r.id === `artifact:${stage.worker}`)?.output.RepoId, original.id);
+      assert.ok(!JSON.stringify(records).includes(account.token));
+      assert.ok(!JSON.stringify(records).includes(stage.state.token));
+    });
+
+    test("removing the interrupted container clears its resources but keeps the repo managed", async (stage) => {
+      const hub = await startDeployer(stage);
+      await hub.interrupt("before-worker");
+      await assert.rejects(hub.deploy(), /BuildWatch refused pin with status 503/);
+      assert.ok(await stage.readRepo());
+
+      assert.deepEqual(await hub.clearContainers(), []);
+
+      await waitFor("the interrupted repo to disappear", async () => !await stage.readRepo());
+      assert.deepEqual(await hub.repos(), [stage.repo]);
+      assert.deepEqual(await hub.receipt(), { hash: "" });
+      assert.deepEqual(await stage.records(), []);
+
+      await hub.remove();
+      assert.deepEqual(await hub.repos(), []);
+      assert.deepEqual(await stage.records(), []);
+    });
+  }
+
+  if (userToken) {
+    test("adoption leaves the Git head, Worker versions, trigger and build history unchanged", async (stage) => {
+      const existing = await legacyOutpost(stage, userToken);
+      const versions = await existing.versions();
+      assert.deepEqual(await existing.history(), []);
+
+      await existing.adopt();
+
+      assert.equal((await existing.deployer.receipt()).pins?.trigger, existing.trigger);
+      assert.equal(await existing.readTrigger(), existing.trigger);
+      assert.equal(await existing.head(), existing.commit);
+      assert.deepEqual(await existing.versions(), versions);
+      assert.deepEqual(await existing.history(), []);
+    });
+
+    test("retrying after a push recovers the same commit and publishes exactly once", async (stage) => {
+      const existing = await legacyOutpost(stage, userToken);
+      await existing.adopt();
+      const before = await existing.versions();
+      const hub = existing.deployer;
+      await hub.interrupt("after-push");
+      await assert.rejects(hub.deploy(), /BuildWatch refused accept with status 503/);
+      const { pending } = await hub.receipt();
+      assert.ok(pending && !pending.manual);
+      assert.equal(pending.previous, existing.commit);
+      assert.equal(await existing.head(), pending.commit);
+
+      await hub.resume();
+      await hub.deploy();
+      assert.equal((await hub.receipt()).commit, pending.commit);
+      assert.equal((await hub.receipt()).pending, undefined);
+      const report = await existing.report();
+      assert.equal(report.commit, pending.commit);
+      assert.equal(report.container, stage.container);
+      assert.equal(report.state, "success");
+      const live = await existing.inspect();
+      assert.ok(live.appId && live.namespaceId);
+      const versions = await existing.versions();
+      assert.equal(versions.length, before.length + 1);
+
+      assert.deepEqual(await hub.deploy(), []);
+      assert.equal(await existing.head(), pending.commit);
+      const builds = await existing.history();
+      assert.equal(builds.length, 1);
+      assert.equal(builds[0]?.build_outcome, "success");
+      assert.equal(builds[0]?.build_trigger_metadata?.commit_hash, pending.commit);
+      assert.deepEqual(await existing.versions(), versions);
+    });
+  }
 }

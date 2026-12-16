@@ -3,6 +3,7 @@ import { deploy, evaluateOutpost, worktree } from "@notation/factory/deployer";
 import type { ReleaseRequest, ShellRequest } from "@notation/factory";
 import { allowsRepo, type OutpostConfig, type Run, type SourceFiles } from "@notation/factory/router";
 import { deployments, type DeploymentEnv } from "./outpost-deployment.ts";
+import { outpostWorkerName } from "../lib/deployment/protocol.ts";
 import { filesKey } from "./outpost-index.ts";
 import { type LifecycleRequest, verifyLifecycle } from "../lib/outpost-workers.ts";
 import { loaderContext } from "./loader.ts";
@@ -38,7 +39,10 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
         files: Record<string, string>,
         ref: string,
         executables: string[] = [],
-      ) => deployments(this.env).apply({ remove: false, repo, outpost, files, ref, executables }),
+      ) => {
+        const builds = await deployments(this.env).apply({ remove: false, repo, outpost, files, ref, executables });
+        return builds.map(({ container, ref, commit }) => ({ container, ref, commit }));
+      },
       getFiles: async (repo: string) =>
         ((await kv.get(filesKey(repo), "json")) ?? undefined) as Record<string, string> | undefined,
       deleteOutpost: async (repo: string) => {
@@ -66,6 +70,16 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
 
   deploy(repo: string, source: SourceFiles) {
     return deploy(repo, source, this.#context());
+  }
+
+  async acknowledgeBuild(repo: string, container: string, commit: string) {
+    const worker = await outpostWorkerName(await settingsOf(this.env), repo, container);
+    await this.env.BUILDS.get(this.env.BUILDS.idFromName("builds")).journal({ op: "reported", worker, commit });
+  }
+
+  async currentBuild(repo: string, container: string) {
+    const worker = await outpostWorkerName(await settingsOf(this.env), repo, container);
+    return (await this.env.BUILDS.get(this.env.BUILDS.idFromName("builds")).journal({ op: "read", worker })).commit;
   }
 
   remove(repo: string) {

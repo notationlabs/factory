@@ -6,7 +6,7 @@ import { deriveKey, hmacHex, timingSafeEqual } from "./keys.ts";
 export const SESSION_TTL_MS = 4 * 60 * 60 * 1000;
 
 /** The latest build of a container's image, as the deployer last reported it. */
-export type ContainerBuild = { state: BuildCheck["state"]; ref: string; url?: string; summary?: string; at: string };
+export type ContainerBuild = { state: BuildCheck["state"]; ref: string; commit?: string; url?: string; summary?: string; at: string };
 
 /** A repo's last deploy, and the latest build of each of its containers. */
 export type RepoDeploy = {

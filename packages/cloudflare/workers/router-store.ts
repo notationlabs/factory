@@ -166,6 +166,8 @@ export const routerStore = async (env: RouterEnv, background?: (task: Promise<un
   syncKey: async () => env.FACTORY_SYNC_KEY?.get(),
   inbox: inbox(env),
   deploys: deploys(env),
+  recordBuild: (repo, container, build) =>
+    env.REPO_SYNC.get(env.REPO_SYNC.idFromName(buildKey(repo, container))).recordBuild(repo, container, build),
   sessions: sessions(env),
   queueDeploys: (changes) => env.REPO_SYNC.get(env.REPO_SYNC.idFromName("sync")).start(changes),
   ...(background && { background }),

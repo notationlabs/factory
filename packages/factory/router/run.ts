@@ -115,6 +115,7 @@ export type TokenResult = { tokens: Tokens; cloneToken: string };
 export type BuildReport = {
   repo: string;
   ref: string;
+  commit?: string;
   container: string;
   state: "in_progress" | "success" | "failure" | "cancelled";
   url?: string;

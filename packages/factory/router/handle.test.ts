@@ -23,7 +23,7 @@ import {
 } from "./deliveries.ts";
 import { type RepoDeploy, signSession, verifySession } from "./admin.ts";
 import { granted } from "./access.ts";
-import { advance, authorize, handle, type RemoteDeployer, type RouterStore, watch } from "./handle.ts";
+import { advance, authorize, handle, redeployRepo, type RemoteDeployer, type RouterStore, watch } from "./handle.ts";
 import { LOST_AFTER_MS, type Run, signBuildReport, signMessage, signRestart, signTicket, signTokenTicket } from "./run.ts";
 import type { SessionRecord, SessionStore } from "./sessions.ts";
 import { SYNC_HEADER, signSync } from "./sync.ts";
@@ -1619,6 +1619,67 @@ test("an admin route answers 502 if the channel can't check the roles", async ()
   const { status, body } = await adminCall(s, "GET", "/admin/deliveries", { session: await sessionOf("alice") });
   assert.equal(status, 502);
   assert.match(body.error, /GitHub is down/);
+});
+
+test("a slow multi-container deploy acknowledges early success without posting queued over it", async () => {
+  const repo = "acme/api";
+  const deploys = memoryDeploys();
+  const checks: string[] = [];
+  const acknowledgements: string[] = [];
+  const channel = sourceChannel([], []);
+  channel.writeCheck = async (_, ref, check) => void checks.push(`${ref} ${check.name} ${check.state}`);
+  const s: RouterStore = { ...sourceStore(channel, []), deploys };
+  const dev = { container: "dev", commit: "first", ref: "abc" };
+  const ci = { container: "ci", commit: "second", ref: "abc" };
+  await deploys.putBuild(repo, "dev", { ref: "old", commit: "previous", state: "success", at: "then" });
+  const report = async (state: "success" | "in_progress") => {
+    const report = { ...dev, repo, state, expires: Date.now() + 60_000 };
+    return buildReport(s, { report, signature: await signBuildReport(ROOT_KEY, report) });
+  };
+  s.deployer!.currentBuild = async () => dev.commit;
+  s.deployer!.deploy = async () => {
+    await report("success");
+    return { state: "deployed", at: "now", ref: "abc", builds: ["dev", "ci"], receipts: [dev, ci] };
+  };
+  s.deployer!.acknowledgeBuild = async (repo, container, commit) => {
+    acknowledgements.push(`${commit} ${(await deploys.build(repo, container))?.state}`);
+  };
+  assert.equal(await redeployRepo({ repo }, s), "done");
+  assert.equal((await report("in_progress")).status, 200);
+  assert.deepEqual(checks, ["abc factory/build dev success", "abc factory/build ci queued"]);
+  assert.deepEqual(acknowledgements, ["first success", "second queued"]);
+  assert.equal((await deploys.build(repo, "dev"))?.state, "success");
+});
+
+test("a lost deploy reply and a failed log write leave the receipt unacknowledged until recovery", async () => {
+  const repo = "acme/api";
+  const deploys = memoryDeploys();
+  const checks: string[] = [];
+  const channel = sourceChannel([], []);
+  channel.writeCheck = async (_, ref, check) => void checks.push(`${ref} ${check.state}`);
+  const s: RouterStore = { ...sourceStore(channel, []), deploys };
+  const receipt = { container: "dev", ref: "abc", commit: "attempt" };
+  const acknowledgements: string[] = [];
+  s.deployer!.acknowledgeBuild = async (_, __, commit) => void acknowledgements.push(commit);
+  s.deployer!.deploy = async () => { throw new Error("lost reply"); };
+  assert.equal(await redeployRepo({ repo }, s), "retry");
+  s.deployer!.deploy = async () => ({ state: "deployed", ref: "new", at: "now", builds: ["dev"], receipts: [receipt] });
+  const put = deploys.putBuild;
+  deploys.putBuild = async () => { throw new Error("log unavailable"); };
+  assert.equal(await redeployRepo({ repo }, s), "retry");
+  assert.deepEqual(acknowledgements, []);
+  deploys.putBuild = put;
+  const report = { ...receipt, repo, state: "success" as const, expires: Date.now() + 60_000 };
+  await buildReport(s, { report, signature: await signBuildReport(ROOT_KEY, report) });
+  assert.equal(await redeployRepo({ repo }, s), "done");
+  assert.deepEqual(acknowledgements, ["attempt"]);
+  assert.deepEqual(checks, ["abc success"]);
+  receipt.commit = "rebuild";
+  s.deployer!.currentBuild = async () => receipt.commit;
+  assert.equal(await redeployRepo({ repo }, s), "done");
+  await buildReport(s, { report, signature: await signBuildReport(ROOT_KEY, report) });
+  assert.deepEqual(checks, ["abc success", "abc queued"]);
+  assert.equal((await deploys.build(repo, "dev"))?.commit, "rebuild");
 });
 
 test("a deploy is logged with a queued build for each container it builds, and build reports update the build", async () => {

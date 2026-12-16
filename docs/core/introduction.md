@@ -39,10 +39,11 @@ new cloudflare.Deployer("deployer", {
 ```
 
 ```ts [notation.config.ts]
-import { defineConfig } from "@notation/core/config";
+import { defineConfig, sqlite } from "@notation/core/config";
 
 export default defineConfig({
   app: "acme-factory",
+  state: sqlite(),
   entry: "factory.infra.ts",
   defaultStage: "prod",
 });

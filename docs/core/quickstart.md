@@ -15,10 +15,11 @@ Declare your Notation project config and hub resources:
 ::code-group
 
 ```ts [notation.config.ts]
-import { defineConfig } from "@notation/core/config";
+import { defineConfig, sqlite } from "@notation/core/config";
 
 export default defineConfig({
   app: "acme-factory",
+  state: sqlite(),
   entry: "factory.infra.ts",
   defaultStage: "prod",
 });
@@ -55,6 +56,8 @@ new cloudflare.Deployer("deployer", {
 ```
 
 ::
+
+Start Docker on the machine deploying the hub. The first deploy builds the hub's private Node image locally. Cloudflare builds the outpost images.
 
 Generate a Claude OAuth token with `claude setup-token`, export your Cloudflare and Claude credentials, and deploy the hub:
 

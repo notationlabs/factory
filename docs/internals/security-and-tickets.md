@@ -1,6 +1,6 @@
 # Security & Tickets
 
-Notation Factory derives every internal signing secret from a single hub `RandomKey` (`FACTORY_ROOT_KEY`) using purpose-scoped HMAC-SHA256 keys, while deploy authentication uses a separate `RecordedKey` (`FACTORY_SYNC_KEY`). Containers only receive short-lived tickets and per-run repo tokens rather than master keys.
+Notation Factory derives every internal signing secret from a single hub `RandomKey` (`FACTORY_ROOT_KEY`) using purpose-scoped HMAC-SHA256 keys, while deploy authentication uses a separate `RecordedKey` (`FACTORY_SYNC_KEY`). Outpost containers receive short-lived tickets and per-run repo tokens. A separate stage-specific credential protects the outpost deployment store.
 
 ## Purpose-derived keys
 
@@ -24,6 +24,8 @@ Unlike `FACTORY_ROOT_KEY`, which stays unrecorded as a Notation credential, `FAC
 The `RouterSync` resource signs requests with the `x-factory-sync` header, formatted as `<timestampMs>.<hmacHex>` over `sync:<timestampMs>:<origin>`.
 
 The router rejects timestamps outside the 5-minute `SYNC_MAX_SKEW_MS` window or signatures targeting a different origin.
+
+The Cloudflare cleanup resource also uses the sync key for `POST /_factory/outposts`. Its signature covers the JSON array `["outposts", origin, action, prefix, timestampMs]`. Both the router and the deployer verify it. A sync signature cannot authorize teardown.
 
 ## Signed run tickets
 

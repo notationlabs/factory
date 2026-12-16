@@ -13,7 +13,10 @@ flowchart LR
   Router <-->|RPC service binding| Deployer["Deployer Worker"]
 
   Deployer -->|Evaluate config| Loader["Worker Loader Isolate"]
-  Deployer -->|Push source| Builds["Workers Builds"]
+  Deployer --> Node["Private deployment Container"]
+  Node --> State["Stage outpost state Worker"]
+  Node -->|Push to Artifacts| Builds["Workers Builds"]
+  Builds -->|Wrangler| Outpost
   Deployer -->|Signed POST /runs| Outpost["Outpost Worker"]
 
   Outpost -->|HTTP :8080| Runner["Container Runner"]
@@ -27,13 +30,14 @@ flowchart LR
 
 ## Control plane vs data plane
 
-The hub keeps platform credentials out of container environments. Outpost containers receive short-lived clone and policy tokens per run rather than App private keys or account API tokens.
+The private Node Container receives the outpost state token and the Builds user token. Outpost containers receive short-lived clone and policy tokens per run. They have no access to the deployment Container or the state token.
 
 | Worker | Role and credentials |
 | :--- | :--- |
 | `Router` | Holds root and sync keys; reaches channel Workers, `Deployer`, `DeliveryInbox`, and service Workers |
 | `Channel` | Holds App private key, client secret, and webhook secret; reaches GitHub API and OAuth |
-| `Deployer` | Holds root key, builds token, and account and outpost secrets; reaches Loader, Builds, R2, and KV |
+| `Deployer` | Evaluates configs in Worker Loader, calls the private deployment Container, watches builds and serves run credentials |
+| `OutpostState` | Authenticates Notation connections with a stage-specific vault secret and routes each deployment to its Durable Object |
 | `Outpost` | Verifies signed runs via `Deployer` RPC; proxies state RPC, container HTTP traffic, and requests to services through the router |
 | Service | Holds its own bindings; reached only through the router's `ServiceGateway` |
 
@@ -62,9 +66,13 @@ On Cloudflare, the router and deployer share one KV namespace and one R2 bucket 
 | `builds/*` | Latest build state per container |
 | `deliveries/failed/*` | Failed deliveries kept for 7 days |
 | `sessions/*` | What each session ID names, by its ID |
-| `outpost-workers/*` | Outpost Worker names per repository |
-| `outpost-source/*` | Source hashes for build deduplication |
+| `outpost-workers/*` | Legacy inventory used during adoption |
+| `outpost-source/*` | Legacy hashes imported during adoption |
 | `outpost-settings/*` | Deployer settings per hub |
+
+### Deployment records
+
+`OutpostDeployment` keeps a durable repo index. `BuildWatch` stores the current hash, push and build intents, and pending watches. The stage's state Worker holds the [Notation deployment graph for each repo](./cloudflare-builds.md#deployment-state).
 
 ### R2 object keys
 

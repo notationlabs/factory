@@ -33,6 +33,7 @@ stateDiagram-v2
 | `POST /tokens` | Verifies `TokenTicket` and refreshes container policy tokens, and the clone token if the request sets `clone` |
 | `POST /builds` | Verifies `BuildReport`, logs latest build, updates commit check |
 | `POST /sync` | Syncs connection webhooks and queues allowed repositories |
+| `POST /_factory/outposts` | The Cloudflare router verifies a signed request to adopt or destroy the next tracked repo |
 | `GET /restart` | Checks a restart link and redirects to sign-in |
 | `GET /restart/callback` | Signs the person in, checks them against `from`, and restarts the run |
 | `GET /restart/started` | Confirms the restart, when the delivery has no URL to return to |

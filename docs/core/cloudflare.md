@@ -39,19 +39,33 @@ new cloudflare.Deployer("deployer", {
 });
 ```
 
+## Outpost state and upgrades
+
+The hub keeps its configured Notation state. Each hub stage also creates a dedicated Cloudflare Worker backed by Durable Objects for outpost state. The state token in the vault covers that stage's outpost deployments. Factory gives each repo its own Notation deployment and pins the store URL. Agent containers have no access to that token.
+
+The deployer runs Notation 0.36.0 in Node 24 in a private hub Container. **Docker must be running on the machine that runs `factory infra up` whenever Notation builds the deployer image.** This includes the first deployment, the first upgrade from the Worker-only deployer, a changed image, or a missing registry image. The builder must support `linux/amd64`. Dry runs and teardown need no Docker daemon. Cloudflare Workers Builds handles repository image builds.
+
+When upgrading an existing hub, keep the app, stage and hub state intact. Use `state: sqlite()` if your previous hub used the default local database. Keep the existing store setting if your hub already uses remote state. Back up the hub state and allow pending builds to finish before the upgrade.
+
+1. The hub registers each repo in the legacy Worker inventory, including repos due for removal. It verifies ownership against Cloudflare and records the live resources and previous source hash. This pass never pushes a commit, uploads a Worker or starts a build.
+2. The router queues the normal sync. A changed source, including a changed Factory Worker bundle, or a previous terminal failure can start a build in this pass. An unchanged source keeps the current Worker, container and worktrees.
+3. Removing a repo destroys its tracked deployment. Hub teardown uses the same path, one repo per signed request. It stops on conflicting ownership, an active build or an incomplete handoff. It never deletes by name prefix.
+
+If a check fails, keep the hub, vault and state store intact. Compare the recorded IDs with the live repo, trigger, Worker bindings and application. Restore the original bindings or permissions and rerun the interrupted operation. For a lost build response, check the Worker build history and Artifacts `main` before syncing again. If the running deployer or its token is unavailable, repair the hub with its original state before attempting teardown. A hub from before this upgrade needs a successful upgrade before `factory infra down`.
+
 ## Authentication and tokens
 
 Deploying and tearing down a Cloudflare hub uses two API tokens alongside your Cloudflare account login.
 
 ### Wrangler login vs `CLOUDFLARE_API_TOKEN`
 
-Run `npx wrangler login` locally or export `CLOUDFLARE_API_TOKEN` for standard Workers, KV, R2, and Secrets Store resources. Creating the Artifacts namespace and deleting outpost Workers during deploy or teardown still requires that API token in the environment.
+Run `npx wrangler login` locally or export `CLOUDFLARE_API_TOKEN` for standard Workers, KV, R2, and Secrets Store resources. Set the API token in the environment to manage the Artifacts namespace and the hub Container. The running deployer uses the vault’s user token to reconcile and remove outposts.
 
 | Token scope | Required for |
 | :--- | :--- |
 | `Artifacts Edit` | Creating and deleting the Artifacts namespace |
-| `Workers Scripts Edit` | Deleting outpost Workers during `factory infra down` |
-| `Containers Edit` | Deleting outpost container applications during `factory infra down` |
+| `Workers Scripts Edit` | Managing the hub Workers and state endpoint |
+| `Containers Edit` | Reading and pushing the deployment image and managing its application |
 
 ### Interactive Builds token prompt
 
@@ -113,9 +127,12 @@ flowchart LR
   V --> D["Deployer Worker"]
   R --> KV["FACTORY_KV & FACTORY_BUCKET"]
   R --> DO1["DeliveryInbox & RepoSync DOs"]
-  D --> Art["Artifacts Namespace"]
+  D --> N["Private Node Container"]
+  N --> State["Outpost state Worker and Durable Objects"]
+  N --> Art["Artifacts Namespace"]
+  Art --> Builds["Workers Builds and Wrangler"]
   D --> DO2["BuildWatch DO & WorkerLoader"]
-  D --> Out["Outpost Workers & Containers"]
+  Builds --> Out["Outpost Workers & Containers"]
 ```
 
 Each component provisions dedicated Cloudflare resources scoped to your hub's app and stage:
@@ -124,7 +141,7 @@ Each component provisions dedicated Cloudflare resources scoped to your hub's ap
 | :--- | :--- |
 | `cloudflare.Vault` | Shared account Secrets Store and stage-scoped secret entries |
 | `cloudflare.Router` | Router Worker, channel Workers, KV namespace, R2 bucket, `DeliveryInbox` and `RepoSync` Durable Objects |
-| `cloudflare.Deployer` | Deployer Worker, `BuildWatch` Durable Object, `WorkerLoader` binding, Artifacts namespace, and outpost Workers |
+| `cloudflare.Deployer` | Private deployer Worker and Node Container, state Worker, Durable Objects for deployment state and build watches, Worker Loader, and Artifacts namespace |
 | `cloudflare.Service` | A binding of the service's Worker on the router Worker |
 
 For each container declared in an outpost's `.factory/infra.ts`, the deployer creates an Artifacts repository, pushes container sources, triggers Workers Builds, and hosts a Durable Object Container using the container's `instanceType` or `standard-1` by default. Each worktree has its own Durable Object and container instance.

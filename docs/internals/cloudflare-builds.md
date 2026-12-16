@@ -1,26 +1,39 @@
-# Cloudflare Outpost Builds
+# Cloudflare outpost builds
 
-Notation Factory provisions an isolated Cloudflare Worker and Durable Object Container for every `Container` declared in an outpost. Instead of embedding Factory runtime code in user repositories, the deployer commits synthesized build artifacts to Cloudflare Artifacts and monitors builds through `BuildWatch`.
+The hub deploys a private Worker with a Worker Loader, a `BuildWatch` Durable Object and one `OutpostDeployment` Durable Object that hosts a Node 24 Container. Both webhook changes and hub syncs enter the router's durable `RepoSync` queue. One alarm handles one repo, so cold starts and deployment leases can outlast a webhook request.
 
 ```mermaid [Cloudflare outpost build pipeline]
 flowchart LR
-  Deploy["DeployerWorker.deploy()"] --> Hash{"Source hash changed?"}
-  Hash -- No --> Skip["Keep existing Worker"]
-  Hash -- Yes --> Commit["memfs + isomorphic-git push to Artifacts"]
-  Commit --> Worker["Ensure placeholder 503 Worker + Build trigger"]
-  Worker --> Watch["BuildWatch DO polls every 30s"]
-  Watch -->|POST /builds| Router["Router updates commit check + KV"]
+  Queue["RepoSync"] --> Deployer["Deployer Worker"]
+  Deployer --> Loader["Isolate without network or bindings"]
+  Deployer --> Node["Private Node Container"]
+  Node <-->|Notation 0.36.0| State["State Worker and Durable Objects"]
+  Node -->|Git push| Artifacts["Artifacts"]
+  Artifacts --> Builds["Workers Builds"]
+  Builds -->|Wrangler| Worker["Outpost Worker and application"]
+  Node -->|Intent and receipt| Watch["BuildWatch"]
+  Watch -->|Signed reports| Router["Router"]
 ```
 
-## Deterministic naming and hashing
+## Deployment state
 
-`outpostWorkerName` computes `<prefix>-<sha256(repo/container)[0..12]>` and collapses consecutive hyphens into single hyphens for the Cloudflare Container application name.
+Each hub stage owns a separate state Worker. It uses `RuntimeObject` and `runtimeFetch` from `@notation/durable/cloudflare`, the runtime behind Notation's Cloudflare state service. The hub graph creates the Worker and a vault token. The deployment object pins its URL, target account, namespace and Worker prefix. The hub's own state stays on its configured backend.
 
-Before pushing, `deployOutposts` hashes the sorted generated files and executable paths, skipping builds whose `outpost-source/<worker>` KV entry already matches.
+The deployment object serializes requests and records the repo before the first attempt. In the Container, `NodeDurableRuntime.open` connects over an authenticated WebSocket. The app name hashes the account, namespace and stage-specific prefix. The stage name hashes the lowercase repo name. Each `runHoldingDeployment` call has a fresh execution ID, a deployment lease and a registry of Factory's three resource classes. The full repo graph lets Notation delete resources for removed containers.
+
+The Worker Loader evaluates repository code in an isolate with no bindings or network. The Worker assembles the build files. Node handles them as data in memory. The resource parameters contain only identities and hashes, since Notation records parameters in the workflow journal. The Node process gets the state URL, state token and Builds user token. Agent credentials, the hub signing keys and repository code execution stay outside that process.
+
+## Adoption and source hashes
+
+The hub keeps its original `cloudflare/outposts/Workers` resource. Before router sync, it asks the running hub to import every repo under `outpost-workers/`, including repos that no longer have source and repos without a deploy log. The deployer also checks for an import before processing an individual repo.
+
+The import graph uses the saved inventory and `outpost-source/<worker>` values. Each resource uses `find` and `read` to record the verified live identity. Adoption rejects creation, updates and deletion. An interrupted import can repeat before the repo is marked managed. Existing watches, namespaces and R2 worktrees remain in place.
+
+The Worker and Artifacts repo share the name `<prefix>-<first 12 hex digits of sha256(lowercase(repo) + "/" + container)>`. The application name collapses repeated hyphens. The source hash includes the sorted generated files and sorted executable paths. Only the subsequent deploy compares the desired source to the recorded hash. An absent hash after a failed build allows a new attempt.
 
 ## Synthesized Artifacts repository
 
-Using `isomorphic-git` over an in-memory `memfs` volume in `packages/cloudflare/workers/source-commit.ts`, the deployer pushes a single root commit on the main branch while preserving executable permissions:
+Using `isomorphic-git` over an in-memory `memfs` volume in `packages/cloudflare/lib/deployment/source-commit.ts`, the deployer pushes a single root commit on the main branch while preserving executable permissions:
 
 | Path in Artifacts repo | Origin |
 | :--- | :--- |
@@ -37,19 +50,21 @@ Repository Dockerfiles only need project toolchains because `factoryLayers` appe
 - Executes each runtime setup script from `factory-runtimes/`.
 - Drops to the non-root `factory` user with `HOME=/data/home` and exposes port 8080.
 
-## Placeholder Workers and `BuildWatch`
+## Publication and recovery
 
-If the Worker does not exist yet, `ensureWorker` uploads a placeholder returning HTTP 503 so `DeliveryInbox` waits instead of failing webhooks that arrive mid-build.
+The Artifact resource owns the named Git repo. The Worker resource can upload a 503 placeholder once, while the first build is pending. The Build resource links the verified repo and Worker to a Workers Builds trigger for `main`. Only Workers Builds runs `npx wrangler deploy` to publish the live Worker and application.
 
-The deployer registers a `cloudflare_artifacts` build trigger running `npx wrangler deploy` with a user API token, since Workers Builds rejects account tokens, and records the build in `BuildWatch`.
+Before a force push, Node records its commit, timestamp, nonce, prior head and target in `BuildWatch` through the private `builds.factory` outbound handler. If a response is lost, the next sync checks `refs/heads/main`. It can reproduce an unpushed commit or finish the handoff for a commit already on the server. A different remote head stops the operation.
 
-`BuildWatch` polls the Cloudflare builds endpoint every 30 seconds for up to 2 hours (`GIVE_UP_MS`).
+The first push precedes trigger creation, so the deployer starts its build explicitly. It records the time and prior build IDs before the request. After a lost response it looks for one new matching build. It stops if it cannot identify one safely. Later pushes start builds automatically.
 
-On status transitions, it posts a signed `BuildReport` to `/builds` and clears `outpost-source/<worker>` on failures so the next deploy retries.
+`BuildWatch` commits the watch, current hash and alarm together. It polls every 30 seconds for up to two hours and signs progress and terminal reports to `/builds`. The watch follows an explicit build UUID or the pushed commit. After a failure or termination it waits two minutes and retries once if the same source is still current. Terminal failure clears only that attempt's hash. A new attempt gets a fresh commit even for identical files.
 
 ## Cleanup and idle sleep
 
-Removed containers have their outpost Worker, Cloudflare Container application, Artifacts repository, and KV hash deleted via `deleteOutpostWorker`.
+The deployer verifies the account, deterministic name, Artifacts identity, Worker tag and bindings, trigger and Container application before deletion. A built Worker's exact application must point at its `OUTPOSTS` Durable Object namespace. A pending first build must still have Factory's placeholder and no application. Conflicting evidence or an active build stops cleanup.
+
+Removing a container drops its build trigger, application, Worker, Artifacts repo and build records. Removing a repo runs Notation's destroy workflow. Hub teardown drains the index one repo per signed request, keeping the state Worker, deployment Container, vault and namespace available. A failed destroy keeps the repo indexed. The namespace must be empty before it can be removed.
 
 At runtime, `OutpostContainer` checks the runner status endpoint inside `onActivityExpired`, preventing idle sleep while active runs remain even after `sleepAfter` elapses.
 

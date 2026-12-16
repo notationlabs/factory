@@ -51,6 +51,8 @@ new cloudflare.Deployer("deployer", { router, vault, accounts: [claudeAccount] }
 
 Each class here is a resource group. A group creates real resources, such as a Worker or a GitHub App, and contributes entries to shared configs. For example, `github.Connection` creates its GitHub App, stores the App's private key and client secret in the vault, registers its webhook channel on the router, and contributes to the router's config.
 
+On Cloudflare, the hub runs Notation in a private Node Container with a dedicated [outpost state store](docs/core/cloudflare.md#outpost-state-and-upgrades) per stage. Run Docker on the machine deploying the hub when it builds or replaces that image. Cloudflare builds the outpost images remotely.
+
 ## An outpost
 
 Continuing the example, this outpost starts a Claude agent when a collaborator mentions `@claude` in an issue comment:

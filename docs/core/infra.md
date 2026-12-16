@@ -73,10 +73,11 @@ Alongside `factory.infra.ts`, the hub repository uses `notation.config.ts` for d
 ::code-group
 
 ```ts [notation.config.ts]
-import { defineConfig } from "@notation/core/config";
+import { defineConfig, sqlite } from "@notation/core/config";
 
 export default defineConfig({
   app: "acme-factory",
+  state: sqlite(),
   entry: "factory.infra.ts",
   defaultStage: "prod",
 });
@@ -90,6 +91,8 @@ export default {
 ```
 
 ::
+
+The example keeps hub state in SQLite. For an existing hub, retain its app, stage, state backend and database. Notation 0.36.0 requires an explicit `state` option. Each Cloudflare hub stage manages a separate [outpost state store](./cloudflare.md#outpost-state-and-upgrades).
 
 `factory.config.ts` is optional and accepts two fields:
 
@@ -145,4 +148,4 @@ factory infra down
 
 Every `factory infra up` triggers the router to redeploy all allowed, installed repositories from their default branches and remove unallowed outpost configs. See [CLI Guide](./cli.md) for all command flags.
 
-`factory infra down` deletes outpost Workers matching the deployer prefix first, then tears down the deployer, router, Artifacts namespace, and vault secrets. Because GitHub Apps and Cloudflare user builds tokens cannot be deleted via API, Factory opens or prints their settings URLs for manual removal.
+`factory infra down` asks the running hub to destroy each tracked repo deployment. It keeps the deployer, router, outpost state store, Artifacts namespace and vault secrets available until cleanup succeeds. Resolve any ownership error before trying again. Because GitHub Apps and Cloudflare user builds tokens cannot be deleted via API, Factory opens or prints their settings URLs for manual removal.

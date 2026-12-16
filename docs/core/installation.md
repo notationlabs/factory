@@ -22,6 +22,10 @@ In your infrastructure repository (`factory.infra.ts` and `notation.config.ts`),
 
 Add `@notation/factory-cursor` or `@notation/factory-droid` if your hub also provides accounts for Cursor Agent or Droid.
 
+For Cloudflare hubs, install Docker on the machine or CI runner that runs `factory infra up`. Start the daemon before the first deployment, the first upgrade to the Node deployer, and any deployment that rebuilds its image. The builder must support `linux/amd64`. An unchanged image already in the registry needs no local build.
+
+Cloudflare builds outpost images in Workers Builds. Outpost authors and operators running status, replay, dry runs, or teardown do not need a local Docker daemon.
+
 ## Outpost packages
 
 In each repository that declares `.factory/infra.ts`, install `@notation/factory` alongside its GitHub and agent plugins:

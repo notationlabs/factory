@@ -1,18 +1,15 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { NodeDurableRuntime } from "@notation/core";
 import { isNameSafe } from "@notation/core/config";
 import { type BuildReport, signBuildReport } from "@notation/factory/router";
-import { sources } from "@notation/std/stateless";
-import { rolldown } from "rolldown";
+import type { sources } from "@notation/std/stateless";
 import { BuildJournal, type Stored } from "../workers/build-journal.ts";
 import { BuildReports } from "../workers/build-reports.ts";
+import { stateStore } from "../workers/test/workerd.ts";
 import type { KVNamespace } from "../workers/types.ts";
 import { deploymentScope, reconcile } from "./deployment/deploy.ts";
 import { type Deployment, type Journal, outpostWorkerName, type Repair, type Source, sourceHash } from "./deployment/protocol.ts";
@@ -225,44 +222,8 @@ const fixture = async (t: TestContext, state?: { url: string; token: InstanceTyp
 };
 
 test("fresh Node runtimes share an authenticated outpost deployment on local workerd", { timeout: 30_000 }, async (t) => {
-  const directory = mkdtempSync(join(tmpdir(), "factory-state-"));
-  const ca = getCACertificates();
-  t.after(() => {
-    setDefaultCACertificates(ca);
-    rmSync(directory, { recursive: true, force: true });
-  });
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
-    "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "key.pem", "-out", "cert.pem"], { cwd: directory, stdio: "ignore" });
-  const httpsCert = readFileSync(join(directory, "cert.pem"), "utf8");
-  setDefaultCACertificates([...ca, httpsCert]);
-  const bundle = await rolldown({
-    input: join(import.meta.dirname, "../workers/outpost-state.ts"), platform: "neutral", tsconfig: false,
-    external: [/^cloudflare:/, /^node:/], resolve: { conditionNames: ["workerd", "worker", "import", "default"] },
-  });
-  const { output } = await bundle.generate({ format: "esm", codeSplitting: false });
-  await bundle.close();
-  const { Miniflare, convertV4MiniflareOptions } = createRequire(import.meta.resolve("wrangler"))("miniflare");
-  const token = crypto.randomUUID();
-  const store = new Miniflare(convertV4MiniflareOptions({
-    name: "state", host: "127.0.0.1", port: 0, cf: false, https: true, httpsCert,
-    httpsKey: readFileSync(join(directory, "key.pem"), "utf8"), modulesRoot: directory,
-    modules: [
-      { type: "ESModule", path: join(directory, "entry.mjs"), contents: `import state, {OutpostState} from './state.mjs';
-        export {OutpostState}; export default {fetch(request, env) {
-          return state.fetch(request, {STATE_DO:env.STATE_DO, STATE_TOKEN:{get:async()=>env.TEST_TOKEN}});
-        }}` },
-      { type: "ESModule", path: join(directory, "state.mjs"), contents: output[0].code },
-    ],
-    compatibilityDate: target.compatibilityDate, compatibilityFlags: ["nodejs_compat"], bindings: { TEST_TOKEN: token },
-    durableObjects: { STATE_DO: { className: "OutpostState", useSQLite: true } },
-  }));
-  t.after(() => store.dispose());
-  const url = (await store.ready).origin;
-  assert.equal((await fetch(url, { headers: { Authorization: "Bearer wrong" } })).status, 401);
-  const key = `FACTORY_TEST_${crypto.randomUUID().replaceAll("-", "")}`;
-  process.env[key] = token;
-  t.after(() => { delete process.env[key]; });
-  const f = await fixture(t, { url, token: new sources.Env("state-token", { config: { key } }).credentials.value });
+  const { state } = await stateStore(t);
+  const f = await fixture(t, state);
   f.existing();
   assert.equal((await f.adopt()).state.length, 3);
   assert.deepEqual((await f.deploy()).started, []);

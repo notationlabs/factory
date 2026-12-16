@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { createServer, type Server } from "node:http";
-import { createRequire, registerHooks } from "node:module";
-import { join } from "node:path";
-import { test, type TestContext } from "node:test";
-import { functionBuildOptions } from "@notation/build";
-import { rolldown } from "rolldown";
-import { COMPATIBILITY_DATE } from "../implementations/code.ts";
+import { createServer } from "node:http";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { buildWatch, listen } from "../workers/test/workerd.ts";
 import { sendDeployment } from "./deployment/client.ts";
 import { type Deployment, journal } from "./deployment/protocol.ts";
 import { deploymentServer } from "./deployment/server.ts";
@@ -14,15 +11,6 @@ import { deploymentServer } from "./deployment/server.ts";
 const job: Deployment = {
   action: "destroy", repo: "owner/repo",
   target: { accountId: "account", namespace: "ns", prefix: "test", deployer: "deploy", routerWorker: "router", compatibilityDate: "2026-06-01" },
-};
-
-const listen = async (t: TestContext, server: Server) => {
-  server.listen(0, "127.0.0.1");
-  t.after(() => { server.close(); server.closeAllConnections(); });
-  await once(server, "listening");
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  return `http://127.0.0.1:${address.port}`;
 };
 
 test("a warm deployment server terminates a stalled upstream call before retrying with rotated credentials", { timeout: 10_000 }, async (t) => {
@@ -149,35 +137,7 @@ test("the private builds.factory route forwards the Node journal operation to th
 });
 
 test("workerd routes the deployment Container's private journal through ContainerProxy to BuildWatch", async (t) => {
-  const options = functionBuildOptions("workerd");
-  const bundle = await rolldown({
-    ...options.input, input: join(import.meta.dirname, "../workers/deployer.ts"),
-    plugins: [options.input.plugins, {
-      name: "test-outpost-inputs",
-      resolveId(id) { if (id === "factory:dockerfile" || id === "factory:runner-modules") return id; },
-      load(id) { if (id.startsWith("factory:")) return "export default ''"; },
-    }],
-  });
-  const { output } = await bundle.generate({ ...options.output, codeSplitting: false });
-  await bundle.close();
-  const { Miniflare, convertV4MiniflareOptions } = createRequire(import.meta.resolve("wrangler"))("miniflare");
-  const hub = new Miniflare(convertV4MiniflareOptions({
-    name: "deployer", host: "127.0.0.1", port: 0, cf: false, modulesRoot: import.meta.dirname,
-    modules: [
-      { type: "ESModule", path: join(import.meta.dirname, "test.mjs"), contents: `
-        import { ContainerProxy, OutpostDeployment, BuildWatch } from "./deployer.mjs";
-        export { ContainerProxy, BuildWatch };
-        export default { async fetch(request, env, ctx) {
-          const props = { containerId: "test", className: OutpostDeployment.name, enableInternet: false };
-          return ctx.exports.ContainerProxy({ props }).fetch(request);
-        } };` },
-      { type: "ESModule", path: join(import.meta.dirname, "deployer.mjs"), contents: output[0].code },
-    ],
-    compatibilityDate: COMPATIBILITY_DATE, compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
-    durableObjects: { BUILDS: { className: "BuildWatch", useSQLite: true } },
-  }));
-  t.after(() => hub.dispose());
-  await hub.ready;
+  const hub = await buildWatch(t);
   const post = (host: string, operation: unknown) => hub.dispatchFetch(`http://${host}/`, { method: "POST", body: JSON.stringify(operation) });
   const worker = "probe";
   const pins = { repoId: "test-only" };

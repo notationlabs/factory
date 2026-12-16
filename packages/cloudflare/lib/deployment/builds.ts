@@ -1,5 +1,5 @@
 import { cloudflare, cloudflareList } from "./cloudflare-api.ts";
-import type { Source, Target, WatchedBuild } from "./protocol.ts";
+import { OwnershipError, type Source, type Target, type WatchedBuild } from "./protocol.ts";
 
 export type Build = {
   build_uuid: string;
@@ -68,7 +68,7 @@ export const triggerFor = async (token: string, target: Target, worker: string, 
     trigger.build_command !== "" || trigger.root_directory !== "/" ||
     connection?.provider_type !== "cloudflare_artifacts" || connection.provider_account_id !== target.namespace ||
     connection.repo_id !== repoId || connection.repo_name !== worker
-  ) throw new Error(`Cannot verify the Workers Builds trigger for ${worker}.`);
+  ) throw new OwnershipError(`Cannot verify the Workers Builds trigger for ${worker}.`);
   return { id: trigger.trigger_uuid, gated: trigger.deploy_command !== legacyCommand };
 };
 

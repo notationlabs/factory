@@ -118,11 +118,11 @@ test("a partial legacy build survives re-import after its source hash disappears
 
 test("a late legacy inventory cannot roll back a published source or force an adoption update", async (t) => {
   const outpost = await localOutpost(t);
-  const { started: [build] } = await outpost.deploy();
+  await outpost.deploy();
   const before = outpost.writes.length;
   await outpost.adopt("a".repeat(64));
-  assert.equal((await outpost.receipt())?.hash, outpost.source.hash);
-  assert.deepEqual((await outpost.deploy()).started, [build]);
+  assert.equal((await outpost.receipt())?.source?.hash, outpost.source.hash);
+  assert.deepEqual((await outpost.deploy()).started, []);
   assert.equal(outpost.writes.length, before);
 });
 

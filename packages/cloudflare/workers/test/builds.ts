@@ -142,7 +142,8 @@ export const legacyOutpost = async (stage: Stage, token: string) => {
     async adopt() {
       await waitFor("legacy adoption", async () => {
         await hub.deployer.request("/adopt");
-        return (await hub.deployer.receipt()).imported === hash;
+        const { source } = await hub.deployer.receipt();
+        return source?.kind === "imported" && source.hash === hash;
       });
       adopted = true;
     },

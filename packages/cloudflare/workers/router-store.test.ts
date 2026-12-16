@@ -41,29 +41,26 @@ const syncObject = async () => {
     setAlarm: async (at: number) => { alarm = at; },
   };
   const env = { FACTORY_KV: kv } as unknown as RouterEnv;
-  const object = () => new RepoSync({ storage }, env);
-  const sync = object();
+  const sync = new RepoSync({ storage }, env);
   const fire = async () => {
     assert.ok(alarm !== undefined);
     alarm = undefined;
     await sync.alarm();
   };
-  return { sync, object, env, kv, fire, alarm: () => alarm };
+  return { sync, env, kv, fire, alarm: () => alarm };
 };
 
-test("a blocked removal retries after other work and rechecks repo access", async (t) => {
+test("a blocked removal retries after other work", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1000 });
   const { sync, env, kv, fire, alarm } = await syncObject();
   const removed: string[] = [];
-  const accessible: string[] = [];
-  env.CHANNEL = { repos: async () => accessible };
+  env.CHANNEL = { repos: async () => [] };
   env.FACTORY_DEPLOYER = { remove: async (repo: string) => {
     removed.push(repo);
     if (removed.length === 1) {
       await sync.start([{ repo: "acme/web", removed: true }]);
       throw new Error("active build");
     }
-    if (repo === "acme/restored") throw new Error("active build");
   } } as RouterEnv["FACTORY_DEPLOYER"];
   await sync.start([{ repo: "acme/api", removed: true }]);
   await fire();
@@ -74,12 +71,22 @@ test("a blocked removal retries after other work and rechecks repo access", asyn
   await fire();
   assert.deepEqual(removed, ["acme/api", "acme/web", "acme/api"]);
   assert.deepEqual(await (await deploys(kv)).list(), []);
+});
+
+test("a removal retry leaves a repo alone if the hub regained access", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const { sync, env, fire, alarm } = await syncObject();
+  const accessible: string[] = [];
+  const remove = t.mock.fn(async () => { throw new Error("active build"); });
+  env.CHANNEL = { repos: async () => accessible };
+  env.FACTORY_DEPLOYER = { remove } as unknown as RouterEnv["FACTORY_DEPLOYER"];
   await sync.start([{ repo: "acme/restored", removed: true }]);
   await fire();
   accessible.push("Acme/Restored");
   t.mock.timers.tick(alarm()! - Date.now());
   await fire();
-  assert.equal(removed.length, 4);
+
+  assert.equal(remove.mock.callCount(), 1);
   assert.equal(alarm(), undefined);
 });
 
@@ -97,26 +104,19 @@ test("a persistent removal conflict stops retrying and remains in the operator l
   assert.match((await (await deploys(kv)).list())[0]!.status.error!, /ownership conflict/);
 });
 
-test("the build object serializes checks and remembers success across a restart even if KV is stale", async () => {
-  const { sync, object, env, kv } = await syncObject();
-  const checks: string[] = [];
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  env.CHANNEL = { writeCheck: async (_repo: string, _ref: string, { state }: { state: string }) => {
-    if (state === "queued") await gate;
-    checks.push(state);
-  } };
-  const build = { ref: "abc", commit: "attempt", at: "now" };
-  const queued = sync.recordBuild("acme/api", "dev", { ...build, state: "queued" });
-  const success = sync.recordBuild("acme/api", "dev", { ...build, state: "success" });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(checks, []);
-  release();
-  await Promise.all([queued, success]);
-  await kv.delete("builds/acme/api/dev");
-  await object().recordBuild("acme/api", "dev", { ...build, state: "queued" });
-  assert.deepEqual(checks, ["queued", "success"]);
-});
+for (const removal of ["prune", "remove"]) {
+  test(`after ${removal} a re-added container starts with a fresh check`, async () => {
+    const log = await deploys(memoryKv());
+    await log.putBuild("acme/api", "dev", { state: "success", ref: "abc", at: "then" });
+
+    if (removal === "prune") await log.pruneBuilds("acme/api", []);
+    else await log.remove("acme/api");
+
+    assert.equal(await log.build("acme/api", "dev"), undefined);
+    await log.putBuild("acme/api", "dev", { state: "queued", ref: "abc", at: "now" });
+    assert.equal((await log.build("acme/api", "dev"))?.state, "queued");
+  });
+}
 
 test("the deploy log keeps each build under its own key, and lists them with their repo's deploy", async () => {
   const kv = memoryKv();

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import type { Build } from "../lib/deployment/builds.ts";
 import { type Stored, watchKey } from "./build-journal.ts";
-import { legacyOutpost, repo } from "./test/outpost.ts";
+import { legacyOutpost, localOutpost, repo } from "./test/outpost.ts";
 
 async function watchedBuild(t: TestContext, outcome: Build["build_outcome"]) {
   const outpost = await legacyOutpost(t);
@@ -22,14 +22,14 @@ async function watchedBuild(t: TestContext, outcome: Build["build_outcome"]) {
 }
 
 for (const [outcome, state] of [[null, "in_progress"], ["success", "success"]] as const) {
-  test(`an early ${state} report clears the queued deployment reply`, async (t) => {
+  test(`a build already reporting ${state} needs no queued check`, async (t) => {
     const { outpost, build, watch } = await watchedBuild(t, outcome);
-    assert.deepEqual((await outpost.receipt())?.queued, build);
+
 
     await outpost.poller.alarm();
 
     assert.deepEqual(outpost.reports.map(({ report }) => [report.commit, report.state]), [[build.commit, state]]);
-    assert.equal((await outpost.receipt())?.queued, undefined);
+
     assert.equal(!!watch(), state === "in_progress");
   });
 }
@@ -44,7 +44,7 @@ for (const outcome of ["success", "cancelled"] as const) {
     outpost.gateway.available = false;
     await outpost.poller.alarm();
     assert.equal(watch()?.terminal?.state, outcome);
-    assert.equal((await outpost.receipt())?.hash, hash);
+    assert.equal((await outpost.receipt())?.source?.hash, hash);
 
     outpost.gateway.available = true;
     await outpost.open().alarm();
@@ -52,8 +52,8 @@ for (const outcome of ["success", "cancelled"] as const) {
     assert.equal(reads.mock.callCount(), 1);
     assert.equal(watch(), undefined);
     const receipt = await outpost.receipt();
-    assert.equal(receipt?.queued, undefined);
-    assert.equal(receipt?.hash, hash);
+
+    assert.equal(receipt?.source?.hash, hash);
   });
 }
 
@@ -74,7 +74,7 @@ test("an alarm delivers other results before sending one due retry to Node", asy
   const { outpost, watch, build } = await watchedBuild(t, "success");
   for (const commit of ["retry1", "retry2"]) {
     const due = { ...watch()!, worker: commit, commit, retryAt: 1 };
-    await outpost.journal.storage.put(`source:${commit}`, { commit, hash: due.hash });
+    await outpost.journal.storage.put(`source:${commit}`, { state: "ready", source: { kind: "pushed", commit, hash: due.hash, ref: "ref" } });
     await outpost.journal.storage.put(watchKey(due), due);
   }
   const retry = t.mock.method(outpost.poller, "retry", async () => {
@@ -86,4 +86,44 @@ test("an alarm delivers other results before sending one due retry to Node", asy
 
   assert.equal(retry.mock.callCount(), 1);
   assert.ok(outpost.values.has("retry2/retry2"));
+});
+
+
+test("an accepted commit gets one queued check even if the deployer loses the reply", async (t) => {
+  const outpost = await localOutpost(t);
+  await outpost.interruptDeployment("after watch");
+
+  await outpost.open().alarm();
+  await outpost.open().alarm();
+
+  assert.deepEqual(outpost.reports.map(({ report }) => [report.commit, report.state]), [[outpost.cloudflare.head, "queued"]]);
+});
+
+test("a stopped build with unverified bindings reports failure and keeps deletion blocked", async (t) => {
+  const outpost = await localOutpost(t);
+  const { started: [build] } = await outpost.deploy();
+  await outpost.approve();
+  outpost.cloudflare.built = true;
+  outpost.cloudflare.version = "different";
+
+  await outpost.poller.alarm();
+
+  assert.equal(outpost.reports.at(-1)?.report.state, "failure");
+  assert.match(outpost.reports.at(-1)?.report.summary ?? "", /version/);
+  assert.equal(outpost.watch(build.commit), undefined);
+  await assert.rejects(outpost.destroy(), /version/);
+});
+
+
+test("a stopped build with a replaced trigger reports the conflict instead of polling forever", async (t) => {
+  const outpost = await localOutpost(t);
+  const { started: [build] } = await outpost.deploy();
+  await outpost.approve();
+  outpost.cloudflare.triggerRecord.deploy_command = "other";
+
+  await outpost.poller.alarm();
+
+  assert.equal(outpost.reports.at(-1)?.report.state, "failure");
+  assert.match(outpost.reports.at(-1)?.report.summary ?? "", /trigger/);
+  assert.equal(outpost.watch(build.commit), undefined);
 });

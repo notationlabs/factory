@@ -13,7 +13,7 @@ export default {
       if (report?.repo !== env.REPO || !signature || !await verifyBuildReport(env.ROOT, report, signature)) {
         return new Response(null, { status: 401 });
       }
-      if (report.state !== "in_progress") await env.FACTORY_KV.put("terminal", JSON.stringify(report));
+      if (report.state !== "queued" && report.state !== "in_progress") await env.FACTORY_KV.put("terminal", JSON.stringify(report));
       return new Response("ok");
     }
     if (request.headers.get("authorization") !== "Bearer " + env.CONTROL) return new Response(null, { status: 401 });

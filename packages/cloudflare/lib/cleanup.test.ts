@@ -144,7 +144,7 @@ test("a build that starts after preflight blocks removal without locking an unto
   });
 
   await assert.rejects(outpost.destroy(), /still publish/);
-  assert.ok(!(await outpost.receipt())?.deleting);
+  assert.notEqual((await outpost.receipt())?.state, "deleting");
 
   assert.deepEqual((await outpost.deploy()).started, []);
   assert.deepEqual(outpost.writes, []);

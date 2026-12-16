@@ -125,6 +125,6 @@ test("workerd routes the deployment Container's private journal through Containe
   const pin = await post("builds.factory", { op: "pin", worker, pins });
   assert.equal(pin.status, 200, await pin.text());
   const read = await post("builds.factory", { op: "read", worker });
-  assert.deepEqual(await read.json(), { hash: "", pins });
+  assert.deepEqual(await read.json(), { state: "ready", pins });
   assert.equal((await post("other.invalid", { op: "read", worker })).status, 520);
 });

@@ -7,16 +7,18 @@ test("a retry after a lost Git response watches the pushed commit without pushin
   await outpost.adopt("1".repeat(64));
   await outpost.interruptDeployment("after push");
   const pushed = outpost.cloudflare.head;
-  assert.equal((await outpost.receipt())?.pending?.commit, pushed);
+  const staged = await outpost.receipt();
+  assert.equal(staged?.state, "staging");
+  assert.equal(staged.intent.commit, pushed);
 
   const { started } = await outpost.deploy();
 
   assert.equal(started[0]?.commit, pushed);
-  assert.equal((await outpost.receipt())?.pending, undefined);
+  assert.equal((await outpost.receipt())?.state, "ready");
   assert.deepEqual(outpost.writes, ["PATCH /builds/workers/tag", "push"]);
 });
 
-for (const point of ["before placeholder", "after placeholder", "before push", "after push", "before watch", "after start"]) {
+for (const point of ["before placeholder", "after placeholder", "before push", "after push", "before watch"]) {
   test(`a first deployment interrupted ${point} recovers with one push and one start`, async (t) => {
     const outpost = await localOutpost(t);
     await outpost.interruptDeployment(point);
@@ -30,16 +32,17 @@ for (const point of ["before placeholder", "after placeholder", "before push", "
   });
 }
 
-for (const point of ["after watch", "before start", "reject"]) {
+for (const point of ["after start", "after watch", "before start", "reject"]) {
   test(`an interruption ${point} leaves a durable watch without repeating the start`, async (t) => {
     const outpost = await localOutpost(t);
     await outpost.interruptDeployment(point);
     const before = [...outpost.writes];
 
-    const { started: [build] } = await outpost.deploy();
+    const { started } = await outpost.deploy();
 
+    assert.deepEqual(started, []);
     assert.deepEqual(outpost.writes, before);
-    assert.ok(outpost.watch(build.commit));
+    assert.ok(outpost.watch(outpost.cloudflare.head!));
     assert.ok(await outpost.journal.storage.getAlarm());
   });
 }
@@ -66,8 +69,9 @@ for (const [change, replace, reason] of changedTargets) {
 
     await assert.rejects(deploy([next]), reason);
     assert.deepEqual(writes, ["PATCH /builds/workers/tag"]);
-    const intent = (await receipt())?.pending;
-    assert.ok(intent);
+    const staged = await receipt();
+    assert.equal(staged?.state, "staging");
+    const { intent } = staged;
 
     cloudflare.appRecord.id = "app";
     cloudflare.app = true;
@@ -114,8 +118,9 @@ test("reverting an interrupted change to the published source keeps the existing
 
   const resumed = await outpost.deploy();
 
-  assert.deepEqual(resumed.started, first.started);
-  assert.equal((await outpost.receipt())?.pending, undefined);
+  assert.deepEqual(resumed.started, []);
+  assert.equal(outpost.cloudflare.head, first.started[0]?.commit);
+  assert.equal((await outpost.receipt())?.state, "ready");
   assert.equal(outpost.pushes, 1);
 });
 

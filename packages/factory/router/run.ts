@@ -117,7 +117,9 @@ export type BuildReport = {
   ref: string;
   commit?: string;
   container: string;
-  state: "in_progress" | "success" | "failure" | "cancelled";
+  state: "queued" | "in_progress" | "success" | "failure" | "cancelled";
+  /** A previous commit still needs its own check, but the next build owns the log. */
+  superseded?: boolean;
   url?: string;
   summary?: string;
   expires: number;

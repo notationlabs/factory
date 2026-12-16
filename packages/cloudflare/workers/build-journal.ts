@@ -1,9 +1,10 @@
-import { type Claim, type JournalOperation, type Receipt, type WatchedBuild, sourceKey } from "../lib/deployment/protocol.ts";
+import { type Claim, type JournalOperation, type Receipt, type WatchedBuild, publication, sourceKey } from "../lib/deployment/protocol.ts";
 import { matchesBuild } from "../lib/deployment/builds.ts";
 import type { KVNamespace } from "./types.ts";
 
 export type Stored = WatchedBuild & {
   since: number;
+  queued?: boolean;
   url?: string;
   retryAt?: number;
   dispatchFailures?: number;
@@ -43,41 +44,39 @@ export class BuildJournal {
 
   async #published(build: WatchedBuild, receipt: Receipt | undefined) {
     if (!receipt) return (await this.kv.get(sourceKey(build.worker))) === build.hash;
-    return !receipt.deleting && receipt.hash === build.hash && (!receipt.commit || receipt.commit === build.commit);
+    return receipt.state !== "deleting" && receipt.source?.hash === build.hash &&
+      (receipt.source.kind === "imported" || receipt.source.commit === build.commit);
   }
 
   async current(build: WatchedBuild) {
     const receipt = await this.read(build.worker);
-    return !receipt?.pending && this.#published(build, receipt);
+    return receipt?.state !== "staging" && this.#published(build, receipt);
   }
 
   async failed(build: WatchedBuild) {
     const saved = await this.read(build.worker);
     // An unpushed intent can still be cancelled, leaving this attempt as the last publication.
     if (!await this.#published(build, saved)) return;
-    const { queued: _, ...receipt } = saved ?? { hash: "" };
-    await this.storage.put(key(build.worker), { ...receipt, hash: "" });
+    const source = saved?.source && { ...saved.source, hash: "" };
+    await this.storage.put(key(build.worker), { state: "ready", ...saved, source });
     await this.kv.delete(sourceKey(build.worker));
-  }
-
-  async complete(build: Stored) {
-    await this.handle({ op: "reported", worker: build.worker, commit: build.commit });
   }
 
   async approve({ worker, commit, owner, uuid }: Claim) {
     const receipt = await this.read(worker);
-    if (!receipt || receipt.deleting) return;
-    if (receipt.pending) return receipt.pending.commit === commit ? "pending" : undefined;
-    if (receipt.commit !== commit) return;
+    if (!receipt || receipt.state === "deleting") return;
+    if (receipt.state === "staging") return receipt.intent.commit === commit ? "pending" : undefined;
+    const source = publication(receipt);
+    if (source?.commit !== commit) return;
     const id = `${worker}/${commit}`;
     const watch = await this.storage.get(id) as Stored | undefined;
     if (!watch || !watch.owner || watch.owner !== owner || watch.terminal || watch.retryAt) return;
-    if (watch.build) return watch.build === uuid ? receipt.version : undefined;
+    if (watch.build) return watch.build === uuid ? source.version : undefined;
     if (Date.now() - watch.since >= CLAIM_MS) return;
     const version = crypto.randomUUID().replaceAll("-", "").slice(0, 24);
     await Promise.all([
       this.storage.put(id, { ...watch, build: uuid }),
-      this.storage.put(key(worker), { ...receipt, version }),
+      this.storage.put(key(worker), { ...receipt, source: { ...source, version } }),
     ]);
     return version;
   }
@@ -95,12 +94,16 @@ export class BuildJournal {
       operation.op === "reserve" ? operation.intent.worker : operation.build.worker;
     const record = key(worker);
     const existing = await this.read(worker);
-    const receipt = existing ?? { hash: "" };
+    const receipt: Receipt = existing ?? { state: "ready" };
+    const save = async (next: Receipt) => {
+      await this.storage.put(record, next);
+      return next;
+    };
     if (operation.op === "reserve" || operation.op === "checkIdle" || operation.op === "deleting") {
       const watches = await this.storage.list({ prefix: `${worker}/` }) as Map<string, Stored>;
       for (const watch of watches.values()) {
         if (watch.terminal || watch.retryAt || (watch.owner && !watch.build)) continue;
-        if (operation.op === "reserve" || (!receipt.deleting &&
+        if (operation.op === "reserve" || (receipt.state !== "deleting" &&
           !operation.builds.some((build) => build.status === "stopped" && matchesBuild(build, watch)))) {
           throw new Error(`Waiting for the build of ${worker} to stop.`);
         }
@@ -115,51 +118,39 @@ export class BuildJournal {
           if (!value || (old && old !== value)) throw new Error(`Conflicting ${name} for ${worker}.`);
           Object.assign(pins, { [name]: value });
         }
-        const next = { ...receipt, pins };
-        if (operation.imported !== undefined && receipt.imported === undefined) {
-          next.imported = operation.imported;
-          if (!existing) next.hash = operation.imported;
+        if (operation.imported !== undefined && !receipt.source) {
+          receipt.source = { kind: "imported", hash: existing ? "" : operation.imported };
         }
-        await this.storage.put(record, next);
-        return next;
+        return save({ ...receipt, pins });
       }
       case "cancel": {
-        if (receipt.pending?.commit !== operation.commit) throw new Error(`Unexpected start for ${worker}.`);
-        const { pending, ...last } = receipt;
-        if (operation.head !== pending.commit) {
-          if (operation.head !== pending.previous) throw new Error(`Unexpected Artifacts main for ${worker}.`);
-          await this.storage.put(record, last);
-          return last;
-        }
-        const { queued: _, ...rest } = last;
-        const next = { ...rest, hash: "", commit: pending.commit };
-        await this.storage.put(record, next);
-        return next;
+        if (receipt.state !== "staging" || receipt.intent.commit !== operation.commit) throw new Error(`Unexpected start for ${worker}.`);
+        const { intent, source, pins } = receipt;
+        if (operation.head === intent.previous) return save({ state: "ready", pins, source });
+        if (operation.head !== intent.commit) throw new Error(`Unexpected Artifacts main for ${worker}.`);
+        return save({ state: "ready", pins, source: { kind: "pushed", hash: "", commit: intent.commit, ref: intent.ref } });
       }
       case "checkIdle":
       case "read":
         return receipt;
-      case "reserve": {
-        if (receipt.deleting) throw new Error(`Removing ${worker}.`);
-        const next = { ...receipt, pending: operation.intent };
-        await this.storage.put(record, next);
-        return next;
-      }
+      case "reserve":
+        if (receipt.state === "deleting") throw new Error(`Removing ${worker}.`);
+        return save({ ...receipt, state: "staging", intent: operation.intent });
       case "accept": {
         const { build } = operation;
-        if (receipt.commit === build.commit && !receipt.pending) return receipt;
-        if (receipt.deleting || receipt.pending?.commit !== build.commit || receipt.pending.hash !== build.hash) {
+        const previous = publication(receipt);
+        if (receipt.state === "ready" && previous?.commit === build.commit) return receipt;
+        if (receipt.state !== "staging" || receipt.intent.commit !== build.commit || receipt.intent.hash !== build.hash) {
           throw new Error(`Unexpected build receipt for ${worker}.`);
         }
-        const { pending: _, version, ...rest } = receipt;
-        const next = { ...rest, hash: build.hash, commit: build.commit, queued: build };
-        const alarm = await this.storage.getAlarm();
+        const { hash, commit, ref } = build;
+        const next: Receipt = { state: "ready", pins: receipt.pins, source: { kind: "pushed", hash, commit, ref } };
         // The watch, source and alarm must commit in the same storage transaction.
         await Promise.all([
           this.storage.put(watchKey(build), { ...build, since: Date.now() } satisfies Stored),
-          build.retried && receipt.commit && this.storage.delete(`${worker}/${receipt.commit}`),
+          build.retried && previous && this.storage.delete(`${worker}/${previous.commit}`),
           this.storage.put(record, next),
-          alarm === null && this.storage.setAlarm(Date.now() + POLL_MS),
+          this.storage.setAlarm(Date.now()),
         ]);
         return next;
       }
@@ -169,25 +160,15 @@ export class BuildJournal {
         if (watch && !watch.build && !watch.terminal) await this.storage.put(name, { ...watch, retryAt: Date.now() + RETRY_DELAY_MS });
         return receipt;
       }
-      case "reported": {
-        if (operation.commit !== receipt.commit) return receipt;
-        const { queued: _, ...next } = receipt;
-        await this.storage.put(record, next);
-        return next;
-      }
-      case "deleting": {
-        const { pending, ...rest } = receipt;
-        const next = { ...rest, deleting: true };
-        await this.storage.put(record, next);
-        return next;
-      }
+      case "deleting":
+        return save({ state: "deleting", pins: receipt.pins, source: receipt.source });
       case "forget": {
         if (!existing) return receipt;
-        if (!receipt.deleting) throw new Error(`Cannot forget a live outpost ${worker}.`);
+        if (receipt.state !== "deleting") throw new Error(`Cannot forget a live outpost ${worker}.`);
         const watches = await this.storage.list({ prefix: `${worker}/` });
         await this.kv.delete(sourceKey(worker));
         await Promise.all([this.storage.delete(record), ...[...watches.keys()].map((k) => this.storage.delete(k))]);
-        return { hash: "" };
+        return { state: "ready" };
       }
     }
   }

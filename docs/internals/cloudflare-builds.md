@@ -104,7 +104,9 @@ The private Container takes one request at a time. Each runs in a Node worker th
 
 ### Reports and retries
 
-`BuildWatch` polls every 30 seconds. It signs reports for the original code host ref and saves a terminal result until the router acknowledges it. The router serializes updates per container. A late queued acknowledgement cannot overwrite a final result.
+`BuildWatch` sends all build checks. Its first alarm runs as soon as it accepts a commit. It reports a queued check if the job is still waiting, then polls every 30 seconds. It signs each report for the original code host ref and keeps the final result until the router acknowledges it. A superseded job can close the check on its own ref without overwriting the latest build in the deploy log.
+
+The router reports invalid configuration immediately. If the deployer is busy or a deployment request fails, `RepoSync` retries before posting a failed deploy status. A stopped build with conflicting ownership reports failure and leaves cleanup blocked.
 
 After a failure or termination, the watch waits two minutes and asks the same deployment Container for one retry. If no job claimed a commit within ten minutes, the watch closes it before scheduling that retry. A late job cannot publish a closed commit. An approved job keeps permission until Cloudflare lists that UUID as stopped, even if it disappears from history.
 

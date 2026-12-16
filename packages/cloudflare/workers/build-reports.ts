@@ -2,7 +2,7 @@ import { type BuildReport, signBuildReport } from "@notation/factory/router";
 import { buildsFor, matchesBuild } from "../lib/deployment/builds.ts";
 import { inspect, newBindings } from "../lib/deployment/ownership.ts";
 import { BuildJournal, CLAIM_MS, POLL_MS, receiptPrefix, RETRY_DELAY_MS, type Stored, watchKey } from "./build-journal.ts";
-import { canRetry } from "../lib/deployment/protocol.ts";
+import { canRetry, OwnershipError, publication } from "../lib/deployment/protocol.ts";
 import type { OutpostSettings } from "./outpost-settings.ts";
 
 const logError = (build: Stored, error: unknown) =>
@@ -63,17 +63,18 @@ export class BuildReports {
   }
 
   async #dispatch(build: Stored) {
-    if (canRetry(await this.journal.read(build.worker), build)) {
-      try {
-        if (await this.retry(build)) return;
-      } catch (error) {
-        logError(build, error);
-        const failures = (build.dispatchFailures ?? 0) + 1;
-        if (failures < 3) {
-          const retryAt = Date.now() + POLL_MS * failures;
-          await this.#serialize(() => this.journal.save({ ...build, retryAt, dispatchFailures: failures }));
-          return;
-        }
+    if (!canRetry(await this.journal.read(build.worker), build)) {
+      return this.#finish(build, { state: "cancelled", url: build.url, summary: "A newer source superseded this build." });
+    }
+    try {
+      if (await this.retry(build)) return;
+    } catch (error) {
+      logError(build, error);
+      const failures = (build.dispatchFailures ?? 0) + 1;
+      if (failures < 3) {
+        const retryAt = Date.now() + POLL_MS * failures;
+        await this.#serialize(() => this.journal.save({ ...build, retryAt, dispatchFailures: failures }));
+        return;
       }
     }
     await this.#finish(build, { state: "failure", url: build.url, summary: "Factory could not retry the failed build." });
@@ -88,7 +89,7 @@ export class BuildReports {
       return true;
     });
     if (!saved) return;
-    await this.#report(this.settings.router, watched, terminal);
+    await this.#report(watched, terminal);
     await this.#serialize(() => this.journal.storage.delete(key));
   }
 
@@ -97,31 +98,36 @@ export class BuildReports {
     const { worker, owner, build: uuid } = watched;
     if (owner && !uuid) {
       const receipt = await journal.read(worker);
-      if (receipt?.commit !== watched.commit || receipt.deleting) {
+      if (publication(receipt)?.commit !== watched.commit || receipt?.state === "deleting") {
         return this.#finish(watched, { state: "cancelled", summary: "The source changed." });
       }
-      if (receipt.pending) return;
+      if (receipt?.state === "staging") return;
       if (Date.now() - watched.since >= CLAIM_MS) return this.#failure(watched, "No build claimed this commit within ten minutes.");
-      return;
+      return this.#queued(watched);
     }
     const builds = await buildsFor(token, settings.accountId, watched.tag);
     const build = builds.find((b) => matchesBuild(b, watched));
-    if (!build) return;
+    if (!build) return this.#queued(watched);
     const url = buildUrl(settings.accountId, worker, build.build_uuid);
     if (build.status !== "stopped") {
       if (!watched.url) {
-        await this.#report(settings.router, watched, { state: "in_progress", url });
+        await this.#report(watched, { state: "in_progress", url });
         await this.#serialize(() => journal.save({ ...watched, url }));
       }
       return;
     }
     if (owner && await journal.current(watched)) {
-      const receipt = (await journal.read(worker))!;
-      const live = await inspect(token, settings, watched.repo, { ...watched, ...receipt.pins });
-      const pins = newBindings(worker, live, receipt);
-      if (pins) await this.#serialize(async () => {
-        if (await journal.current(watched)) await journal.handle({ op: "pin", worker, pins });
-      });
+      try {
+        const receipt = (await journal.read(worker))!;
+        const live = await inspect(token, settings, watched.repo, { ...watched, ...receipt.pins });
+        const pins = newBindings(worker, live, receipt);
+        if (pins) await this.#serialize(async () => {
+          if (await journal.current(watched)) await journal.handle({ op: "pin", worker, pins });
+        });
+      } catch (error) {
+        if (!(error instanceof OwnershipError)) throw error;
+        return this.#finish(watched, { state: "failure", url, summary: error.message });
+      }
     }
     const summary = `Workers Builds: ${build.build_outcome ?? "no outcome"}.`;
     if (build.build_outcome === "fail" || build.build_outcome === "terminated") {
@@ -131,19 +137,31 @@ export class BuildReports {
     await this.#finish(watched, { state, url, summary });
   }
 
+  async #queued(watched: Stored) {
+    if (watched.queued || watched.retried || !watched.owner) return;
+    await this.#report(watched, { state: "queued" });
+    await this.#serialize(() => this.journal.save({ ...watched, queued: true }));
+  }
+
   async #failure(watched: Stored, summary: string, url?: string) {
     if (!watched.owner || watched.retried || !await this.journal.current(watched)) {
       return this.#finish(watched, { state: "failure", url, summary });
     }
     const retryAt = Date.now() + RETRY_DELAY_MS;
     if (!await this.#serialize(() => this.journal.save({ ...watched, url, retryAt }))) return;
-    await this.#report(this.settings.router, watched, {
+    await this.#report(watched, {
       state: "in_progress", url, summary: `${summary} Factory will retry in two minutes.`,
     });
   }
 
-  async #report(router: string, watched: Stored, fields: Pick<BuildReport, "state" | "url" | "summary">) {
+  async #report(watched: Stored, fields: Pick<BuildReport, "state" | "url" | "summary">) {
+    const receipt = await this.journal.read(watched.worker);
+    if (receipt?.state === "deleting" || (watched.owner && !receipt)) return;
+    const current = publication(receipt);
+    const superseded = current && current.commit !== watched.commit;
+    if (superseded && current.ref === watched.ref) return;
     const report: BuildReport = {
+      ...(superseded && { superseded: true }),
       repo: watched.repo,
       ref: watched.ref,
       commit: watched.commit,
@@ -152,7 +170,7 @@ export class BuildReports {
       expires: Date.now() + REPORT_TTL_MS,
     };
     const signature = await signBuildReport(this.rootKey, report);
-    const response = await fetch(`${router}/builds`, {
+    const response = await fetch(`${this.settings.router}/builds`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ report, signature }),
@@ -160,6 +178,5 @@ export class BuildReports {
     if (!response.ok) {
       throw new Error(`The router refused the build report with status ${response.status}: ${(await response.text()).slice(0, 500)}`);
     }
-    await this.#serialize(() => this.journal.complete(watched));
   }
 }

@@ -45,7 +45,6 @@ export {
   advance,
   handle,
   outpostKey,
-  recordBuild,
   redeployRepo,
   type RemoteDeployer,
   RESTART_CALLBACK_PATH,

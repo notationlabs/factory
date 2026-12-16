@@ -1,5 +1,7 @@
 import type { BuildEvidence } from "./builds.ts";
 
+export class OwnershipError extends Error {}
+
 export type Target = {
   accountId: string;
   namespace: string;
@@ -39,20 +41,25 @@ export type Intent = WatchedBuild & {
   timestamp: number;
 };
 
-export type Receipt = {
-  hash: string;
-  pins?: Pins;
-  imported?: string;
-  commit?: string;
-  pending?: Intent;
-  version?: string;
-  queued?: WatchedBuild;
-  deleting?: boolean;
-};
+type Published = { kind: "pushed"; hash: string; commit: string; ref: string; version?: string };
 
-export const canRetry = (receipt: Receipt | undefined, build: WatchedBuild) =>
-  !!receipt && !receipt.deleting && receipt.commit === build.commit && receipt.hash === build.hash &&
-  (!receipt.pending || (receipt.pending.retried && receipt.pending.previous === build.commit));
+export type Receipt = {
+  source?: Published | { kind: "imported"; hash: string };
+  pins?: Pins;
+} & (
+  | { state: "ready" }
+  | { state: "staging"; intent: Intent }
+  | { state: "deleting" }
+);
+
+export const publication = (receipt?: Receipt) => receipt?.source?.kind === "pushed" ? receipt.source : undefined;
+
+export const canRetry = (receipt: Receipt | undefined, build: WatchedBuild) => {
+  const source = publication(receipt);
+  if (!receipt || source?.commit !== build.commit || source.hash !== build.hash) return false;
+  if (receipt.state === "staging") return receipt.intent.retried && receipt.intent.previous === build.commit;
+  return receipt.state === "ready";
+};
 
 export type JournalOperation =
   | { op: "pin"; worker: string; pins: Pins; imported?: string }
@@ -61,7 +68,7 @@ export type JournalOperation =
   | { op: "checkIdle" | "deleting"; worker: string; builds: BuildEvidence[] }
   | { op: "reserve"; intent: Intent }
   | { op: "accept"; build: WatchedBuild }
-  | { op: "reported" | "rejected"; worker: string; commit: string };
+  | { op: "rejected"; worker: string; commit: string };
 
 export type Journal = (operation: JournalOperation) => Promise<Receipt>;
 

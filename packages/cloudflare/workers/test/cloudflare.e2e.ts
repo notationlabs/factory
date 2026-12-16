@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { parseArgs } from "node:util";
 import { deleteWorker, uploadPlaceholder } from "../../lib/deployment/ownership.ts";
+import { publication } from "../../lib/deployment/protocol.ts";
 import { checkBuildsAccess, legacyOutpost, newOutpost } from "./builds.ts";
 import { credentials, redact, waitFor, workerFixture } from "./cloudflare.ts";
 import { startDeployer } from "./container.ts";
@@ -124,7 +125,7 @@ if (import.meta.main) {
 
       await waitFor("the interrupted repo to disappear", async () => !await stage.readRepo());
       assert.deepEqual(await hub.repos(), [stage.repo]);
-      assert.deepEqual(await hub.receipt(), { hash: "" });
+      assert.deepEqual(await hub.receipt(), { state: "ready" });
       assert.deepEqual(await stage.records(), []);
 
       await hub.remove();
@@ -144,7 +145,7 @@ if (import.meta.main) {
       assert.equal(report.commit, first?.commit);
       const live = await hub.inspect();
       assert.ok(live.appId && live.namespaceId && live.gated && live.version);
-      assert.equal(live.version, (await hub.deployer.receipt()).version);
+      assert.equal(live.version, publication(await hub.deployer.receipt())?.version);
       assert.deepEqual(await hub.deployer.deploy(), []);
     });
 
@@ -169,23 +170,25 @@ if (import.meta.main) {
       const hub = existing.deployer;
       await hub.interrupt("after-push");
       await assert.rejects(hub.deploy(), /BuildWatch refused accept with status 503/);
-      const { pending } = await hub.receipt();
-      assert.equal(pending?.trigger, existing.trigger);
-      assert.ok(pending);
+      const staged = await hub.receipt();
+      assert.equal(staged.state, "staging");
+      const pending = staged.intent;
+      assert.equal(pending.trigger, existing.trigger);
       assert.equal(pending.previous, existing.commit);
       assert.equal(await existing.head(), pending.commit);
 
       await hub.resume();
       await hub.deploy();
-      assert.equal((await hub.receipt()).commit, pending.commit);
-      assert.equal((await hub.receipt()).pending, undefined);
+      const saved = await hub.receipt();
+      assert.equal(saved.state, "ready");
+      assert.equal(publication(saved)?.commit, pending.commit);
       const report = await existing.report();
       assert.equal(report.commit, pending.commit);
       assert.equal(report.container, stage.container);
       assert.equal(report.state, "success");
       const live = await existing.inspect();
       assert.ok(live.appId && live.namespaceId && live.gated && live.version);
-      assert.equal(live.version, (await hub.receipt()).version);
+      assert.equal(live.version, publication(await hub.receipt())?.version);
       const versions = await existing.versions();
       assert.equal(versions.length, before.length + 1);
 

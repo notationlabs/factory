@@ -1,7 +1,7 @@
 import { getRepo, type Repo } from "./artifacts.ts";
 import { buildsFor, triggerFor } from "./builds.ts";
 import { cloudflare, cloudflareList, cloudflareOrNone } from "./cloudflare-api.ts";
-import { type Outpost, outpostWorkerName, type Pins, type Receipt, type Target } from "./protocol.ts";
+import { type Outpost, outpostWorkerName, OwnershipError, publication, type Pins, type Receipt, type Target } from "./protocol.ts";
 
 export type Identity = Outpost & {
   repoId?: string;
@@ -32,7 +32,7 @@ export const getWorker = (token: string, target: Target, worker: string) =>
   cloudflareOrNone<{ name: string; id: string; tags?: string[] }>(token, "GET", workers(target, worker));
 
 const refuse = (worker: string, reason: string): never => {
-  throw new Error(`Cannot verify ownership of ${worker}. ${reason}`);
+  throw new OwnershipError(`Cannot verify ownership of ${worker}. ${reason}`);
 };
 
 export const checkName = async (target: Target, repo: string, { worker, container }: Outpost) => {
@@ -187,7 +187,8 @@ export const applyPins = (unit: Identity, pins?: Pins) => {
 export const newBindings = (worker: string, live: Observed, receipt: Receipt, adopting = false) => {
   const { appId, namespaceId } = live;
   if ((!appId || receipt.pins?.appId) && (!namespaceId || receipt.pins?.namespaceId)) return;
-  if (!adopting && (!receipt.version || live.version !== receipt.version)) {
+  const version = publication(receipt)?.version;
+  if (!adopting && (!version || live.version !== version)) {
     refuse(worker, "The serving version cannot prove who created the application or namespace.");
   }
   return { appId, namespaceId };

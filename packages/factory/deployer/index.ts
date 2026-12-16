@@ -1,6 +1,6 @@
 import { transform } from "sucrase";
 import type { OutpostConfig } from "../contracts/outpost.ts";
-import type { BuildReceipt, DeployResult, SourceFiles } from "../router/channel.ts";
+import type { FactoryStatus, SourceFiles } from "../router/channel.ts";
 import { FACTORY_DIR } from "../router/handle.ts";
 import sdk from "./sdk.gen.ts";
 import { SDK_COLLECT, SDK_DIR, SDK_PACKAGES } from "./sdk.ts";
@@ -31,7 +31,7 @@ export interface DeployerContext {
     files: Record<string, string>,
     ref: string,
     executables?: string[],
-  ): Promise<BuildReceipt[]>;
+  ): Promise<string[]>;
   /** The `.factory/` files of the repo's outpost. */
   getFiles(repo: string): Promise<Record<string, string> | undefined>;
   deleteOutpost(repo: string): Promise<void>;
@@ -145,7 +145,7 @@ export const deploy = async (
   repo: string,
   { ref, files, executables }: SourceFiles,
   context: DeployerContext,
-): Promise<DeployResult> => {
+): Promise<FactoryStatus> => {
   if (!("infra.ts" in files)) {
     await context.deleteOutpost(repo);
     return { state: "failed", ref, error: `There's no ${FACTORY_DIR}/infra.ts.`, at: new Date().toISOString() };
@@ -157,9 +157,6 @@ export const deploy = async (
     return { state: "failed", ref, error: message(error), at: new Date().toISOString() };
   }
   // Unlike a config error, a lost deployment reply or a blocked container removal needs a retry.
-  const receipts = await context.putOutpost(repo, outpost, files, ref, executables);
-  return {
-    state: "deployed", ref, at: new Date().toISOString(),
-    ...(receipts.length && { builds: receipts.map((build) => build.container), receipts }),
-  };
+  const builds = await context.putOutpost(repo, outpost, files, ref, executables);
+  return { state: "deployed", ref, at: new Date().toISOString(), ...(builds.length && { builds }) };
 };

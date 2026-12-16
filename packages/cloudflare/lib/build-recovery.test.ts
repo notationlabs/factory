@@ -38,7 +38,7 @@ test("a terminated build gets one new commit of the same files after two minutes
   await outpost.poller.alarm();
 
   assert.equal(outpost.pushes, 2);
-  assert.equal((await outpost.receipt())?.hash, "");
+  assert.equal((await outpost.receipt())?.source?.hash, "");
   assert.deepEqual(outpost.reports.map(({ report }) => report.state), ["in_progress", "failure"]);
   for (const { report, signature } of outpost.reports) {
     assert.equal(report.ref, build.ref);
@@ -58,13 +58,13 @@ for (const point of ["before push", "after push", "before watch", "after watch"]
 
     assert.equal(outpost.pushes, 2);
     assert.equal(outpost.watch(outpost.cloudflare.head!)?.retried, true);
-    assert.equal((await outpost.receipt())?.pending, undefined);
+    assert.equal((await outpost.receipt())?.state, "ready");
   });
 }
 
 test("a new source during the delay cancels the old retry", async (t) => {
   const { outpost, advance } = await failedBuild(t);
-  const { started: [next] } = await outpost.deploy([await source("dev", "changed")]);
+  const { started: [next] } = await outpost.run({ action: "deploy", target, repo, ref: "next", sources: [await source("dev", "changed")] });
   const retry = t.mock.method(outpost.poller, "retry");
 
   advance(120_000);
@@ -74,8 +74,11 @@ test("a new source during the delay cancels the old retry", async (t) => {
   assert.equal(retry.mock.callCount(), 0);
   assert.equal(outpost.cloudflare.head, next.commit);
   assert.equal(await outpost.journal.current(next), true);
-  assert.equal(outpost.reports.at(-1)?.report.state, "failure");
-  assert.equal(outpost.reports.at(-1)?.report.ref, "ref");
+  const { report } = outpost.reports.at(-1)!;
+  assert.equal(report.state, "cancelled");
+  assert.equal(report.ref, "ref");
+  assert.equal(report.superseded, true);
+  assert.match(report.summary!, /superseded/);
 });
 
 test("only the first build for the active commit receives a version tag", async (t) => {
@@ -98,7 +101,7 @@ test("a missing approved build still blocks cleanup and publication after the de
   const { started: [build] } = await outpost.deploy();
   await outpost.approve();
   outpost.cloudflare.builds.length = 0;
-  outpost.watch(build.commit)!.since = 0;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 600_000 });
 
   await outpost.poller.alarm();
 
@@ -112,11 +115,11 @@ test("when the first start is lost the alarm closes that commit before retrying"
   const outpost = await localOutpost(t);
   await outpost.interruptDeployment("before start");
   const first = outpost.cloudflare.head!;
-  outpost.watch(first)!.since = 0;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 600_000 });
   await outpost.poller.alarm();
   assert.equal(await outpost.approve(first), undefined);
 
-  outpost.watch(first)!.retryAt = 1;
+  t.mock.timers.tick(120_000);
   await outpost.open().alarm();
 
   assert.notEqual(outpost.cloudflare.head, first);
@@ -137,11 +140,11 @@ test("removing an unclaimed commit prevents late jobs from publishing even after
   assert.ok(await outpost.approve());
 });
 
-test("a report delivered before sync repeats keeps the original ref and clears the queued reply", async (t) => {
+test("syncing unchanged files never requeues a build on a newer ref", async (t) => {
   const outpost = await localOutpost(t);
   const { started: [first] } = await outpost.deploy();
   const repeat = () => outpost.run({ action: "deploy", repo, target, sources: [outpost.source], ref: "new" });
-  assert.deepEqual((await repeat()).started, [first]);
+  assert.deepEqual((await repeat()).started, []);
 
   await outpost.approve();
   await outpost.poller.alarm();
@@ -207,7 +210,7 @@ test("a hub that starts draining during the delay closes the failed check and re
 
   assert.equal(outpost.watch(build.commit), undefined);
   assert.equal(outpost.reports.at(-1)?.report.state, "failure");
-  assert.equal((await outpost.receipt())?.hash, "");
+  assert.equal((await outpost.receipt())?.source?.hash, "");
   assert.equal(outpost.pushes, 1);
 });
 
@@ -241,7 +244,7 @@ for (const change of ["removed", "replaced"]) {
 test("a build cannot take an expired claim even if the alarm is late", async (t) => {
   const outpost = await localOutpost(t);
   const { started: [first] } = await outpost.deploy();
-  outpost.watch(first.commit)!.since = Date.now() - 600_000;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 600_000 });
 
   assert.equal(await outpost.approve(), undefined);
 });
@@ -262,5 +265,5 @@ test("a persistent deployment error stops waking the Container after three attem
   assert.equal(retry.mock.callCount(), 3);
   assert.equal(outpost.reports.at(-1)?.report.state, "failure");
   assert.equal(outpost.watch(build.commit), undefined);
-  assert.equal((await outpost.receipt())?.hash, "");
+  assert.equal((await outpost.receipt())?.source?.hash, "");
 });

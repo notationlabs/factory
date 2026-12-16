@@ -203,10 +203,6 @@ export type FactoryStatus = {
   builds?: string[];
 };
 
-/** The source commit and the provider's distinct commit for this build attempt. */
-export type BuildReceipt = { container: string; ref: string; commit: string };
-export type DeployResult = FactoryStatus & { receipts?: BuildReceipt[] };
-
 /** A container image's build, as a check on the commit it was built from. */
 export type BuildCheck = {
   name: string;

@@ -233,7 +233,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     get pushes() { return writes.filter((event) => event === "push").length; },
     get starts() { return writes.filter((event) => event.endsWith("/trigger/builds")).length; },
     receipt: () => journal.read(worker),
-    watch: (commit: string) => values.get(`${worker}/${commit}`) as Stored | undefined,
+    watch: (commit: string) => structuredClone(values.get(`${worker}/${commit}`)) as Stored | undefined,
     afterJournal: (callback: typeof afterJournal) => { afterJournal = callback; },
   };
 };

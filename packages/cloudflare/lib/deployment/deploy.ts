@@ -51,7 +51,7 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
     if (graph.has(tracked.worker)) continue;
     const live = await inspect(token, target, repo, tracked);
     if (live.artifact || live.tag) throw new Error(`Missing deployment state for ${tracked.worker}. Restore the outpost store.`);
-    if ((await journal({ op: "read", worker: tracked.worker })).deleting) await journal({ op: "forget", worker: tracked.worker });
+    if ((await journal({ op: "read", worker: tracked.worker })).state === "deleting") await journal({ op: "forget", worker: tracked.worker });
   }
   const wanted = new Set<string>();
   for (const { worker, container } of desired) {
@@ -64,9 +64,10 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
     const { worker } = unit;
     const receipt = await journal({ op: "read", worker });
     const removing = !wanted.has(worker);
-    if (!removing && receipt.deleting) throw new Error(`Finish removing ${worker} before redeploying it.`);
+    const deleting = receipt.state === "deleting";
+    if (!removing && deleting) throw new Error(`Finish removing ${worker} before redeploying it.`);
     applyPins(unit, receipt.pins);
-    const importing = job.action === "adopt" && receipt.imported === undefined && !receipt.commit;
+    const importing = job.action === "adopt" && !receipt.source;
     // An older build has no version tag. Wait for it to stop before taking the ownership snapshot.
     if (importing) {
       const tag = (await getWorker(token, target, worker))?.id;
@@ -74,12 +75,12 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
       await journal({ op: "checkIdle", worker, builds: await idle(token, target, worker, tag) });
       if (!unit.creating) unit.tag ??= tag;
     }
-    const live = await inspect(token, target, repo, receipt.deleting ? { ...unit, trigger: undefined } : unit);
+    const live = await inspect(token, target, repo, deleting ? { ...unit, trigger: undefined } : unit);
     if (live.trigger && unit.trigger && live.trigger !== unit.trigger) throw new Error(`Changed trigger for ${worker}.`);
-    if (!receipt.deleting && ((unit.appId && !live.appId) || (unit.tag && !live.tag) || (unit.repoId && !live.artifact))) {
+    if (!deleting && ((unit.appId && !live.appId) || (unit.tag && !live.tag) || (unit.repoId && !live.artifact))) {
       throw new Error(`A recorded resource for ${worker} is missing.`);
     }
-    const legacy = (job.action === "adopt" || receipt.imported !== undefined) && !receipt.commit && !receipt.pending && !unit.creating;
+    const legacy = (importing || receipt.source?.kind === "imported") && receipt.state !== "staging" && !unit.creating;
     if (live.trigger && !live.gated && !legacy) throw new Error(`The deployment command for ${worker} changed.`);
     if (job.action === "adopt") {
       if (removing) throw new Error("Adoption would remove a recorded outpost.");
@@ -98,7 +99,7 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
       Object.assign(unit, saved.pins);
     }
     if (!removing) continue;
-    if (receipt.pending) await verifyHead(services, target, live, receipt.pending);
+    if (receipt.state === "staging") await verifyHead(services, target, live, receipt.intent);
     const builds = live.tag ? await idle(token, target, worker, live.tag) : [];
     await journal({ op: "checkIdle", worker, builds });
   }

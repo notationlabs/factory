@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { type ContainerBuild, recordBuild, redeployRepo, type SourceChange } from "@notation/factory/router";
+import { redeployRepo, type SourceChange } from "@notation/factory/router";
 import { routerStore, type RouterEnv } from "./router-store.ts";
 
 const QUEUE = "queue";
@@ -11,27 +11,6 @@ const MAX_RETRIES = 12;
  * for a previous deployment's lease can outlast a request's waitUntil.
  */
 export class RepoSync extends DurableObject<RouterEnv> {
-  #tail = Promise.resolve();
-
-  // Each container has its own object. KV can still return queued after a successful write of the final state.
-  recordBuild(repo: string, container: string, build: ContainerBuild) {
-    const result = this.#tail.then(async () => {
-      const store = await routerStore(this.env);
-      const log = store.deploys!;
-      store.deploys = {
-        ...log,
-        build: async () => (await this.ctx.storage.get("latest")) ?? log.build(repo, container),
-        putBuild: async (repo, container, next) => {
-          await log.putBuild(repo, container, next);
-          await this.ctx.storage.put("latest", next);
-        },
-      };
-      await recordBuild(store, repo, container, build);
-    });
-    this.#tail = result.catch(() => {});
-    return result;
-  }
-
   async #queue(): Promise<Pending[]> {
     return (await this.ctx.storage.get(QUEUE)) ?? [];
   }
@@ -48,7 +27,7 @@ export class RepoSync extends DurableObject<RouterEnv> {
     if (!change) return this.#save(pending);
     let retry = true;
     try {
-      retry = await redeployRepo(change, await routerStore(this.env)) === "retry";
+      retry = await redeployRepo(change, await routerStore(this.env), change.retries === MAX_RETRIES) === "retry";
     } catch (error) {
       console.error(JSON.stringify({ repo: change.repo, error: String(error) }));
     }

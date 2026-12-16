@@ -138,7 +138,7 @@ export class BuildReports {
           if (await journal.current(watched)) await journal.handle({ op: "pin", worker, pins });
         });
       } catch (error) {
-        if (!(error instanceof Error) || error.name !== DeploymentRejected.code) throw error;
+        if (!(error instanceof DeploymentRejected)) throw error;
         return this.#finish(watched, { state: "failure", url, summary: error.message });
       }
     }

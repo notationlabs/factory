@@ -1,6 +1,6 @@
 import { getRepo, type Repo } from "./artifacts.ts";
 import { buildsFor, triggerFor } from "./builds.ts";
-import { cloudflare, cloudflareList, cloudflareOrNone } from "./cloudflare-api.ts";
+import { cloudflare, CloudflareApiError, cloudflareList, cloudflareOrNone } from "./cloudflare-api.ts";
 import { type Outpost, outpostWorkerName, DeploymentRejected, publication, type Receipt, type Target } from "./protocol.ts";
 
 export type Identity = Outpost & {
@@ -52,9 +52,9 @@ export const checkedRepo = (target: Target, worker: string, repo: Repo, expected
 /** A placeholder has no bindings. Verify its only module before trusting a pending first build. */
 const checkPlaceholder = async (token: string, target: Target, worker: string) => {
   const response = await fetch(`https://api.cloudflare.com/client/v4${scripts(target, worker)}`, {
-    headers: { authorization: `Bearer ${token}` },
+    headers: { authorization: `Bearer ${token}` }, redirect: "error",
   });
-  if (!response.ok) refuse(worker, "Could not read the placeholder.");
+  if (!response.ok) throw new CloudflareApiError(response.status, `Could not read the placeholder for ${worker} (${response.status}).`, "GET");
   if (response.headers.get("content-type")?.includes("multipart/form-data")) {
     const form = await response.formData();
     const parts = [...form].filter(([name]) => name !== "metadata");
@@ -132,6 +132,8 @@ export const inspect = async (token: string, target: Target, repo: string, ident
     cloudflareList<Application>(token, `${account(target)}/containers/applications?name=${encodeURIComponent(name)}`),
   ]);
   if (artifact) checkedRepo(target, worker, artifact, identity.repoId);
+  // A watch expects both parents. A missing read cannot confirm the build or a change of ownership.
+  if (identity.trigger && (!found || !artifact)) throw new Error(`Cannot read the linked Worker and repo for ${worker}.`);
   const matching = apps.filter((app) => app.name === name);
   const app = matching[0];
   if (matching.length > 1 || (app && (!app.id || (identity.appId && identity.appId !== app.id)))) {

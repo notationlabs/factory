@@ -64,6 +64,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     head: null as string | null, interrupt: "", unavailableRepo: "", builds, split: false, conflict: false, reserved: false,
     tags: [] as string[], version: "", files: {} as Record<string, string>,
     listBuilds: async () => builds,
+    failNextRead: new Map<string, number>(),
     beforeStart: async (): Promise<void> => {},
   };
   const { journal, values, kv, fire } = memoryJournal();
@@ -110,6 +111,11 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     }
     const path = new URL(url).pathname.replace("/client/v4/accounts/acc", "");
     const method = init.method ?? "GET";
+    if (method === "GET" && cloudflare.failNextRead.has(path)) {
+      const status = cloudflare.failNextRead.get(path)!;
+      cloudflare.failNextRead.delete(path);
+      return Response.json({ success: false }, { status });
+    }
     if (method !== "GET") writes.push(`${method} ${path}`);
     if (cloudflare.unavailableRepo && path.endsWith(cloudflare.unavailableRepo)) return absent();
     if (path === "/client/v4/user/tokens/verify") return ok({ id: "user-token" });

@@ -223,6 +223,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
       const source = job.sources.find(({ worker }) => worker === Worker)!;
       const live = await inspect(token, target, repo, unit);
       if (live.reserved) await uploadPlaceholder(token, target, Tag);
+      // Workers Builds needs main before we can connect it. Publish resumes this commit after Notation records the trigger.
       await stageSource(job, services, unit, source, live);
       return create(async () => {
         await createTrigger(token, target, Worker, Tag, RepoId, publicationSettings(Owner, source));

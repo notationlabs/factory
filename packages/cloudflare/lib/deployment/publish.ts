@@ -104,11 +104,11 @@ export const publish = async (job: Job, services: Services, unit: Unit, source: 
   }
   const intent = await stageSource(job, services, identity, source, live);
   if (!intent) return [];
-  const { nonce, timestamp, previous, ...attempt } = intent;
+  const { nonce, timestamp, previous, trigger: triggerAtPush, ...attempt } = intent;
   const build = { ...attempt, trigger };
   await journal({ op: "accept", build });
-  // Only the first push preceded its trigger. Never repeat an uncertain start. The watch can close an unclaimed attempt.
-  if (!attempt.trigger) {
+  // Only the first push precedes trigger creation. The watch owns retries once it accepts the commit.
+  if (!triggerAtPush) {
     try {
       await startBuild(token, target.accountId, trigger, attempt.commit);
     } catch (error) {

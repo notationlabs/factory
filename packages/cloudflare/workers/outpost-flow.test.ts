@@ -72,3 +72,20 @@ test("Cloudflare refusing a Worker reservation stops the deploy queue", async (t
   assert.match(hub.statuses[0]?.error ?? "", /403/);
   assert.equal(hub.outpost.pushes, 0);
 });
+
+
+test("a placeholder that takes time to appear is checked again before the first push", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const hub = await localHub(t);
+  hub.outpost.cloudflare.failNextRead.set(`/workers/scripts/${hub.outpost.worker}/deployments`, 404);
+
+  await hub.push("first");
+  assert.equal(hub.outpost.pushes, 0);
+  assert.equal(hub.statuses.length, 0);
+
+  t.mock.timers.tick(30_000);
+  await hub.fire();
+  assert.equal(hub.statuses[0]?.state, "deployed");
+  assert.equal(hub.outpost.pushes, 1);
+  assert.equal(hub.outpost.starts, 1);
+});

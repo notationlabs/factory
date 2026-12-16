@@ -16,7 +16,8 @@ export class CloudflareApiError extends Error {
 
   constructor(status: number, message: string, method?: string) {
     super(message);
-    if ([400, 401, 403, 404, 422].includes(status)) this.name = DeploymentRejected.code;
+    // A read can fail while a new version or credential propagates.
+    if (method && method !== "GET" && [400, 401, 403, 404, 422].includes(status)) this.name = DeploymentRejected.code;
     this.status = status;
     this.method = method;
   }

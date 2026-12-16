@@ -153,3 +153,32 @@ test("reporting queued cannot undo a start rejection received during delivery", 
   assert.ok(outpost.watch(build.commit)?.retryAt);
   assert.equal(await outpost.approve(), undefined);
 });
+
+
+const readFailures = [
+  ["Worker", "/workers/workers/:worker", 404],
+  ["Artifacts repo", "/artifacts/namespaces/hub-namespace/repos/:worker", 404],
+  ["deployments", "/workers/scripts/:worker/deployments", 404],
+  ["serving version", "/workers/scripts/:worker/versions/serving", 403],
+  ["placeholder", "/workers/scripts/:worker", 429],
+  ["placeholder", "/workers/scripts/:worker", 503],
+] as const;
+
+for (const [resource, path, status] of readFailures) {
+  test(`a ${status} reading the ${resource} after success leaves the watch for the next alarm`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const outpost = await localOutpost(t);
+    const { started: [build] } = await outpost.deploy();
+    await outpost.approve();
+    outpost.cloudflare.failNextRead.set(path.replace(":worker", build.worker), status);
+
+    await outpost.fire();
+
+    assert.equal(outpost.reports.length, 0);
+    assert.equal((await outpost.receipt())?.source?.hash, build.hash);
+    t.mock.timers.tick(30_000);
+    await outpost.fire();
+    assert.equal(outpost.reports[0]?.report.state, "success");
+    assert.equal(outpost.watch(build.commit), undefined);
+  });
+}

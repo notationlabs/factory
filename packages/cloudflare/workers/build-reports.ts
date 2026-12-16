@@ -45,50 +45,48 @@ export class BuildReports {
     for (const [key, build] of (await this.journal.storage.list()) as Map<string, Stored>) {
       if (key.startsWith(receiptPrefix)) continue;
       try {
+        if (build.terminal) {
+          await this.#finish(build, build.terminal);
+          continue;
+        }
         if (build.retryAt !== undefined) {
           if (Date.now() >= build.retryAt) await this.#retry(build);
           continue;
         }
         const next = await this.#poll(build);
-        await this.#serialize(async () => {
-          if (!next) await this.journal.storage.delete(key);
-          else if (await this.journal.storage.get(key)) await this.journal.storage.put(key, next);
+        if (next) await this.#serialize(async () => {
+          if (await this.journal.storage.get(key)) await this.journal.storage.put(key, next);
         });
       } catch (error) {
         console.error(JSON.stringify({ worker: build.worker, commit: build.commit, error: String(error) }));
-        if (Date.now() - build.since > GIVE_UP_MS) {
-          await this.#serialize(async () => {
-            // The POST may have failed after we saved its start during this poll.
-            const saved = await this.journal.storage.get(key) as Stored | undefined;
-            if (!saved || saved.starting) return;
-            await this.journal.failed(saved);
-            await this.journal.storage.delete(key);
-          });
-        }
       }
     }
     const keys = (await this.journal.storage.list()) as Map<string, unknown>;
     if ([...keys.keys()].some((k) => !k.startsWith(receiptPrefix))) await this.journal.storage.setAlarm(Date.now() + POLL_MS);
   }
 
-  /**
-   * Reports the build of `watched` once it runs and once it stops. Resolves
-   * to the build to keep watching, or `undefined` when it's done.
-   *
-   * A build that fails or is terminated is started again once, after
-   * RETRY_DELAY_MS, unless a newer source has been pushed since. Only a
-   * failure of the second build is reported as a failure.
-   */
-  async #poll(watched: Stored): Promise<Stored | undefined> {
+  // A router outage can outlast both the build and its timeout. Keep the result until the check is delivered.
+  async #finish(watched: Stored, terminal: NonNullable<Stored["terminal"]>) {
+    const key = watchKey(watched);
+    const saved = await this.#serialize(async () => {
+      if (!await this.journal.storage.get(key)) return false;
+      if (!watched.terminal) await this.journal.storage.put(key, { ...watched, terminal });
+      if (terminal.state !== "success") await this.journal.failed(watched);
+      return true;
+    });
+    if (!saved) return;
+    await this.#report(this.settings.router, watched, terminal);
+    await this.#serialize(() => this.journal.storage.delete(key));
+  }
+
+  async #poll(watched: Stored): Promise<Stored | void> {
     const { settings, token } = this;
     const builds = await buildsFor(token, settings.accountId, watched.tag);
     const build = builds.find((b) => matchesBuild(b, watched));
     const late = Date.now() - watched.since > GIVE_UP_MS;
     if (!build || build.status !== "stopped") {
       if (late) {
-        await this.#serialize(() => this.journal.failed(watched));
-        await this.#report(settings.router, watched, { state: "failure", summary: "The build didn't finish within 2 hours." });
-        return undefined;
+        return this.#finish(watched, { state: "failure", summary: "The build didn't finish within 2 hours." });
       }
       if (!build || watched.url) return watched;
       const url = buildUrl(settings.accountId, watched.worker, build.build_uuid);
@@ -96,16 +94,6 @@ export class BuildReports {
       return { ...watched, url };
     }
     const url = buildUrl(settings.accountId, watched.worker, build.build_uuid);
-    const retryable = build.build_outcome === "fail" || build.build_outcome === "terminated";
-    if (retryable && !watched.retried && (await this.journal.current(watched))) {
-      await this.#report(settings.router, watched, {
-        state: "in_progress",
-        url,
-        summary: `Workers Builds: ${build.build_outcome}. The deployer will start the build again in ${RETRY_DELAY_MS / 60_000} minutes.`,
-      });
-      return { ...watched, url, retryAt: Date.now() + RETRY_DELAY_MS };
-    }
-    const state = build.build_outcome === "success" ? "success" : build.build_outcome === "cancelled" ? "cancelled" : "failure";
     // Wrangler can publish the Worker before it finishes creating the application.
     const receipt = await this.journal.read(watched.worker);
     if (receipt?.pins?.trigger && !receipt.pins.appId && await this.journal.current(watched)) {
@@ -116,9 +104,14 @@ export class BuildReports {
         });
       });
     }
-    if (state !== "success") await this.#serialize(() => this.journal.failed(watched));
-    await this.#report(settings.router, watched, { state, url, summary: `Workers Builds: ${build.build_outcome ?? "no outcome"}.` });
-    return undefined;
+    const retryable = build.build_outcome === "fail" || build.build_outcome === "terminated";
+    if (retryable && !watched.retried && await this.journal.current(watched)) {
+      await this.#progress(watched, url,
+        `Workers Builds: ${build.build_outcome}. The deployer will start the build again in ${RETRY_DELAY_MS / 60_000} minutes.`);
+      return { ...watched, url, retryAt: Date.now() + RETRY_DELAY_MS };
+    }
+    const state = build.build_outcome === "success" ? "success" : build.build_outcome === "cancelled" ? "cancelled" : "failure";
+    return this.#finish(watched, { state, url, summary: `Workers Builds: ${build.build_outcome ?? "no outcome"}.` });
   }
 
   /**
@@ -128,14 +121,11 @@ export class BuildReports {
    */
   async #retry(watched: Stored) {
     const { settings, token } = this;
-    const superseded = async () => {
-      await this.#report(settings.router, watched, {
-        state: "failure",
-        ...(watched.url && { url: watched.url }),
-        summary: "The build failed, and a newer source is building.",
-      });
-      await this.#serialize(() => this.journal.storage.delete(watchKey(watched)));
-    };
+    const superseded = () => this.#finish(watched, {
+      state: "failure",
+      ...(watched.url && { url: watched.url }),
+      summary: "The build failed, and a newer source is building.",
+    });
     if (!watched.starting && !await this.journal.current(watched)) return superseded();
     if (watched.starting && (!watched.repoId || !watched.trigger)) {
       throw new Error(`Cannot verify the interrupted retry for ${watched.worker} without its repo and trigger IDs.`);
@@ -168,8 +158,12 @@ export class BuildReports {
     const url = buildUrl(settings.accountId, watched.worker, uuid);
     if (!await this.#serialize(() => this.journal.finishRetry(watched, uuid, url))) return;
     console.log(JSON.stringify({ worker: watched.worker, commit: watched.commit, retrying: uuid }));
-    // The build has started, so a failed report mustn't leave the watch to start another.
-    await this.#report(settings.router, watched, { state: "in_progress", url, summary: "Retrying after a failed build." }).catch(
+    await this.#progress(watched, url, "Retrying after a failed build.");
+  }
+
+  // A failed progress report mustn't delay or duplicate the retry.
+  async #progress(watched: Stored, url: string, summary: string) {
+    await this.#report(this.settings.router, watched, { state: "in_progress", url, summary }).catch(
       (error) => console.error(JSON.stringify({ worker: watched.worker, commit: watched.commit, error: String(error) })),
     );
   }

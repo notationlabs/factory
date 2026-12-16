@@ -8,6 +8,7 @@ export type Stored = WatchedBuild & {
   retryAt?: number;
   starting?: Start;
   retried?: boolean;
+  terminal?: { state: "success" | "failure" | "cancelled"; url?: string; summary: string };
 };
 
 export type BuildStorage = {

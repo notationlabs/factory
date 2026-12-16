@@ -403,9 +403,9 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
   }
   const builds: WatchedBuild[] = [];
   if (job.action === "deploy") {
-    for (const { worker } of job.sources) {
-      const { queued } = await journal({ op: "read", worker });
-      if (queued && queued.ref === job.ref) builds.push(queued);
+    for (const { worker, hash } of job.sources) {
+      const { queued, commit } = await journal({ op: "read", worker });
+      if (queued && queued.commit === commit && queued.hash === hash) builds.push(queued);
     }
   }
   if (job.action === "destroy" && (await runtime.state.values()).length) throw new Error(`Incomplete cleanup of ${repo}.`);

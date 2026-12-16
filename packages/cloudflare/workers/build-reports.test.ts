@@ -32,9 +32,9 @@ const fixture = async () => {
   const rpc: Journal = (operation) => serialize(() => journal.handle(operation));
   await rpc({ op: "reserve", intent });
   await rpc({ op: "accept", build });
-  const poller = new BuildReports(journal, settings, "test-token", "test-key", serialize);
+  const open = () => new BuildReports(journal, settings, "test-token", "test-key", serialize);
   const watch = () => values.get(key) as Stored | undefined;
-  return { rpc, poller, watch, storage: journal.storage };
+  return { rpc, open, poller: open(), watch, storage: journal.storage };
 };
 
 for (const status of ["running", "stopped"]) {
@@ -55,6 +55,33 @@ for (const status of ["running", "stopped"]) {
     assert.deepEqual(reports, [status === "running" ? "in_progress" : "success"]);
     assert.equal((await rpc({ op: "read", worker: build.worker })).queued, undefined);
     assert.equal(!!watch(), status === "running");
+  });
+}
+
+for (const outcome of ["success", "cancelled"]) {
+  test(`a ${outcome} result survives a router outage beyond the build timeout and a restart`, async (t) => {
+    const { rpc, open, storage, watch } = await fixture();
+    await storage.put(key, { ...watch(), since: 0 });
+    const reports: string[] = [];
+    let reads = 0;
+    t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+      if (url === `${settings.router}/builds`) {
+        reports.push(JSON.parse(String(init.body)).report.state);
+        return reports.length === 1 ? new Response("busy", { status: 503 }) : ok({});
+      }
+      reads++;
+      return ok([{ build_uuid: build.build, status: "stopped", build_outcome: outcome }]);
+    });
+    await open().alarm();
+    assert.equal(watch()?.terminal?.state, outcome);
+    assert.equal((await rpc({ op: "read", worker: build.worker })).hash, outcome === "success" ? build.hash : "");
+    await open().alarm();
+    assert.deepEqual(reports, [outcome, outcome]);
+    assert.equal(reads, 1);
+    assert.equal(watch(), undefined);
+    const receipt = await rpc({ op: "read", worker: build.worker });
+    assert.equal(receipt.queued, undefined);
+    assert.equal(receipt.hash, outcome === "success" ? build.hash : "");
   });
 }
 

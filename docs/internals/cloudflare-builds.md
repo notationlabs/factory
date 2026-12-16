@@ -64,7 +64,9 @@ The first push precedes trigger creation, so the deployer starts its build expli
 
 `BuildWatch` commits the watch, current hash and alarm together. It polls every 30 seconds for up to two hours and signs progress and terminal reports to `/builds`. The watch follows an explicit build UUID or the pushed commit. After a failure or termination it waits two minutes and retries once if the same source is still current. Terminal failure clears only that attempt's hash. A new attempt gets a fresh commit even for identical files.
 
-The router uses a separate `RepoSync` object for each container to write the build log and code host check in order. The router acknowledges the Artifacts commit only after it records the build. If a container finishes while the deployer is still starting another container, the router keeps the result instead of posting `queued` again.
+The router uses a separate `RepoSync` object for each container to write the build log and code host check in order. The router acknowledges the Artifacts commit only after it records the build. If a container finishes while the deployer is still starting another container, the router keeps the result instead of posting `queued` again. An unacknowledged build keeps the original code host commit even if a later sync reads the same files at a newer commit.
+
+`BuildWatch` saves a final result before sending it. If the router is unavailable, the next alarm retries delivery of that result. A reporting outage cannot turn a successful build into a failed build or clear its source hash.
 
 ## Cleanup and idle sleep
 

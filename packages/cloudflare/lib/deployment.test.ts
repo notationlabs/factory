@@ -739,15 +739,25 @@ test("a retry refuses a replacement application before starting any build", asyn
   const f = await fixture(t);
   await f.deploy();
   f.live.app = f.live.built = true;
-  await f.deploy();
   f.live.builds[0]!.build_outcome = "fail";
   await f.poller.alarm();
+  assert.equal((await f.journal.read(f.unit.worker))?.pins?.appId, "app");
   const now = Date.now() + 120_001;
   t.mock.method(Date, "now", () => now);
   f.live.appRecord.id = "other";
   await f.poller.alarm();
   assert.equal(f.events.filter((event) => event.endsWith("/trigger/builds")).length, 1);
   assert.equal(f.live.builds.length, 1);
+});
+
+test("an unacknowledged build keeps its original ref when unchanged source arrives on a new commit", async (t) => {
+  const f = await fixture(t);
+  const [first] = (await f.deploy()).started;
+  const again = () => f.run({ action: "deploy", repo, target, sources: [f.unit], ref: "later" });
+  assert.deepEqual((await again()).started, [first]);
+  await f.journal.handle({ op: "reported", worker: first!.worker, commit: first!.commit });
+  assert.deepEqual((await again()).started, []);
+  assert.equal(f.events.filter((event) => event === "push").length, 1);
 });
 
 test("success before the deployment reply prevents a stale queued acknowledgement", async (t) => {

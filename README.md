@@ -79,3 +79,7 @@ new Trigger("mention", {
 ```
 
 `Connection.get("gh")` refers to the hub's connection by name. Every group in an outpost writes to one config resource, and the hub's deployer evaluates and applies it per repository. See the [Quickstart](docs/core/quickstart.md) to deploy your first hub and outpost.
+
+## Tests
+
+Run `pnpm test` locally. The [live Cloudflare tests](docs/internals/cloudflare-builds.md#test-on-cloudflare) use a test account and create billable resources. See the guide for credentials, Docker requirements and cleanup.

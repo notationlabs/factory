@@ -9,8 +9,10 @@ import { cloudflare, cloudflareOrNone } from "../../lib/deployment/cloudflare-ap
 
 export const testName = () => `fx-e2e-${randomBytes(8).toString("hex")}`;
 
-export const credentials = (file?: string) => {
-  const env = file ? parseEnv(readFileSync(file, "utf8")) : process.env;
+export const credentials = (files: string[] = []) => {
+  const env: NodeJS.ProcessEnv = files.length
+    ? Object.assign(Object.create(null), ...files.map((file) => parseEnv(readFileSync(file, "utf8"))))
+    : process.env;
   const accountId = env.CLOUDFLARE_ACCOUNT_ID;
   const token = env.CLOUDFLARE_API_TOKEN;
   if (!accountId || !/^[a-f0-9]{32}$/.test(accountId) || !token) {
@@ -20,7 +22,9 @@ export const credentials = (file?: string) => {
   recordSecretValue(accountId);
   process.env.CLOUDFLARE_ACCOUNT_ID = accountId;
   process.env.CLOUDFLARE_API_TOKEN = token;
-  return { accountId, token };
+  const buildsToken = env.CLOUDFLARE_BUILDS_TOKEN;
+  if (buildsToken) recordSecretValue(buildsToken);
+  return { accountId, token, buildsToken };
 };
 
 export type Account = ReturnType<typeof credentials>;
@@ -37,8 +41,8 @@ export const waitFor = async <T>(what: string, check: () => Promise<T | false>, 
   }
 };
 
-type Worker = { id: string; name: string; subdomain: { enabled: boolean; url: string } };
-type Version = { id: string; resources: { bindings: { name: string; namespace_id?: string }[] } };
+type Worker = { id: string; name: string; subdomain: { enabled: boolean; previews_enabled: boolean; url: string } };
+type Version = { id: string };
 
 export const workerFixture = async ({ accountId, token }: Account, name: string, enabled = false) => {
   assert.match(name, /^fx-e2e-[a-f0-9]{16}(-[a-f0-9]{12})?$/);
@@ -52,6 +56,7 @@ export const workerFixture = async ({ accountId, token }: Account, name: string,
     const current = await read();
     assert.equal(current?.id, reserved.id);
     assert.equal(current?.name, name);
+    return current;
   };
   return {
     id: reserved.id,
@@ -66,7 +71,9 @@ export const workerFixture = async ({ accountId, token }: Account, name: string,
     },
     versions: () => cloudflare<Version[]>(token, "GET", `${path}/versions`),
     async deploy(files: Record<string, string>, options: Record<string, unknown>) {
-      await verify();
+      const current = await verify();
+      assert.equal(current.subdomain.enabled, enabled);
+      assert.equal(current.subdomain.previews_enabled, false);
       return cloudflare<Version>(token, "POST", `${path}/versions?deploy=true`, {
         compatibility_date: COMPATIBILITY_DATE,
         compatibility_flags: ["nodejs_compat", "global_fetch_strictly_public"],

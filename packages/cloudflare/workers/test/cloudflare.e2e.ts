@@ -14,6 +14,7 @@ import { ArtifactsNamespace } from "../../resources/artifacts.ts";
 import {
   type Account, credentials, durableObject, live, redact, secret, testName, waitFor, waitForAuth, workerFixture,
 } from "./cloudflare.ts";
+import { checkBuildsAccess, workersBuild } from "./builds.ts";
 import { startDeployer } from "./container.ts";
 import { withImage } from "./image.ts";
 import { stateModules } from "./workerd.ts";
@@ -208,24 +209,33 @@ const interruptedDeployment = async (t: TestContext, account: Account) => withIm
           }
         }
       }
+      // A corrected sync can drop the interrupted container while keeping the repo managed.
+      assert.deepEqual(await request("/clear"), []);
+      assert.deepEqual(await request("/repos"), [repo]);
+      await waitFor("the interrupted repo to disappear", async () => !await read());
+      assert.deepEqual(await receipt(), { hash: "" });
+      assert.deepEqual(await records(), []);
     } catch (error) {
       t.diagnostic(redact(error).message);
       throw error;
     } finally {
       await request("/remove");
     }
-    await waitFor("the interrupted repo to disappear", async () => !await read());
-    assert.deepEqual(await receipt(), { hash: "" });
+    assert.deepEqual(await request("/repos"), []);
     assert.deepEqual(await records(), []);
   });
 });
 
 if (import.meta.main) {
   const { values } = parseArgs({
-    options: { live: { type: "boolean" }, "env-file": { type: "string" }, container: { type: "boolean" } },
+    options: {
+      live: { type: "boolean" }, "env-file": { type: "string", multiple: true },
+      container: { type: "boolean" }, builds: { type: "boolean" },
+    },
   });
   if (!values.live) throw new Error("Use pnpm test:cloudflare to run the live Cloudflare tests.");
   const account = credentials(values["env-file"]);
+  const userToken = values.builds ? await checkBuildsAccess(account).catch((error) => { throw redact(error); }) : undefined;
   const run = (name: string, scenario: typeof artifactsAndWorker) => test(name, async (t) => {
     try {
       await scenario(t, account);
@@ -235,4 +245,8 @@ if (import.meta.main) {
   });
   run("Cloudflare persists Notation state, accepts repeatable Git pushes and preserves a Worker with a different ID", artifactsAndWorker);
   if (values.container) run("The private Node Container refuses an unowned Worker and recovers the interrupted repo", interruptedDeployment);
+  if (userToken) run("Adoption preserves the placeholder and a retried handoff produces one build and a signed report", async (t, account) => {
+    await withImage(account, (image) => withNamespace(account, t, (target, state) =>
+      workersBuild(account, target, state, image, repo, userToken)));
+  });
 }

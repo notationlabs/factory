@@ -51,38 +51,45 @@ const build = async (repository: string) => {
   }
 };
 
+// Both Notation and Wrangler leave pushed tags behind. Never run registry-wide garbage collection.
+export const removeImage = async (account: Account, repository: string, tag: string, image: string) => {
+  const [path, digest] = image.split("@");
+  assert.match(digest, /^sha256:[0-9a-f]{64}$/);
+  assert.match(tag, /^([0-9a-f]{8}|[0-9a-f]{32})$/);
+  assert.match(repository, /^fx-e2e-[a-f0-9]{16}(-[a-f0-9]{12})?$/);
+  const { password, account_id } = await cloudflare<{ password: string; account_id: string }>(
+    account.token, "POST", `/accounts/${account.accountId}/containers/registries/${registry}/credentials`,
+    { expiration_minutes: 15, permissions: ["push", "pull"] },
+  );
+  assert.ok(path === `${registry}/${account_id}/${repository}`);
+  const manifest = async (ref: string, method = "HEAD") => {
+    const response = await fetch(`https://${registry}/v2/${account_id}/${repository}/manifests/${ref}`, {
+      method, redirect: "error", signal: AbortSignal.timeout(30_000),
+      headers: {
+        Authorization: `Basic ${Buffer.from(`v1:${password}`).toString("base64")}`,
+        Accept: "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json",
+      },
+    });
+    if (method === "HEAD" && response.status === 404) return;
+    assert.ok(response.ok, `${method} ${repository} manifest failed (${response.status}).`);
+    return response.headers.get("Docker-Content-Digest");
+  };
+  assert.equal(await manifest(tag), digest);
+  await manifest(tag, "DELETE");
+  await waitFor(`deletion of ${repository}`, async () => await manifest(tag) === undefined && await manifest(digest) === undefined, 300_000);
+};
+
 export const withImage = async (account: Account, run: (image: string) => Promise<void>) => {
   const repository = testName();
   const { image, tag } = await build(repository);
   const [path, digest] = image.split("@");
   assert.match(digest, /^sha256:[0-9a-f]{64}$/);
-  assert.match(tag, /^[0-9a-f]{32}$/);
   assert.match(path, /^registry\.cloudflare\.com\/[a-f0-9]{32}\/fx-e2e-[a-f0-9]{16}$/);
   assert.equal(path.split("/").at(-1), repository);
   try {
     await run(image);
   } finally {
-    // ContainerImage leaves the tag in the registry. Delete only our tag, after matching its digest.
-    const { password, account_id } = await cloudflare<{ password: string; account_id: string }>(
-      account.token, "POST", `/accounts/${account.accountId}/containers/registries/${registry}/credentials`,
-      { expiration_minutes: 15, permissions: ["push", "pull"] },
-    );
-    assert.ok(path === `${registry}/${account_id}/${repository}`);
-    const manifest = async (ref: string, method = "HEAD") => {
-      const response = await fetch(`https://${registry}/v2/${account_id}/${repository}/manifests/${ref}`, {
-        method, redirect: "error", signal: AbortSignal.timeout(30_000),
-        headers: {
-          Authorization: `Basic ${Buffer.from(`v1:${password}`).toString("base64")}`,
-          Accept: "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json",
-        },
-      });
-      if (method === "HEAD" && response.status === 404) return;
-      assert.ok(response.ok, `${method} ${repository} manifest failed (${response.status}).`);
-      return response.headers.get("Docker-Content-Digest");
-    };
-    assert.equal(await manifest(tag), digest);
-    await manifest(tag, "DELETE");
-    await waitFor(`deletion of ${repository}`, async () => await manifest(tag) === undefined && await manifest(digest) === undefined, 300_000);
+    await removeImage(account, repository, tag, image);
     execFileSync("docker", ["image", "rm", `${path}:${tag}`], { stdio: "ignore" });
   }
 };

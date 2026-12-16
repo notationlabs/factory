@@ -22,19 +22,23 @@ export const listen = async (t: TestContext, server: Server) => {
   return `http://127.0.0.1:${address.port}`;
 };
 
-export const stateModules = async () => {
+export const workerModule = async (file: string) => {
   const bundle = await rolldown({
-    input: join(import.meta.dirname, "../outpost-state.ts"), platform: "neutral", tsconfig: false,
+    input: join(import.meta.dirname, file), platform: "neutral", tsconfig: false,
     external: [/^cloudflare:/, /^node:/], resolve: { conditionNames: ["workerd", "worker", "import", "default"] },
   });
   const { output } = await bundle.generate({ format: "esm", codeSplitting: false });
   await bundle.close();
+  return output[0].code;
+};
+
+export const stateModules = async () => {
   return {
     "entry.mjs": `import state, {OutpostState} from './state.mjs';
         export {OutpostState}; export default {fetch(request, env) {
           return state.fetch(request, {STATE_DO:env.STATE_DO, STATE_TOKEN:{get:async()=>env.TEST_TOKEN}});
         }}`,
-    "state.mjs": output[0].code,
+    "state.mjs": await workerModule("../outpost-state.ts"),
   };
 };
 

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { signBuildReport } from "@notation/factory/router";
 import { cloudflare, CloudflareApiError, cloudflareOrNone } from "../../lib/deployment/cloudflare-api.ts";
 import { outpostWorkerName, type Target } from "../../lib/deployment/protocol.ts";
 import { type Account, durableObject, live, secret, testName, waitFor, waitForAuth, workerFixture } from "./cloudflare.ts";
-import { deployerCode } from "./workerd.ts";
+import { deployerCode, workerModule } from "./workerd.ts";
 
 type Application = { id: string; name: string; durable_objects: { namespace_id: string }; configuration: { image: string } };
 
@@ -50,10 +51,12 @@ const text = (name: string, text: string) => ({ type: "plain_text", name, text }
 
 export const startDeployer = async (
   cleanup: AsyncDisposableStack, account: Account, target: Target, state: { token: string; url: string }, image: string, repo: string,
+  builds?: { token: string; hash: string },
 ) => {
   const { accountId, token } = account;
   const worker = await outpostWorkerName(target, repo, "dev");
   const control = crypto.randomUUID();
+  const root = crypto.randomUUID();
   const title = testName();
   const kv = `/accounts/${accountId}/storage/kv/namespaces`;
   const created = await cloudflare<{ id: string; title: string }>(token, "POST", kv, { title });
@@ -78,7 +81,9 @@ export const startDeployer = async (
       { type: "kv_namespace", name: "FACTORY_KV", namespace_id: created.id },
       { type: "json", name: "ACCOUNTS", json: {} },
       text("OUTPOST_SETTINGS_KEY", "settings"), text("OUTPOST_STATE_URL", state.url), text("REPO", repo), text("WORKER", worker),
-      secret("STATE_TOKEN", state.token), secret("CONTROL", control), secret("BUILDS_TOKEN", token),
+      secret("STATE_TOKEN", state.token), secret("CONTROL", control), secret("ROOT", root),
+      secret("BUILDS_TOKEN", builds ? builds.token : token), text("PREFIX", target.prefix),
+      ...(builds ? [text("LEGACY_HASH", builds.hash)] : []),
     ],
   });
   const serving = await cloudflare<{ resources: { bindings: { name: string; namespace_id?: string }[] } }>(
@@ -91,19 +96,44 @@ export const startDeployer = async (
   cleanup.defer(gateway.remove);
   const url = await gateway.url();
   await cloudflare(token, "PUT", `${path}/values/settings`, { ...target, router: url, sleepAfter: "30s", maxInstances: 1 });
-  await gateway.deploy({ "entry.mjs": fixture("./gateway.mjs") }, {
-    bindings: [secret("CONTROL", control), { type: "service", name: "DEPLOYER", service: deployer.name }],
+  await gateway.deploy({ "entry.mjs": await workerModule("./gateway.mjs") }, {
+    bindings: [
+      secret("CONTROL", control), secret("ROOT", root), text("REPO", repo),
+      { type: "service", name: "DEPLOYER", service: deployer.name },
+      { type: "kv_namespace", name: "FACTORY_KV", namespace_id: created.id },
+    ],
   });
   await waitForAuth(url);
-  const send = (path: string) => fetch(url + path, {
-    method: "POST", headers: { authorization: `Bearer ${control}` }, redirect: "error", signal: AbortSignal.timeout(300_000),
+  // On a new workers.dev hostname a different edge can still serve Cloudflare's unassigned-host page.
+  const post = (path: string, body?: unknown) => waitFor("the gateway route", async () => {
+    const response = await fetch(url + path, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(300_000),
+      headers: path === "/builds" ? { "content-type": "application/json" } : { authorization: `Bearer ${control}` },
+      body: JSON.stringify(body),
+    });
+    if (response.status === 404 && response.headers.get("content-type")?.includes("text/html")) {
+      const html = await response.text();
+      if (html.includes("<title>Page not found</title>") && html.includes("workers.cloudflare.com/favicon")) return false;
+      throw new Error(`Unexpected HTML on ${path}.`);
+    }
+    return response;
   });
+
+  const report = { repo, container: "dev", ref: "probe", state: "in_progress", expires: Date.now() + 300_000 } as const;
+  const signature = await signBuildReport(root, report);
+  const invalid = await post("/builds", { report: { ...report, ref: "changed" }, signature });
+  assert.equal(invalid.status, 401, "The gateway must reject an altered report.");
+  const valid = await post("/builds", { report, signature });
+  assert.equal(valid.status, 200, "The gateway must accept a signed report.");
+  assert.equal(await valid.text(), "ok");
   const request = async <T>(path: string) => {
-    const response = await send(path);
+    const response = await post(path);
     if (!response.ok) throw new Error(`${path} failed (${response.status}) ${(await response.text()).slice(0, 1500)}`);
     return await response.json() as T;
   };
   await waitFor("KV settings", () => request<boolean>("/ready"));
-  assert.equal((await send("/private")).status, 404);
+  const denied = await post("/private");
+  assert.equal(denied.status, 404);
+  assert.equal(await denied.text(), "not found");
   return { worker, request };
 };

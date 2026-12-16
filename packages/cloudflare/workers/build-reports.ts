@@ -1,8 +1,7 @@
 import { type BuildReport, signBuildReport } from "@notation/factory/router";
-import { getRepo } from "../lib/deployment/artifacts.ts";
-import { buildsFor, recoverStart, startBuild, triggerFor } from "../lib/deployment/builds.ts";
-import { inspect } from "../lib/deployment/ownership.ts";
-import { BuildJournal, POLL_MS, receiptPrefix, type Stored } from "./build-journal.ts";
+import { buildsFor, recoverStart, startBuild, startRejected } from "../lib/deployment/builds.ts";
+import { inspect, requireComplete } from "../lib/deployment/ownership.ts";
+import { BuildJournal, POLL_MS, receiptPrefix, type Stored, watchKey } from "./build-journal.ts";
 import type { OutpostSettings } from "./outpost-settings.ts";
 
 /** How long a build may take to start and finish before the deployer stops watching it. */
@@ -46,6 +45,10 @@ export class BuildReports {
     for (const [key, build] of (await this.journal.storage.list()) as Map<string, Stored>) {
       if (key.startsWith(receiptPrefix)) continue;
       try {
+        if (build.retryAt !== undefined) {
+          if (Date.now() >= build.retryAt) await this.#retry(build);
+          continue;
+        }
         const next = await this.#poll(build);
         await this.#serialize(async () => {
           if (!next) await this.journal.storage.delete(key);
@@ -78,10 +81,6 @@ export class BuildReports {
    */
   async #poll(watched: Stored): Promise<Stored | undefined> {
     const { settings, token } = this;
-    if (watched.retryAt !== undefined) {
-      if (Date.now() < watched.retryAt) return watched;
-      return this.#retry(watched);
-    }
     const builds = await buildsFor(token, settings.accountId, watched.tag);
     const build = builds.find((b) =>
       watched.build ? b.build_uuid === watched.build : b.build_trigger_metadata?.commit_hash === watched.commit,
@@ -129,7 +128,7 @@ export class BuildReports {
    * If a newer source was pushed in the meantime, its own build is already
    * running, so this reports the failure instead.
    */
-  async #retry(watched: Stored): Promise<Stored | undefined> {
+  async #retry(watched: Stored) {
     const { settings, token } = this;
     const superseded = async () => {
       await this.#report(settings.router, watched, {
@@ -137,18 +136,19 @@ export class BuildReports {
         ...(watched.url && { url: watched.url }),
         summary: "The build failed, and a newer source is building.",
       });
-      return undefined;
+      await this.#serialize(() => this.journal.storage.delete(watchKey(watched)));
     };
     if (!watched.starting && !await this.journal.current(watched)) return superseded();
     if (watched.starting && (!watched.repoId || !watched.trigger)) {
       throw new Error(`Cannot verify the interrupted retry for ${watched.worker} without its repo and trigger IDs.`);
     }
     const { accountId } = settings;
-    const repoId = (await getRepo(token, accountId, settings.namespace, watched.worker))?.id;
-    if (watched.repoId && watched.repoId !== repoId) throw new Error(`The repo for ${watched.worker} changed.`);
-    const trigger = repoId && await triggerFor(token, settings, watched.worker, watched.tag, repoId);
-    if (!repoId || !trigger || (watched.trigger && watched.trigger !== trigger)) {
-      throw new Error(`Cannot verify the trigger for ${watched.worker}.`);
+    const pins = (await this.journal.read(watched.worker))?.pins;
+    const live = requireComplete(watched.worker, await inspect(token, settings, watched.repo, { ...pins, ...watched }));
+    const { trigger, artifact: { id: repoId } } = live;
+    if ((pins?.appId && !live.appId) || (pins?.tag && pins.tag !== live.tag) ||
+      (pins?.trigger && pins.trigger !== trigger) || (pins?.repoId && pins.repoId !== repoId)) {
+      throw new Error(`Cannot verify the retry target for ${watched.worker}.`);
     }
     const builds = await buildsFor(token, accountId, watched.tag);
     let uuid: string;
@@ -157,17 +157,23 @@ export class BuildReports {
     } else {
       const starting = { since: Date.now(), before: builds.map((build) => build.build_uuid) };
       if (!await this.#serialize(() => this.journal.beginRetry({ ...watched, repoId, trigger, starting }))) return superseded();
-      uuid = await startBuild(token, accountId, trigger, watched.commit) ??
-        recoverStart(await buildsFor(token, accountId, watched.tag), starting, trigger, watched.commit);
+      let started: string | undefined;
+      try {
+        started = await startBuild(token, accountId, trigger, watched.commit);
+      } catch (error) {
+        if (!startRejected(error)) throw error;
+        await this.#serialize(() => this.journal.finishRetry(watched));
+        return;
+      }
+      uuid = started ?? recoverStart(await buildsFor(token, accountId, watched.tag), starting, trigger, watched.commit);
     }
     const url = buildUrl(settings.accountId, watched.worker, uuid);
+    if (!await this.#serialize(() => this.journal.finishRetry(watched, uuid, url))) return;
     console.log(JSON.stringify({ worker: watched.worker, commit: watched.commit, retrying: uuid }));
     // The build has started, so a failed report mustn't leave the watch to start another.
     await this.#report(settings.router, watched, { state: "in_progress", url, summary: "Retrying after a failed build." }).catch(
       (error) => console.error(JSON.stringify({ worker: watched.worker, commit: watched.commit, error: String(error) })),
     );
-    const { retryAt: _, starting: __, ...rest } = watched;
-    return { ...rest, repoId, trigger, build: uuid, url, retried: true, since: Date.now() };
   }
 
   async #report(router: string, watched: Stored, fields: Pick<BuildReport, "state" | "url" | "summary">) {

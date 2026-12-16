@@ -1,5 +1,4 @@
-import { buildsFor, createTrigger, recoverStart, startBuild } from "./builds.ts";
-import { CloudflareApiError } from "./cloudflare-api.ts";
+import { buildsFor, createTrigger, recoverStart, startBuild, startRejected } from "./builds.ts";
 import type { Intent, Journal, Source, Target, WatchedBuild } from "./protocol.ts";
 import type { GitRemote } from "./source-commit.ts";
 
@@ -46,7 +45,7 @@ export const publish = async (params: Publish) => {
         try {
           build.build = await startBuild(token, target.accountId, trigger, intent.commit);
         } catch (error) {
-          if (error instanceof CloudflareApiError && [400, 401, 403, 404, 422].includes(error.status)) {
+          if (startRejected(error)) {
             await journal({ op: "reserve", intent: { ...intent, trigger } });
           }
           throw error;

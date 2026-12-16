@@ -86,6 +86,7 @@ Every repair requires `repo`, `container`, `worker` and `repoId`. Choose the ope
 | `trigger` | `tag`, `trigger`, `commit` | Factory created this trigger but lost the response before starting the build. |
 | `started` | `tag`, `trigger`, `commit`, `build` | Workers Builds accepted the initial request with this UUID. Factory watches it without starting another build. |
 | `not-started` | `tag`, `trigger`, `commit` | Cloudflare never accepted the initial start. Allow for delayed visibility before confirming. |
+| `retry-started` | `tag`, `trigger`, `commit`, `build` | Cloudflare accepted the delayed retry. Confirm the retry's UUID after checking its trigger, branch, commit and start time. The original build UUID is invalid here. |
 | `retry-not-started` | `tag`, `trigger`, `commit` | Cloudflare never accepted the delayed retry. Wait at least five minutes. Factory reports the original failure. |
 | `application` | `tag`, `trigger`, `appId`, `namespaceId` | The first build created this application before Factory could record its ID. The namespace matches the serving Worker's `OUTPOSTS` binding. |
 

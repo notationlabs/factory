@@ -216,7 +216,8 @@ const fixture = async (t: TestContext, state?: { url: string; token: InstanceTyp
     const linked = { ...unit, tag: live.tag, trigger: trigger.trigger_uuid };
     const repair: Repair = kind === "repo" ? { kind, ...unit } : kind === "worker" ? { kind, ...unit, tag: live.tag } :
       kind === "application" ? { kind, ...linked, appId: app.id, namespaceId: "do" } :
-      kind === "started" ? { kind, ...linked, commit, build: "build-0" } : { kind, ...linked, commit };
+      kind === "retry-started" || kind === "started" ?
+        { kind, ...linked, commit, build: kind === "started" ? "build-0" : "build-1" } : { kind, ...linked, commit };
     return run({ action: "repair", repo, target, repair });
   };
   return { events, live, existing, adopt, deploy, destroy, run, repair, journal, values, unit, databasePath, alarm: () => alarm, reports, poller };
@@ -634,6 +635,63 @@ test("a delayed start with no response blocks both cleanup and a new push", asyn
   await f.poller.alarm();
   assert.equal(f.reports.at(-1)?.report.state, "failure");
   assert.deepEqual((await f.destroy()).state, []);
+});
+
+test("an operator can resolve a lost retry response to a verified build without starting another", async (t) => {
+  const f = await fixture(t);
+  const first = (await f.deploy()).started[0]!;
+  const key = `${first.worker}/${first.commit}`;
+  f.live.builds[0]!.build_outcome = "fail";
+  await f.poller.alarm();
+  const now = Date.now() + 120_001;
+  t.mock.method(Date, "now", () => now);
+  f.live.interrupt = "after start";
+  await f.poller.alarm();
+  const retry = f.live.builds[1]!;
+  retry.created_on = new Date(now).toISOString();
+  f.live.builds.push({ ...retry, build_uuid: "another" });
+  await f.poller.alarm();
+  assert.ok((f.values.get(key) as Stored).starting);
+  retry.build_trigger_metadata = { commit_hash: "other" };
+  await assert.rejects(f.repair("retry-started"));
+  retry.build_trigger_metadata = { commit_hash: first.commit };
+  await f.repair("retry-started");
+  await assert.rejects(f.repair("retry-started"));
+  assert.equal((f.values.get(key) as Stored).build, "build-1");
+  await f.poller.alarm();
+  assert.equal(f.reports.at(-1)?.report.state, "success");
+  assert.equal(f.values.has(key), false);
+  assert.equal(f.events.filter((event) => event.endsWith("/trigger/builds")).length, 2);
+});
+
+test("a rejected retry reports the original failure and unlocks a corrected deployment", async (t) => {
+  const f = await fixture(t);
+  const first = (await f.deploy()).started[0]!;
+  f.live.builds[0]!.build_outcome = "terminated";
+  await f.poller.alarm();
+  const now = Date.now() + 120_001;
+  t.mock.method(Date, "now", () => now);
+  f.live.interrupt = "reject";
+  await f.poller.alarm();
+  await f.poller.alarm();
+  assert.equal(f.reports.at(-1)?.report.state, "failure");
+  assert.equal(f.events.filter((event) => event.endsWith("/trigger/builds")).length, 2);
+  assert.notEqual((await f.deploy()).started[0]?.commit, first.commit);
+});
+
+test("a retry refuses a replacement application before starting any build", async (t) => {
+  const f = await fixture(t);
+  await f.deploy();
+  f.live.app = f.live.built = true;
+  await f.deploy();
+  f.live.builds[0]!.build_outcome = "fail";
+  await f.poller.alarm();
+  const now = Date.now() + 120_001;
+  t.mock.method(Date, "now", () => now);
+  f.live.appRecord.id = "other";
+  await f.poller.alarm();
+  assert.equal(f.events.filter((event) => event.endsWith("/trigger/builds")).length, 1);
+  assert.equal(f.live.builds.length, 1);
 });
 
 test("success before the deployment reply prevents a stale queued acknowledgement", async (t) => {

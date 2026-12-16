@@ -70,7 +70,7 @@ The deployer records the Artifacts repo ID, the reserved Worker tag before uploa
 
 Wrangler can publish the Worker before creating its application. Factory records the `OUTPOSTS` namespace and the application ID as each becomes visible. Removal never claims a newly discovered application. It checks the saved IDs, the serving Worker's bindings and the linked trigger before deleting anything.
 
-An unresolved retry blocks new pushes and deletion even after the normal watch timeout. If Cloudflare's history leaves the outcome unclear, [confirm the operation from the hub](../core/cloudflare.md#recovering-an-interrupted-build).
+Before retrying, Factory verifies the serving Worker and its recorded resources again. It records the retry UUID before reporting progress. If Cloudflare rejects the retry, Factory reports the original failure. An unresolved retry blocks new pushes and deletion even after the normal watch timeout. If Cloudflare's history leaves several possible retries, [confirm the correct UUID from the hub](../core/cloudflare.md#recovering-an-interrupted-build).
 
 For a blocked repo removal, `RepoSync` records the error in the deploy log and retries up to 12 times. The wait starts at 30 seconds and doubles up to 15 minutes. Other repos can deploy during that wait. Before removal, the router checks the allow list and skips deletion if the hub can read and serve the repo again.
 

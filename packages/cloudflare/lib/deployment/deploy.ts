@@ -204,9 +204,15 @@ const repair = async (job: Extract<Deployment, { action: "repair" }>, services: 
   if (!commit || head !== commit || !tag || live.tag !== tag || !trigger || live.trigger !== trigger) {
     throw new Error(`The live publication for ${worker} differs.`);
   }
-  if (request.kind === "retry-not-started") {
+  if (request.kind === "retry-not-started" || request.kind === "retry-started") {
     const builds = await buildsFor(token, target.accountId, tag);
-    await journal({ op: "cancelRetry", worker, commit, tag, trigger, repoId, builds: builds.map((b) => b.build_uuid) });
+    if (request.kind === "retry-started") {
+      const matches = builds.filter((build) => build.build_uuid === request.build);
+      if (matches.length !== 1) throw new Error(`Cannot verify retry for ${worker}.`);
+      await journal({ op: "confirmRetry", worker, commit, tag, trigger, repoId, build: matches[0]! });
+    } else {
+      await journal({ op: "cancelRetry", worker, commit, tag, trigger, repoId, builds: builds.map((b) => b.build_uuid) });
+    }
     return;
   }
   const pending = saved.pending;

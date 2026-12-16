@@ -1,4 +1,5 @@
 import { type JournalOperation, type Receipt, type Start, type WatchedBuild, sourceKey } from "../lib/deployment/protocol.ts";
+import { recoverStart } from "../lib/deployment/builds.ts";
 import type { KVNamespace } from "./types.ts";
 
 export type Stored = WatchedBuild & {
@@ -61,12 +62,28 @@ export class BuildJournal {
   }
 
   async beginRetry(build: Stored) {
-    if (!await this.current(build) || !await this.storage.get(watchKey(build))) return false;
+    const watch = await this.storage.get(watchKey(build)) as Stored | undefined;
+    if (!watch || watch.starting || watch.retried || !await this.current(build)) return false;
     const pins = (await this.read(build.worker))?.pins;
     if (pins && (pins.repoId !== build.repoId || pins.tag !== build.tag || pins.trigger !== build.trigger)) {
       throw new Error(`The retry target for ${build.worker} changed.`);
     }
     await this.storage.put(watchKey(build), build);
+    return true;
+  }
+
+  /** An operator can resolve the start while an alarm waits for Cloudflare. Only the first result applies. */
+  async finishRetry(build: Stored, uuid?: string, retryUrl?: string) {
+    const name = watchKey(build);
+    const watch = await this.storage.get(name) as Stored | undefined;
+    if (!watch?.starting) return false;
+    const { starting, retryAt, url, ...rest } = watch;
+    const next = { ...rest, retried: true, ...(uuid ? { build: uuid, since: Date.now(), url: retryUrl } : { url }) };
+    const alarm = await this.storage.getAlarm();
+    await Promise.all([
+      this.storage.put(name, next),
+      alarm === null && this.storage.setAlarm(Date.now() + POLL_MS),
+    ]);
     return true;
   }
 
@@ -99,17 +116,22 @@ export class BuildJournal {
         await this.storage.put(record, next);
         return next;
       }
+      case "confirmRetry":
       case "cancelRetry": {
         const name = `${worker}/${operation.commit}`;
         const watch = await this.storage.get(name) as Stored | undefined;
         if (!watch?.starting || watch.trigger !== operation.trigger || watch.repoId !== operation.repoId ||
-          watch.tag !== operation.tag || Date.now() - watch.starting.since < 300_000 ||
-          operation.builds.some((id) => !watch.starting!.before.includes(id))) {
-          throw new Error(`Cannot rule out a retry for ${worker}.`);
+          watch.tag !== operation.tag || !await this.current(watch)) {
+          throw new Error(`Cannot verify the interrupted retry for ${worker}.`);
         }
-        // The next poll reports the original failure without issuing another POST.
-        const { starting, retryAt, ...rest } = watch;
-        await this.storage.put(name, { ...rest, retried: true });
+        if (operation.op === "confirmRetry") {
+          const uuid = recoverStart([operation.build], watch.starting, operation.trigger, operation.commit);
+          await this.finishRetry(watch, uuid);
+        } else if (Date.now() - watch.starting.since < 300_000 || operation.builds.some((id) => !watch.starting!.before.includes(id))) {
+          throw new Error(`Cannot rule out a retry for ${worker}.`);
+        } else {
+          await this.finishRetry(watch);
+        }
         return receipt;
       }
       case "cancel": {

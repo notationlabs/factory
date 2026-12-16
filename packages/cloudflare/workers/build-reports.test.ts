@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import type { Journal } from "../lib/deployment/protocol.ts";
+import { type Journal, outpostWorkerName } from "../lib/deployment/protocol.ts";
 import { BuildJournal, type Stored, watchKey } from "./build-journal.ts";
 import { BuildReports, journalQueue } from "./build-reports.ts";
 import type { KVNamespace } from "./types.ts";
@@ -10,7 +10,8 @@ const settings = {
   compatibilityDate: "2026-10-12", router: "https://router.example", sleepAfter: "10m", maxInstances: 5,
 };
 const build = {
-  worker: "worker", tag: "tag", container: "dev", repo: "owner/repo", ref: "ref", hash: "hash", commit: "commit", build: "original",
+  worker: await outpostWorkerName(settings, "owner/repo", "dev"),
+  tag: "tag", container: "dev", repo: "owner/repo", ref: "ref", hash: "hash", commit: "commit", build: "original",
 };
 const intent = { ...build, previous: null, manual: true, nonce: "nonce", timestamp: 1 };
 const key = watchKey(build);
@@ -72,7 +73,16 @@ const retryFixture = async (t: TestContext, beforeList?: (rpc: Journal) => Promi
   t.mock.method(globalThis, "fetch", async (url: string) => {
     const { pathname } = new URL(url);
     if (url === `${settings.router}/builds`) return ok({});
-    if (pathname.endsWith("/repos/worker")) return ok({ id: live.repoId });
+    if (pathname.endsWith(`/repos/${build.worker}`)) return ok({
+      id: live.repoId, name: build.worker, remote: `https://account.artifacts.cloudflare.net/git/namespace/${build.worker}.git`,
+    });
+    if (pathname.endsWith("/containers/applications")) return ok([]);
+    if (pathname.endsWith(`/workers/services/${build.worker}`)) return ok({ default_environment: { script: { tag: build.tag } } });
+    if (pathname.endsWith("/deployments")) return ok({ deployments: [{ versions: [{ version_id: "initial", percentage: 100 }] }] });
+    if (pathname.endsWith("/versions/initial")) return ok({ resources: { bindings: [] } });
+    if (pathname.endsWith(`/workers/scripts/${build.worker}`)) {
+      return new Response('export default { fetch: () => new Response("building", { status: 503 }) };');
+    }
     if (pathname.endsWith("/workers/tag/triggers")) return ok([{
       trigger_uuid: live.trigger, external_script_id: build.tag, branch_includes: ["main"], build_command: "",
       deploy_command: "npx wrangler deploy", root_directory: "/",

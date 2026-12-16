@@ -1,3 +1,5 @@
+import type { Build } from "./builds.ts";
+
 export type Target = {
   accountId: string;
   namespace: string;
@@ -14,7 +16,7 @@ export type Repair = Outpost & { repo: string; repoId: string } & (
   | { kind: "repo" }
   | { kind: "worker"; tag: string }
   | { kind: "trigger" | "not-started" | "retry-not-started"; tag: string; trigger: string; commit: string }
-  | { kind: "started"; tag: string; trigger: string; commit: string; build: string }
+  | { kind: "started" | "retry-started"; tag: string; trigger: string; commit: string; build: string }
   | { kind: "application"; tag: string; trigger: string; appId: string; namespaceId: string }
 );
 
@@ -61,6 +63,7 @@ export type JournalOperation =
   | { op: "pin"; worker: string; pins: Pins; creating?: Receipt["creating"]; imported?: string }
   | { op: "cancel"; worker: string; commit: string }
   | { op: "cancelRetry"; worker: string; commit: string; tag: string; trigger: string; repoId: string; builds: string[] }
+  | { op: "confirmRetry"; worker: string; commit: string; tag: string; trigger: string; repoId: string; build: Build }
   | { op: "read" | "forget" | "deleting"; worker: string }
   | { op: "reserve"; intent: Intent }
   | { op: "accept"; build: WatchedBuild }

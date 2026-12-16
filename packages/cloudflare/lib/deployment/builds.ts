@@ -1,4 +1,4 @@
-import { cloudflare } from "./cloudflare-api.ts";
+import { cloudflare, CloudflareApiError } from "./cloudflare-api.ts";
 import type { Start, Target } from "./protocol.ts";
 
 export type Build = {
@@ -93,6 +93,10 @@ export const startBuild = async (token: string, accountId: string, trigger: stri
   );
   return result?.build_uuid;
 };
+
+/** A timeout or server error can arrive after Cloudflare accepted the build. */
+export const startRejected = (error: unknown) =>
+  error instanceof CloudflareApiError && [400, 401, 403, 404, 422, 429].includes(error.status);
 
 /** A lost POST response can leave only a new, timestamped UUID. Never guess between candidates. */
 export const recoverStart = (builds: Build[], start: Start, trigger: string, commit: string) => {

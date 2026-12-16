@@ -815,20 +815,33 @@ test("an operator can verify a first application when removal precedes the build
   assert.deepEqual((await f.destroy()).state, []);
 });
 
-test("a second container failing during creation preserves the first container's unacknowledged build", async (t) => {
-  const f = await fixture(t);
-  const second = await source("other");
-  const first = (await f.deploy()).started[0]!;
-  const request = globalThis.fetch;
-  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-    if (url.endsWith(second.worker)) return Response.json({ success: false }, { status: 404 });
-    if (init.method === "POST" && url.endsWith("/repos")) throw new Error("Second repo unavailable");
-    return request(url, init);
+for (const completed of [false, true]) {
+  test(`a partial first deployment keeps its ${completed ? "completed" : "unacknowledged"} build across recovery`, async (t) => {
+    const f = await fixture(t);
+    const second = await source("other");
+    const request = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+      if (url.endsWith(second.worker)) return Response.json({ success: false }, { status: 404 });
+      if (init.method === "POST" && url.endsWith("/repos") && JSON.parse(String(init.body)).name === second.worker) {
+        throw new Error("Second repo unavailable");
+      }
+      return request(url, init);
+    });
+    await assert.rejects(f.deploy([f.unit, second]), /Second repo unavailable/);
+    const first = (await f.journal.read(f.unit.worker))?.queued;
+    assert.ok(first);
+    if (completed) {
+      await f.poller.alarm();
+      assert.equal(f.reports.at(-1)?.report.state, "success");
+    }
+    const tracked = [f.unit, second].map(({ worker, container }) => ({ worker, container }));
+    const recovered = await f.run({ action: "deploy", target, repo, ref: "next", sources: [f.unit], tracked });
+    assert.deepEqual(recovered.started, completed ? [] : [first]);
+    assert.equal(f.live.builds.length, 1);
+    assert.equal(f.events.filter((event) => event === "push").length, 1);
+    assert.equal(await f.journal.read(second.worker), undefined);
   });
-  await assert.rejects(f.deploy([f.unit, second]), /Second repo unavailable/);
-  assert.deepEqual((await f.deploy()).started, [first]);
-  assert.equal(f.live.builds.length, 1);
-});
+}
 
 for (const point of ["after repo", "after placeholder", "after push", "reject", "after start", "after watch"]) {
   test(`removal resumes directly ${point} without publishing`, async (t) => {

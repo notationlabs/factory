@@ -31,7 +31,7 @@ const fixture = () => {
   const jobs: Deployment[] = [];
   const run = async (job: Deployment) => { jobs.push(job); return []; };
   const interrupt = async (job: Deployment) => { await run(job); throw new Error("interrupted"); };
-  return { kv, records, open, jobs, run, interrupt };
+  return { kv, records, namespace, open, jobs, run, interrupt };
 };
 
 test("the durable index imports paginated legacy inventories absent from deploy logs before the first removal", async () => {
@@ -56,36 +56,52 @@ test("the durable index imports paginated legacy inventories absent from deploy 
   ]);
 });
 
-test("the index survives interrupted adoption, deployment and destroy, with no replay of a completed adoption", async () => {
+const repo = "acme/api";
+const deployment = async (container: string) => {
+  const worker = await outpostWorkerName(target, repo, container);
+  const source = { worker, container, hash: "a".repeat(64), files: {}, executables: [], router: "https://router.example", publishKey: "test" };
+  return { action: "deploy", repo, target, ref: "commit", sources: [source] } satisfies Deployment;
+};
+
+test("a completed import or deploy needs no further KV lookup", async () => {
+  const { kv, open, run, namespace, jobs } = fixture();
+  const job = await deployment("dev");
+  kv.set(workersKey(repo), { dev: job.sources[0]!.worker });
+  await open().adopt(target, repo, run);
+  namespace.get = async () => assert.fail("Read legacy inventory again");
+  await open().adopt(target, repo, run);
+  await open().deploy(job, run);
+  await open().adopt(target, repo, run);
+  assert.deepEqual(jobs.map((job) => job.action), ["adopt", "deploy"]);
+});
+
+test("cleanup remembers both the old and attempted Workers across interruptions", async () => {
   const { kv, open, run, interrupt, jobs } = fixture();
-  const repo = "acme/api";
   const worker = await outpostWorkerName(target, repo, "dev");
   kv.set(workersKey(repo), { dev: worker });
-  const fail = async () => { throw new Error("interrupted"); };
-  await assert.rejects(open().adopt(target, repo, interrupt), /interrupted/);
-  await assert.rejects(open().remove(target, repo, run), /Adopt/);
   await open().adopt(target, repo, run);
-  await open().adopt(target, repo, fail);
-  assert.deepEqual(jobs.map((job) => job.action), ["adopt", "adopt"]);
-  await open().adopt(target, "acme/new", run);
-  assert.deepEqual(await open().repos(), [repo, "acme/new"]);
-  const next = { worker: await outpostWorkerName(target, repo, "ci"), container: "ci" };
-  await assert.rejects(open().deploy({
-    action: "deploy", repo, target, ref: "commit", sources: [{ ...next, hash: "h", files: { secret: "private" }, executables: [], router: "https://router.example", publishKey: "test" }],
-  }, fail), /interrupted/);
-  await assert.rejects(open().remove(target, repo, fail), /interrupted/);
+  const job = await deployment("ci");
+  await assert.rejects(open().deploy(job, interrupt), /interrupted/);
+  await assert.rejects(open().remove(target, repo, interrupt), /interrupted/);
   assert.ok(kv.has(workersKey(repo)));
-  assert.deepEqual(await open().repos(), [repo, "acme/new"]);
+  assert.deepEqual(await open().repos(), [repo]);
   await open().remove(target, repo, run);
-  assert.deepEqual(jobs.at(-1)?.tracked, [{ worker, container: "dev" }, next]);
-  kv.set(workersKey(repo), { dev: worker });
+  assert.deepEqual(jobs.at(-1)?.tracked, [{ worker, container: "dev" }, { worker: job.sources[0]!.worker, container: "ci" }]);
+});
+
+test("a stale KV listing cannot resurrect an imported repo after removal", async () => {
+  const { kv, open, run } = fixture();
+  const legacy = { dev: await outpostWorkerName(target, repo, "dev") };
+  kv.set(workersKey(repo), legacy);
+  await open().adopt(target, repo, run);
+  await open().remove(target, repo, run);
+  kv.set(workersKey(repo), legacy);
   await open().discover();
-  assert.deepEqual(await open().repos(), ["acme/new"]);
+  assert.deepEqual(await open().repos(), []);
 });
 
 test("a late legacy inventory is adopted before teardown even after a negative read", async () => {
   const { kv, open, run, jobs } = fixture();
-  const repo = "acme/api";
   const worker = await outpostWorkerName(target, repo, "dev");
   await open().adopt(target, repo, run);
   kv.set(workersKey(repo), { dev: worker });
@@ -103,7 +119,6 @@ test("a late legacy inventory is adopted before teardown even after a negative r
 
 test("direct removal cannot erase or suppress an unseen inventory", async () => {
   const { kv, open, run, jobs } = fixture();
-  const repo = "acme/api";
   const worker = await outpostWorkerName(target, repo, "dev");
   await open().adopt(target, repo, run);
   await open().remove(target, repo, async (job) => {
@@ -117,13 +132,9 @@ test("direct removal cannot erase or suppress an unseen inventory", async () => 
 
 test("a conflicting late inventory cannot replace ownership after an interrupted deploy", async () => {
   const { kv, open, run, jobs } = fixture();
-  const repo = "acme/api";
   const worker = await outpostWorkerName(target, repo, "dev");
   await open().adopt(target, repo, run);
-  await assert.rejects(open().deploy({
-    action: "deploy", repo, target, ref: "commit",
-    sources: [{ worker, container: "dev", hash: "h", files: {}, executables: [], router: "https://router.example", publishKey: "test" }],
-  }, async () => { throw new Error("interrupted"); }), /interrupted/);
+  await assert.rejects(open().deploy(await deployment("dev"), async () => { throw new Error("interrupted"); }), /interrupted/);
   kv.set(workersKey(repo), { ci: await outpostWorkerName(target, repo, "ci") });
   await assert.rejects(open().remove(target, repo, run), /Adopt/);
   await assert.rejects(open().step("destroy", target, run), /Conflicting Worker inventory/);
@@ -138,12 +149,9 @@ test("a conflicting late inventory cannot replace ownership after an interrupted
 
 test("a failed first attempt must import a matching legacy inventory before retrying", async () => {
   const { kv, open, run, jobs } = fixture();
-  const repo = "acme/api";
   const worker = await outpostWorkerName(target, repo, "dev");
-  const unit = { worker, container: "dev", hash: "a".repeat(64) };
-  const job: Extract<Deployment, { action: "deploy" }> = {
-    action: "deploy", repo, target, ref: "ref", sources: [{ ...unit, files: {}, executables: [], router: "https://router.example", publishKey: "test" }],
-  };
+  const job = await deployment("dev");
+  const unit = { worker, container: "dev", hash: job.sources[0]!.hash };
   await open().adopt(target, repo, run);
   await assert.rejects(open().deploy(job, async () => { throw new Error("Untracked"); }));
   kv.set(workersKey(repo), { dev: worker });
@@ -158,7 +166,6 @@ test("a failed first attempt must import a matching legacy inventory before retr
 
 test("an interrupted import pins Worker identities and hashes even if the legacy build fails", async () => {
   const { kv, open, run, interrupt, jobs } = fixture();
-  const repo = "acme/api";
   const worker = await outpostWorkerName(target, repo, "dev");
   const hash = "a".repeat(64);
   kv.set(workersKey(repo), { dev: worker });

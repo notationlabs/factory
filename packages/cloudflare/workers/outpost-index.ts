@@ -10,17 +10,16 @@ type Storage = {
   delete(key: string): Promise<unknown>;
   list(options: { prefix: string }): Promise<Map<string, unknown>>;
 };
-type Entry = {
-  repo: string;
-  managed: boolean;
-  workers?: Outpost[];
-  deployed?: boolean;
-  verified?: boolean;
-  pending?: Extract<Deployment, { action: "adopt" }>["inventory"];
-};
+type Inventory = Extract<Deployment, { action: "adopt" }>["inventory"];
+type Entry = { repo: string; workers?: Outpost[] } & (
+  | { state: "discovered" | "deploying" | "ready" }
+  | { state: "importing"; inventory: Inventory }
+);
 type Run = (job: Deployment) => Promise<WatchedBuild[]>;
 const prefix = "repo/";
 const key = (repo: string) => prefix + repo.toLowerCase();
+// A deleted inventory can remain visible in KV after its repo has been removed.
+const imported = (repo: string) => `imported/${repo.toLowerCase()}`;
 export const filesKey = (repo: string) => `outpost-files/${repo.toLowerCase()}`;
 
 /** The deployment object's index includes repos that failed before the router could write a deploy log. */
@@ -51,91 +50,83 @@ export class OutpostIndex {
       const page = await this.kv.list({ prefix, cursor });
       for (const { name } of page.keys) {
         const repo = name.slice(prefix.length);
-        if (!repo || await this.storage.get(`removed/${repo.toLowerCase()}`)) continue;
+        if (!repo || await this.storage.get(imported(repo))) continue;
         const entry = await this.storage.get(key(repo)) as Entry | undefined;
-        if (entry && (!entry.managed || entry.verified)) continue;
-        await this.storage.put(key(repo), { repo, ...entry, managed: false });
+        if (entry?.state === "importing" || entry?.state === "discovered") continue;
+        await this.storage.put(key(repo), { repo, ...entry, state: "discovered" });
       }
       cursor = page.list_complete ? undefined : page.cursor;
     } while (cursor);
   }
 
-  // A negative KV read lets a new repo deploy, but cannot rule out a delayed legacy inventory.
-  async #legacy(repo: string, entry?: Entry) {
-    if (entry?.verified || await this.storage.get(`removed/${repo.toLowerCase()}`)) return null;
-    const workers = await this.kv.get(workersKey(repo), "json");
-    if (workers === null) {
-      if (entry && !entry.managed) throw new Error(`Missing Worker inventory for ${repo}.`);
-      return null;
-    }
-    if (!entry || entry.managed) await this.storage.put(key(repo), { repo, ...entry, managed: false });
-    if (typeof workers !== "object" || Array.isArray(workers)) throw new Error(`Invalid Worker inventory for ${repo}.`);
-    return workers;
-  }
-
   async adopt(target: Target, repo: string, run: Run) {
-    const previous = await this.storage.get(key(repo)) as Entry | undefined;
-    const workers = await this.#legacy(repo, previous);
-    if (!workers) {
-      if (!previous) await this.storage.put(key(repo), { repo, managed: true, workers: [] });
+    const entry = await this.storage.get(key(repo)) as Entry | undefined;
+    if (entry?.state === "ready") return;
+    const prior = await this.storage.get(imported(repo));
+    const workers = prior ? null : await this.kv.get(workersKey(repo), "json");
+    if (workers === null) {
+      if (entry?.state === "discovered" || entry?.state === "importing") throw new Error(`Missing Worker inventory for ${repo}.`);
+      if (!entry) await this.storage.put(key(repo), { repo, state: "deploying" });
       return;
     }
+    if (typeof workers !== "object" || Array.isArray(workers)) throw new Error(`Invalid Worker inventory for ${repo}.`);
+    const byContainer = new Map(Object.entries(workers));
     const tracked: Outpost[] = [];
-    for (const [container, worker] of Object.entries(workers)) {
+    for (const [container, worker] of byContainer) {
       if (worker !== await outpostWorkerName(target, repo, container)) throw new Error(`Invalid Worker name for ${repo}/${container}.`);
       tracked.push({ worker, container });
     }
-    // Older entries also have an empty workers list after a negative KV read.
-    const graph = previous?.deployed || previous?.workers?.length ? previous.workers : undefined;
-    const owned = previous?.pending ?? graph;
-    if (owned) {
-      const names = new Map(tracked.map(({ container, worker }) => [container, worker]));
-      if (owned.length !== names.size || owned.some(({ container, worker }) => names.get(container) !== worker)) {
-        throw new Error(`Conflicting Worker inventory for ${repo}.`);
-      }
-      if (previous?.deployed && !previous.pending) {
-        await this.storage.put(key(repo), { ...previous, managed: true, verified: true });
-        return;
-      }
+    if (entry?.workers && (entry.workers.length !== tracked.length ||
+      entry.workers.some(({ container, worker }) => byContainer.get(container) !== worker))) {
+      throw new Error(`Conflicting Worker inventory for ${repo}.`);
     }
-    // A failed legacy build can clear its KV hash after Notation records the import.
-    const inventory = previous?.pending ?? [];
-    if (!previous?.pending) {
+
+    // A legacy build may clear its hash while an interrupted import is being retried.
+    let inventory: Inventory;
+    if (entry?.state === "importing") {
+      inventory = entry.inventory;
+    } else {
+      inventory = [];
       for (const { worker, container } of tracked) {
         const hash = await this.kv.get(sourceKey(worker)) ?? "";
         if (hash && !/^[a-f0-9]{64}$/.test(hash)) throw new Error(`Invalid source hash for ${worker}.`);
         inventory.push({ worker, container, hash });
       }
-      await this.storage.put(key(repo), { repo, managed: false, pending: inventory });
+      await this.storage.put(key(repo), { repo, state: "importing", workers: tracked, inventory });
     }
     await run({ action: "adopt", repo, target, inventory });
-    await this.storage.put(key(repo), { repo, managed: true, verified: true, workers: tracked });
+    await Promise.all([
+      this.storage.put(key(repo), { repo, state: "ready", workers: tracked }),
+      this.storage.put(imported(repo), true),
+    ]);
+  }
+
+  async #tracked(repo: string) {
+    const entry = await this.storage.get(key(repo)) as Entry | undefined;
+    if (entry?.state === "ready") return entry.workers;
+    if (entry?.state === "deploying" && (await this.storage.get(imported(repo)) || !await this.kv.get(workersKey(repo), "json"))) {
+      return entry.workers;
+    }
+    throw new Error(`Adopt ${repo} before changing it.`);
   }
 
   async deploy(job: Extract<Deployment, { action: "deploy" }>, run: Run) {
     const { repo, sources } = job;
-    const entry = await this.storage.get(key(repo)) as Entry | undefined;
-    if (!entry?.managed || await this.#legacy(repo, entry)) throw new Error(`Adopt ${repo} before deploying it.`);
+    const tracked = await this.#tracked(repo) ?? [];
     const workers = sources.map(({ worker, container }) => ({ worker, container }));
-    const tracked = entry.workers ?? [];
     const all = new Map([...tracked, ...workers].map((item) => [item.worker, item]));
     // Keep the attempted names for cleanup. Only a completed deploy proves they entered Notation state.
-    await this.storage.put(key(repo), { ...entry, deployed: false, workers: [...all.values()] });
+    await this.storage.put(key(repo), { repo, state: "deploying", workers: [...all.values()] });
     const builds = await run({ ...job, tracked });
-    await this.storage.put(key(repo), { ...entry, deployed: true, workers });
+    await this.storage.put(key(repo), { repo, state: "ready", workers });
     return builds;
   }
 
   async remove(target: Target, repo: string, run: Run) {
-    const entry = await this.storage.get(key(repo)) as Entry | undefined;
-    if (!entry?.managed || await this.#legacy(repo, entry)) throw new Error(`Adopt ${repo} before removing it.`);
-    await run({ action: "destroy", repo, target, tracked: entry.workers });
+    const tracked = await this.#tracked(repo);
+    await run({ action: "destroy", repo, target, tracked });
     await Promise.all([outpostKey(repo), filesKey(repo)].map((name) => this.kv.delete(name)));
-    // Never erase or suppress an inventory we haven't seen.
-    if (entry.verified) {
-      await this.kv.delete(workersKey(repo));
-      await this.storage.put(`removed/${repo.toLowerCase()}`, true);
-    }
+    if (await this.storage.get(imported(repo))) await this.kv.delete(workersKey(repo));
     await this.storage.delete(key(repo));
   }
 
@@ -144,7 +135,7 @@ export class OutpostIndex {
     if (action === "destroy") await this.storage.put("draining", true);
     await this.discover();
     const entries = [...(await this.storage.list({ prefix })).values()] as Entry[];
-    const legacy = entries.find((entry) => !entry.managed);
+    const legacy = entries.find(({ state }) => state === "discovered" || state === "importing");
     if (legacy) {
       await this.adopt(target, legacy.repo, run);
       return { done: false, repo: legacy.repo };

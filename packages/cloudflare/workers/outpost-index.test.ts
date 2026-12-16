@@ -69,10 +69,15 @@ test("the index survives interrupted adoption, deployment and destroy, with no r
   assert.deepEqual(jobs.map((job) => job.action), ["adopt", "adopt"]);
   await open().adopt(target, "acme/new", run, seed);
   assert.deepEqual(await open().repos(), [repo, "acme/new"]);
+  const next = { worker: await outpostWorkerName(target, repo, "ci"), container: "ci" };
+  await assert.rejects(open().deploy({
+    action: "deploy", repo, target, ref: "commit", sources: [{ ...next, hash: "h", files: { secret: "private" }, executables: [] }],
+  }, fail), /interrupted/);
   await assert.rejects(open().remove(target, repo, fail), /interrupted/);
   assert.ok(kv.has(workersKey(repo)));
   assert.deepEqual(await open().repos(), [repo, "acme/new"]);
   await open().remove(target, repo, run);
+  assert.deepEqual(jobs.at(-1)?.tracked, [{ worker, container: "dev" }, next]);
   kv.set(workersKey(repo), { dev: worker });
   await open().discover();
   assert.deepEqual(await open().repos(), ["acme/new"]);

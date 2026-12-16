@@ -59,13 +59,16 @@ const checkPlaceholder = async (token: string, target: Target, worker: string) =
 
 export const createPlaceholder = async (token: string, target: Target, worker: string) => {
   if (await service(token, target, worker)) refuse(worker, "A Worker already exists.");
+  // A script PUT overwrites a namesake. Reserve the name with the create-only API first.
+  const reserved = await cloudflare<{ name: string; id: string }>(token, "POST", `${account(target)}/workers/workers`, { name: worker });
+  if (reserved.name !== worker || !reserved.id) refuse(worker, "Cloudflare did not reserve the Worker name.");
   const form = new FormData();
   form.append("metadata", new Blob([JSON.stringify({
     main_module: "placeholder.js", compatibility_date: target.compatibilityDate,
   })], { type: "application/json" }));
   form.append("placeholder.js", new Blob([placeholder], { type: "application/javascript+module" }), "placeholder.js");
   const result = await cloudflare<{ tag: string }>(token, "PUT", scripts(target, worker), form);
-  if (!result.tag) refuse(worker, "The placeholder has no tag.");
+  if (!result.tag || result.tag !== reserved.id) refuse(worker, "The placeholder tag differs from the reserved Worker.");
   return result.tag;
 };
 
@@ -85,10 +88,27 @@ const verifyBindings = (bindings: Binding[], target: Target, repo: string, ident
     binding("CONTAINER", "plain_text").text !== container ||
     deployer.service !== target.deployer || deployer.entrypoint ||
     services.service !== target.routerWorker || services.entrypoint !== "ServiceGateway" ||
-    outposts.class_name !== "OutpostContainer" || outposts.script_name || !outposts.namespace_id ||
+    outposts.class_name !== "OutpostContainer" || (outposts.script_name && outposts.script_name !== worker) || !outposts.namespace_id ||
     (identity.namespaceId && identity.namespaceId !== outposts.namespace_id)
   ) return refuse(worker, "The Worker bindings have changed.");
   return outposts.namespace_id;
+};
+
+/** Wrangler reads the namespace ID from the bindings of the version serving traffic. */
+const servingBindings = async (token: string, target: Target, worker: string) => {
+  const path = scripts(target, worker);
+  const { deployments } = await cloudflare<{
+    deployments: { versions: { version_id: string; percentage: number }[] }[];
+  }>(token, "GET", `${path}/deployments`);
+  const versions = deployments[0]?.versions;
+  const version = versions?.[0];
+  if (versions?.length !== 1 || !version?.version_id || version.percentage !== 100) {
+    return refuse(worker, "There is no single serving Worker version.");
+  }
+  const { resources } = await cloudflare<{ resources: { bindings: Binding[] } }>(
+    token, "GET", `${path}/versions/${encodeURIComponent(version.version_id)}`,
+  );
+  return resources.bindings;
 };
 
 /** Reads the live version even on delete. A build can replace the placeholder between reconciliations. */
@@ -115,8 +135,8 @@ export const inspect = async (token: string, target: Target, repo: string, ident
   if (!tag || (identity.tag && identity.tag !== tag) || !artifact) {
     return refuse(worker, "The Worker tag or linked Artifacts repo differs.");
   }
-  const [{ bindings }, trigger] = await Promise.all([
-    cloudflare<{ bindings: Binding[] }>(token, "GET", `${scripts(target, worker)}/settings`),
+  const [bindings, trigger] = await Promise.all([
+    servingBindings(token, target, worker),
     triggerFor(token, target, worker, tag, artifact.id),
   ]);
   if (identity.trigger && trigger !== identity.trigger) refuse(worker, "The trigger ID differs.");

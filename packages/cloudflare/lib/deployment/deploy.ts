@@ -1,4 +1,4 @@
-import { createResourceRegistry, type NodeDurableRuntime, runHoldingDeployment } from "@notation/core";
+import { createResourceRegistry, type NodeDurableRuntime, recordSecretValue, runHoldingDeployment } from "@notation/core";
 import { collectResourceGraph, defineResource, ResourceNotFoundError } from "@notation/resource";
 import * as v from "valibot";
 import { createRepo, deleteRepo, getRepo, repoToken, type Repo } from "./artifacts.ts";
@@ -60,6 +60,12 @@ const preflight = async (job: Deployment, services: Services, runtime: NodeDurab
     previous.set(saved.Worker, current);
   }
   const desired = job.action === "adopt" ? job.inventory : job.action === "deploy" ? job.sources : [];
+  // A reachable but empty replacement store must never turn a destroy into a successful no-op.
+  for (const tracked of job.tracked ?? []) {
+    if (previous.has(tracked.worker)) continue;
+    const live = await inspect(services.token, target, repo, tracked);
+    if (live.artifact || live.tag) throw new Error(`Missing deployment state for ${tracked.worker}. Restore the outpost store.`);
+  }
   const wanted = new Set<string>();
   for (const unit of desired) {
     await checkName(target, repo, unit);
@@ -87,6 +93,7 @@ const preflight = async (job: Deployment, services: Services, runtime: NodeDurab
 
 /** The classes close over this request. Notation records even hidden params in the workflow journal. */
 export const reconcile = async (job: Deployment, services: Services, runtime: NodeDurableRuntime) => {
+  if (!["adopt", "deploy", "destroy"].includes(job.action)) throw new Error("Unknown outpost operation.");
   const { token, journal } = services;
   const { target, repo } = job;
   const { accountId, namespace } = target;
@@ -166,8 +173,12 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     if (!source) throw new Error(`No source for ${params.Worker}.`);
     const live = await observe(params);
     if (!live.tag || !live.artifact || live.trigger !== trigger) throw new Error(`The publication target for ${params.Worker} changed.`);
-    const remote = services.remote?.(live.artifact) ??
-      gitRemote(live.artifact.remote, await repoToken(token, accountId, namespace, params.Worker));
+    let remote = services.remote?.(live.artifact);
+    if (!remote) {
+      const write = await repoToken(token, accountId, namespace, params.Worker);
+      recordSecretValue(write);
+      remote = gitRemote(live.artifact.remote, write);
+    }
     return publish({
       source, repo, ref: job.ref, tag: params.Tag, repoId: params.RepoId,
       trigger, remote, journal, target, token,

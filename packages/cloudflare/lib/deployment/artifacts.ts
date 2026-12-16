@@ -13,9 +13,14 @@ export const getNamespace = (token: string, accountId: string, namespace: string
 
 /** Artifacts deletes repos asynchronously. Only the repo resource can authorize a repo deletion. */
 export const deleteNamespace = async (token: string, accountId: string, namespace: string) => {
+  const path = namespacePath(accountId, namespace);
   for (let attempt = 1; ; attempt++) {
     try {
-      await cloudflareOrNone(token, "DELETE", namespacePath(accountId, namespace));
+      const repos = await cloudflareOrNone<Repo[]>(token, "GET", `${path}/repos?limit=1`);
+      if (!repos) return;
+      if (!Array.isArray(repos)) throw new Error(`Invalid Artifacts repo list for ${namespace}.`);
+      if (repos.length) throw new CloudflareApiError(409, `The Artifacts namespace ${namespace} still contains repositories.`);
+      await cloudflareOrNone(token, "DELETE", path);
       return;
     } catch (error) {
       if (!(error instanceof CloudflareApiError) || error.status !== 409 || attempt === 30) throw error;

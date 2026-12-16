@@ -1,6 +1,6 @@
 import { outpostKey } from "@notation/factory/router";
 import {
-  type Deployment, type Target, type WatchedBuild, outpostWorkerName, sourceKey, workersKey,
+  type Deployment, type Outpost, type Target, type WatchedBuild, outpostWorkerName, sourceKey, workersKey,
 } from "../lib/deployment/protocol.ts";
 import type { KVNamespace } from "./types.ts";
 
@@ -10,7 +10,7 @@ type Storage = {
   delete(key: string): Promise<unknown>;
   list(options: { prefix: string }): Promise<Map<string, unknown>>;
 };
-type Record = { repo: string; managed: boolean };
+type Entry = { repo: string; managed: boolean; workers?: Outpost[] };
 type Run = (job: Deployment) => Promise<WatchedBuild[]>;
 type Adopt = (worker: string, hash: string) => Promise<void>;
 const prefix = "repo/";
@@ -53,8 +53,9 @@ export class OutpostIndex {
   }
 
   async adopt(target: Target, repo: string, run: Run, seed: Adopt) {
-    const previous = await this.storage.get(key(repo)) as Record | undefined;
+    const previous = await this.storage.get(key(repo)) as Entry | undefined;
     if (previous?.managed) return;
+    const tracked: Outpost[] = [];
     const workers = await this.kv.get(workersKey(repo), "json");
     if (!workers && previous) throw new Error(`Missing Worker inventory for ${repo}.`);
     if (workers && !await this.storage.get(`removed/${repo.toLowerCase()}`)) {
@@ -65,18 +66,33 @@ export class OutpostIndex {
         const hash = await this.kv.get(sourceKey(worker)) ?? "";
         if (hash && !/^[a-f0-9]{64}$/.test(hash)) throw new Error(`Invalid source hash for ${worker}.`);
         inventory.push({ worker, container, hash });
+        tracked.push({ worker, container });
       }
       await this.storage.put(key(repo), { repo, managed: false });
       await run({ action: "adopt", repo, target, inventory });
       for (const unit of inventory) await seed(unit.worker, unit.hash);
     }
     // Repeating the import before this write is safe. Only a managed repo can reconcile or sweep.
-    await this.storage.put(key(repo), { repo, managed: true });
+    await this.storage.put(key(repo), { repo, managed: true, workers: tracked });
+  }
+
+  async deploy(job: Extract<Deployment, { action: "deploy" }>, run: Run) {
+    const { repo, sources } = job;
+    const entry = await this.storage.get(key(repo)) as Entry | undefined;
+    if (!entry?.managed) throw new Error(`Adopt ${repo} before deploying it.`);
+    const workers = sources.map(({ worker, container }) => ({ worker, container }));
+    const tracked = entry.workers ?? [];
+    const all = new Map([...tracked, ...workers].map((item) => [item.worker, item]));
+    await this.storage.put(key(repo), { ...entry, workers: [...all.values()] });
+    const builds = await run({ ...job, tracked });
+    await this.storage.put(key(repo), { ...entry, workers });
+    return builds;
   }
 
   async remove(target: Target, repo: string, run: Run) {
-    if (!(await this.storage.get(key(repo)) as Record | undefined)?.managed) throw new Error(`Adopt ${repo} before removing it.`);
-    await run({ action: "destroy", repo, target });
+    const entry = await this.storage.get(key(repo)) as Entry | undefined;
+    if (!entry?.managed) throw new Error(`Adopt ${repo} before removing it.`);
+    await run({ action: "destroy", repo, target, tracked: entry.workers });
     await Promise.all([workersKey(repo), outpostKey(repo), filesKey(repo)].map((name) => this.kv.delete(name)));
     // A stale KV listing must not resurrect an already removed legacy inventory.
     await this.storage.put(`removed/${repo.toLowerCase()}`, true);
@@ -87,7 +103,7 @@ export class OutpostIndex {
   async step(action: "adopt" | "destroy", target: Target, run: Run, seed: Adopt) {
     if (action === "destroy") await this.storage.put("draining", true);
     await this.discover();
-    const entries = [...(await this.storage.list({ prefix })).values()] as Record[];
+    const entries = [...(await this.storage.list({ prefix })).values()] as Entry[];
     const legacy = entries.find((entry) => !entry.managed);
     if (legacy) {
       await this.adopt(target, legacy.repo, run, seed);

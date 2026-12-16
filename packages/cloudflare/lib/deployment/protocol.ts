@@ -10,7 +10,7 @@ export type Target = {
 export type Outpost = { worker: string; container: string };
 export type Source = Outpost & { hash: string; files: Record<string, string>; executables: string[] };
 
-export type Deployment = { repo: string; target: Target } & (
+export type Deployment = { repo: string; target: Target; tracked?: Outpost[] } & (
   | { action: "adopt"; inventory: (Outpost & { hash: string })[] }
   | { action: "deploy"; sources: Source[]; ref: string }
   | { action: "destroy" }

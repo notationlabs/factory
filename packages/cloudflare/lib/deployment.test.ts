@@ -61,7 +61,7 @@ const fixture = async (t: TestContext) => {
   const builds: Build[] = [];
   const live = {
     repo: false, worker: false, built: false, trigger: false, app: false, tag: "tag", bindings, artifact, appRecord: app, triggerRecord: trigger,
-    head: null as string | null, interrupt: "", builds,
+    head: null as string | null, interrupt: "", builds, split: false, conflict: false,
   };
   const existing = () => Object.assign(live, { repo: true, worker: true, built: true, trigger: true, app: true, head: "legacy" });
   const values = new Map<string, unknown>();
@@ -114,7 +114,14 @@ const fixture = async (t: TestContext) => {
     if (path === `/workers/services/${worker}`) {
       return live.worker ? ok({ default_environment: { script: { tag: live.tag } } }) : absent();
     }
-    if (path === `/workers/scripts/${worker}/settings`) return ok({ bindings: live.built ? bindings : [] });
+    if (path === "/workers/workers" && method === "POST") {
+      if (live.conflict) return Response.json({ success: false }, { status: 409 });
+      return ok({ name: worker, id: live.tag });
+    }
+    if (path === `/workers/scripts/${worker}/deployments`) {
+      return ok({ deployments: [{ versions: [{ version_id: "serving", percentage: live.split ? 50 : 100 }] }] });
+    }
+    if (path === `/workers/scripts/${worker}/versions/serving`) return ok({ resources: { bindings: live.built ? bindings : [] } });
     if (path === `/workers/scripts/${worker}`) {
       if (method === "GET") return new Response('export default { fetch: () => new Response("building", { status: 503 }) };');
       if (method === "DELETE") live.worker = false;
@@ -180,7 +187,7 @@ const fixture = async (t: TestContext) => {
     await journal.adopt(worker, hash);
     return result;
   };
-  return { events, live, existing, adopt, deploy, destroy, journal, values, unit, databasePath, alarm: () => alarm, reports, poller };
+  return { events, live, existing, adopt, deploy, destroy, run, journal, values, unit, databasePath, alarm: () => alarm, reports, poller };
 };
 
 test("the deployment scope is name-safe, case-insensitive and isolated by hub and repo", async () => {
@@ -246,7 +253,23 @@ for (const where of ["before push", "after push", "after trigger", "after start"
   });
 }
 
-for (const mismatch of ["repo", "remote", "tag", "trigger", "router", "namespace", "application", "active build"]) {
+test("a name claimed between lookup and create prevents any Worker upload", async (t) => {
+  const f = await fixture(t);
+  f.live.conflict = true;
+  await assert.rejects(f.deploy());
+  assert.ok(f.events.includes("POST /workers/workers"));
+  assert.ok(!f.events.some((event) => event.startsWith("PUT") || event === "push"));
+});
+
+test("an empty replacement store cannot acknowledge removal of a tracked live outpost", async (t) => {
+  const f = await fixture(t);
+  f.existing();
+  const { worker, container } = f.unit;
+  await assert.rejects(f.run({ action: "destroy", repo, target, tracked: [{ worker, container }] }), /Missing deployment state/);
+  assert.deepEqual(f.events, []);
+});
+
+for (const mismatch of ["repo", "remote", "tag", "trigger", "router", "namespace", "application", "active build", "traffic split"]) {
   test(`${mismatch} mismatch stops deletion before the first write`, async (t) => {
     const f = await fixture(t);
     f.existing();
@@ -259,6 +282,7 @@ for (const mismatch of ["repo", "remote", "tag", "trigger", "router", "namespace
     if (mismatch === "router") live.bindings.find((b) => b.name === "SERVICES")!.service = "other";
     if (mismatch === "namespace") live.appRecord.durable_objects.namespace_id = "other";
     if (mismatch === "application") live.appRecord.id = "other";
+    if (mismatch === "traffic split") live.split = true;
     if (mismatch === "active build") live.builds.push({
       build_uuid: "in-flight", status: "running", build_outcome: null, created_on: new Date().toISOString(),
     });

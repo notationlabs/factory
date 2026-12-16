@@ -4,11 +4,38 @@ import { createResourceRegistry, NodeDurableRuntime, runHoldingDeployment } from
 import { collectResourceGraph, defineResource } from "@notation/resource";
 import * as v from "valibot";
 import { OutpostWorkers } from "../resources/outpost-workers.ts";
+import { deleteNamespace } from "./deployment/artifacts.ts";
 import { runLifecycle, signLifecycle, verifyLifecycle } from "./outpost-workers.ts";
 
 const url = "https://router.example";
 const key = "test-sync-key";
 const prefix = "hub--dev--outpost";
+
+test("namespace cleanup waits for asynchronous repo deletion and never removes an untracked repo", async (t) => {
+  const calls: string[] = [];
+  let remaining = 2;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const { pathname } = new URL(url);
+    calls.push(`${init.method} ${pathname.split("/").at(-1)}`);
+    if (init.method === "GET") return Response.json({ success: true, result: remaining-- > 0 ? [{ name: "untracked" }] : [] });
+    return Response.json({ success: true, result: {} });
+  });
+  t.mock.method(globalThis, "setTimeout", (fn: () => void) => fn());
+  await deleteNamespace("fake", "acc", "namespace");
+  assert.deepEqual(calls, ["GET repos", "GET repos", "GET repos", "DELETE namespace"]);
+  calls.length = 0;
+  remaining = 100;
+  await assert.rejects(deleteNamespace("fake", "acc", "namespace"), /still contains repositories/);
+  assert.ok(calls.every((call) => call === "GET repos"));
+});
+
+test("a malformed inventory response cannot authorize namespace deletion", async (t) => {
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    assert.equal(init.method, "GET");
+    return new Response("unexpected gateway response");
+  });
+  await assert.rejects(deleteNamespace("fake", "acc", "namespace"), /Invalid Cloudflare response/);
+});
 
 test("the hub signs each teardown step for this router, prefix, action and time", async (t) => {
   const seen: unknown[] = [];

@@ -4,6 +4,7 @@ import type { Deployment, JournalOperation, WatchedBuild } from "../lib/deployme
 import type { Lifecycle } from "../lib/outpost-workers.ts";
 import type { BuildWatch } from "./build-watch.ts";
 import { filesKey, OutpostIndex } from "./outpost-index.ts";
+import type { OutpostSettings } from "./outpost-settings.ts";
 import { type OutpostsEnv, settingsOf, sourcesFor } from "./outposts.ts";
 import type { DurableObjectNamespace, SecretsStoreSecret } from "./types.ts";
 
@@ -31,13 +32,13 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
   #active = false;
   #index = new OutpostIndex(this.ctx.storage, this.env.FACTORY_KV);
 
-  #serialize<T>(operation: () => Promise<T>) {
+  #serialize<T>(operation: (target: OutpostSettings) => Promise<T>) {
     const result = this.#tail.then(async () => {
       this.#active = true;
       try {
         const target = await settingsOf(this.env);
         await this.#index.pin(target, this.env.OUTPOST_STATE_URL);
-        return await operation();
+        return await operation(target);
       } finally {
         this.#active = false;
       }
@@ -83,17 +84,15 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
   }
 
   step({ action, prefix }: Lifecycle) {
-    return this.#serialize(async () => {
-      const target = await settingsOf(this.env);
+    return this.#serialize(async (target) => {
       if (target.prefix !== prefix) throw new Error("The outpost prefix differs from the hub.");
       return this.#index.step(action, target, this.#run, this.#seed);
     });
   }
 
   apply(change: Change) {
-    return this.#serialize(async () => {
+    return this.#serialize(async (target) => {
       if (await this.ctx.storage.get("draining")) throw new Error("The hub is removing its outposts.");
-      const target = await settingsOf(this.env);
       const { repo } = change;
       await this.#index.adopt(target, repo, this.#run, this.#seed);
       if (change.remove) {
@@ -102,7 +101,7 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
       }
       const { outpost, files, ref, executables } = change;
       const sources = await sourcesFor(this.env, target, repo, outpost, files, executables);
-      const builds = await this.#run({ action: "deploy", repo, target, ref, sources });
+      const builds = await this.#index.deploy({ action: "deploy", repo, target, ref, sources }, this.#run);
       await this.env.FACTORY_KV.put(filesKey(repo), JSON.stringify(files));
       await this.env.FACTORY_KV.put(outpostKey(repo), JSON.stringify(outpost));
       for (const { worker, commit } of builds) await watch(this.env).journal({ op: "reported", worker, commit });

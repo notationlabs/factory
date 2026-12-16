@@ -31,15 +31,18 @@ export const cloudflare = async <T = unknown>(
     headers["content-type"] = "application/json";
     payload = JSON.stringify(body);
   }
-  const response = await fetch(`${API}${path}`, { method, headers, body: payload });
+  const response = await fetch(`${API}${path}`, { method, headers, body: payload, redirect: "error" });
   const text = await response.text();
   let envelope: Envelope<T> | undefined;
   try {
     envelope = text ? (JSON.parse(text) as Envelope<T>) : undefined;
   } catch {}
   if (!response.ok || envelope?.success === false) {
-    const errors = envelope?.errors?.map((e) => `${e.code} ${e.message}`).join("; ") || text.slice(0, 500);
+    const errors = envelope?.errors?.map((e) => `${e.code} ${e.message}`).join("; ") || response.statusText;
     throw new CloudflareApiError(response.status, `${method} ${path} failed with status ${response.status}: ${errors}`);
+  }
+  if (method === "GET" && (envelope?.success !== true || envelope.result == null)) {
+    throw new CloudflareApiError(response.status, `Invalid Cloudflare response for ${path}.`);
   }
   return envelope?.result as T;
 };

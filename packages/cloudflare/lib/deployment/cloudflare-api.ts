@@ -22,12 +22,6 @@ export class CloudflareApiError extends Error {
 export const rejectedPost = (error: unknown) => error instanceof CloudflareApiError && error.method === "POST" &&
   [400, 401, 403, 404, 409, 422, 429].includes(error.status);
 
-/**
- * Calls the Cloudflare API with `token`.
- * `path` is relative to `/client/v4`. A JSON `body` is sent as JSON, and a
- * `FormData` as a multipart form. Throws a `CloudflareApiError` for a status
- * other than 2xx.
- */
 const request = async <T>(
   token: string,
   method: string,
@@ -35,13 +29,8 @@ const request = async <T>(
   body?: unknown,
 ): Promise<Envelope<T> | undefined> => {
   const headers: Record<string, string> = { authorization: `Bearer ${token}` };
-  let payload: BodyInit | undefined;
-  if (body instanceof FormData) payload = body;
-  else if (body !== undefined) {
-    headers["content-type"] = "application/json";
-    payload = JSON.stringify(body);
-  }
-  const response = await fetch(`${API}${path}`, { method, headers, body: payload, redirect: "error" });
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const response = await fetch(`${API}${path}`, { method, headers, body: JSON.stringify(body), redirect: "error" });
   const text = await response.text();
   let envelope: Envelope<T> | undefined;
   try {

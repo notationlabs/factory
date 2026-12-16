@@ -15,7 +15,7 @@ test("workerd authorizes exactly one build UUID using a credential scoped to the
   const journal = (operation: unknown) => hub.dispatchFetch("http://builds.factory/", {
     method: "POST", body: JSON.stringify(operation),
   });
-  const claim = (uuid: string, secret = key) => hub.dispatchFetch("https://router.example/_factory/publish", {
+  const claim = (uuid: unknown, secret = key) => hub.dispatchFetch("https://router.example/_factory/publish", {
     method: "POST", headers: { authorization: "Bearer " + secret }, body: JSON.stringify({ worker, commit, owner, uuid }),
   });
   const uuid = crypto.randomUUID();
@@ -23,6 +23,8 @@ test("workerd authorizes exactly one build UUID using a credential scoped to the
   assert.equal((await claim(uuid)).status, 425);
   await journal({ op: "accept", build });
   assert.equal((await claim(uuid, await deriveKey("test-root", "publish:another"))).status, 403);
+  assert.equal((await claim([uuid])).status, 403);
+  assert.equal((await claim("-".repeat(36))).status, 403);
 
   const contenders = [uuid, crypto.randomUUID()];
   const responses = await Promise.all(contenders.map((id) => claim(id)));

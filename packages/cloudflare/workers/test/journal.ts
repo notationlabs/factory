@@ -13,5 +13,10 @@ export const memoryJournal = () => {
     setAlarm: async (time) => void (alarm = time),
     getAlarm: async () => alarm,
   }, { get: async (key: string) => kv.get(key), delete: async (key: string) => kv.delete(key) } as unknown as KVNamespace);
-  return { journal, values, kv };
+  const fire = async (watch: { alarm(): Promise<void> }) => {
+    if (alarm === null || alarm > Date.now()) throw new Error("No alarm due");
+    alarm = null;
+    await watch.alarm();
+  };
+  return { journal, values, kv, fire };
 };

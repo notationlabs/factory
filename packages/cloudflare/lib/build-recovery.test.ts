@@ -63,18 +63,17 @@ for (const point of ["before push", "after push", "before watch", "after watch"]
 }
 
 test("a new source during the delay cancels the old retry", async (t) => {
-  const { outpost, advance } = await failedBuild(t);
+  const { outpost } = await failedBuild(t);
   const { started: [next] } = await outpost.run({ action: "deploy", target, repo, ref: "next", sources: [await source("dev", "changed")] });
   const retry = t.mock.method(outpost.poller, "retry");
 
-  advance(120_000);
-  await outpost.poller.alarm();
+  await outpost.fire();
 
   assert.equal(outpost.pushes, 2);
   assert.equal(retry.mock.callCount(), 0);
   assert.equal(outpost.cloudflare.head, next.commit);
   assert.equal(await outpost.journal.current(next), true);
-  const { report } = outpost.reports.at(-1)!;
+  const { report } = outpost.reports.find(({ report }) => report.ref === "ref" && report.superseded)!;
   assert.equal(report.state, "cancelled");
   assert.equal(report.ref, "ref");
   assert.equal(report.superseded, true);
@@ -220,6 +219,8 @@ test("a definite start rejection schedules one retry without waiting for the cla
 
   await outpost.interruptDeployment("reject");
 
+  await outpost.fire();
+  assert.equal(outpost.reports[0]?.report.state, "queued");
   const retryAt = outpost.watch(outpost.cloudflare.head!)?.retryAt!;
   assert.ok(retryAt >= before + 120_000 && retryAt <= Date.now() + 120_000);
   assert.equal(await outpost.approve(), undefined);
@@ -266,4 +267,45 @@ test("a persistent deployment error stops waking the Container after three attem
   assert.equal(outpost.reports.at(-1)?.report.state, "failure");
   assert.equal(outpost.watch(build.commit), undefined);
   assert.equal((await outpost.receipt())?.source?.hash, "");
+});
+
+
+test("accepting a retry during an alarm preserves the new commit's immediate wakeup", async (t) => {
+  const { outpost, advance } = await failedBuild(t);
+  advance(120_000);
+
+  await outpost.fire();
+
+  assert.equal(outpost.pushes, 2);
+  assert.equal(await outpost.journal.storage.getAlarm(), Date.now());
+});
+
+test("the old check closes if new source stalls before its push", async (t) => {
+  const outpost = await localOutpost(t);
+  const { started: [old] } = await outpost.deploy();
+  outpost.cloudflare.interrupt = "before push";
+  await assert.rejects(outpost.deploy([await source("dev", "next")]), /Interrupted before push/);
+
+  await outpost.fire();
+
+  assert.equal(outpost.reports.at(-1)?.report.state, "cancelled");
+  assert.equal(outpost.watch(old.commit), undefined);
+  assert.equal(await outpost.approve(old.commit), undefined);
+  assert.equal(await outpost.journal.storage.getAlarm(), null);
+});
+
+test("a retry that loses to a new push reports cancellation on the old ref", async (t) => {
+  const { outpost, advance } = await failedBuild(t);
+  advance(120_000);
+  t.mock.method(outpost.poller, "retry", async () => {
+    await outpost.run({ action: "deploy", target, repo, ref: "next", sources: [await source("dev", "new")] });
+    return false;
+  });
+
+  await outpost.poller.alarm();
+
+  const report = outpost.reports.at(-1)!.report;
+  assert.equal(report.state, "cancelled");
+  assert.equal(report.ref, "ref");
+  assert.equal(report.superseded, true);
 });

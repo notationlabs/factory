@@ -25,7 +25,6 @@ for (const [outcome, state] of [[null, "in_progress"], ["success", "success"]] a
   test(`a build already reporting ${state} needs no queued check`, async (t) => {
     const { outpost, build, watch } = await watchedBuild(t, outcome);
 
-
     await outpost.poller.alarm();
 
     assert.deepEqual(outpost.reports.map(({ report }) => [report.commit, report.state]), [[build.commit, state]]);
@@ -46,6 +45,7 @@ for (const outcome of ["success", "cancelled"] as const) {
     assert.equal(watch()?.terminal?.state, outcome);
     assert.equal((await outpost.receipt())?.source?.hash, hash);
 
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 30_000 });
     outpost.gateway.available = true;
     await outpost.open().alarm();
     assert.deepEqual(outpost.reports.map(({ report }) => report.state), [outcome, outcome]);
@@ -65,7 +65,7 @@ test("an alarm that read an unclaimed watch cannot close a build approved in the
   const claim = { worker: build.worker, commit: build.commit, uuid: "approved", owner: pending.owner };
   const version = await outpost.journal.approve(claim);
 
-  assert.equal(await outpost.journal.save({ ...pending, retryAt: 1 }), false);
+  assert.equal(await outpost.journal.update(pending, { retryAt: 1 }), false);
   assert.equal(watch()?.build, "approved");
   assert.equal(await outpost.journal.approve(claim), version);
 });
@@ -87,7 +87,6 @@ test("an alarm delivers other results before sending one due retry to Node", asy
   assert.equal(retry.mock.callCount(), 1);
   assert.ok(outpost.values.has("retry2/retry2"));
 });
-
 
 test("an accepted commit gets one queued check even if the deployer loses the reply", async (t) => {
   const outpost = await localOutpost(t);
@@ -114,7 +113,6 @@ test("a stopped build with unverified bindings reports failure and keeps deletio
   await assert.rejects(outpost.destroy(), /version/);
 });
 
-
 test("a stopped build with a replaced trigger reports the conflict instead of polling forever", async (t) => {
   const outpost = await localOutpost(t);
   const { started: [build] } = await outpost.deploy();
@@ -126,4 +124,32 @@ test("a stopped build with a replaced trigger reports the conflict instead of po
   assert.equal(outpost.reports.at(-1)?.report.state, "failure");
   assert.match(outpost.reports.at(-1)?.report.summary ?? "", /trigger/);
   assert.equal(outpost.watch(build.commit), undefined);
+});
+
+
+test("a permanently undeliverable check stops waking the hub", async (t) => {
+  const { outpost, watch } = await watchedBuild(t, "success");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  outpost.gateway.available = false;
+
+  for (let i = 0; i < 9; i++) {
+    await outpost.fire();
+    t.mock.timers.tick(15 * 60_000);
+  }
+
+  assert.equal(outpost.reports.length, 9);
+  assert.equal(watch(), undefined);
+  assert.equal(await outpost.journal.storage.getAlarm(), null);
+});
+
+test("reporting queued cannot undo a start rejection received during delivery", async (t) => {
+  const outpost = await localOutpost(t);
+  const { started: [build] } = await outpost.deploy();
+  const pending = outpost.watch(build.commit)!;
+  await outpost.rpc({ op: "rejected", worker: build.worker, commit: build.commit });
+
+  await outpost.journal.update(pending, { queued: true });
+
+  assert.ok(outpost.watch(build.commit)?.retryAt);
+  assert.equal(await outpost.approve(), undefined);
 });

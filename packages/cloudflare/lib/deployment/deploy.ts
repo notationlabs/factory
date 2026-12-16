@@ -67,7 +67,8 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
     const deleting = receipt.state === "deleting";
     if (!removing && deleting) throw new Error(`Finish removing ${worker} before redeploying it.`);
     Object.assign(unit, receipt.pins);
-    const importing = job.action === "adopt" && !receipt.source;
+    // A legacy failure can clear the hash before adoption records the first binding snapshot.
+    const importing = job.action === "adopt" && !receipt.pins && receipt.source?.kind !== "pushed";
     // An older build has no version tag. Wait for it to stop before taking the ownership snapshot.
     if (importing) {
       const tag = (await getWorker(token, target, worker))?.id;

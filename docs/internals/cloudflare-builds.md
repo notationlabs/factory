@@ -104,7 +104,7 @@ The private Container takes one request at a time. Each runs in a Node worker th
 
 ### Reports and retries
 
-`BuildWatch` sends all build checks. Its first alarm runs as soon as it accepts a commit. It reports a queued check if the job is still waiting, then polls every 30 seconds. It signs each report for the original code host ref and keeps the final result until the router acknowledges it. A superseded job can close the check on its own ref without overwriting the latest build in the deploy log.
+`BuildWatch` sends all build checks. Its first alarm runs as soon as it accepts a commit. It reports a queued check if the job is still waiting, then polls every 30 seconds. It signs each report for the original code host ref. It saves the final result before delivery and retries up to eight times with increasing delays. If delivery still fails, it logs the error and stops polling. A superseded job can close the check on its own ref without overwriting the latest build in the deploy log.
 
 The router reports invalid configuration immediately. If the deployer is busy or a deployment request fails, `RepoSync` retries before posting a failed deploy status. A stopped build with conflicting ownership reports failure and leaves cleanup blocked.
 

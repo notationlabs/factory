@@ -7,7 +7,7 @@ export type Stored = WatchedBuild & {
   queued?: boolean;
   url?: string;
   retryAt?: number;
-  dispatchFailures?: number;
+  retries?: number;
   build?: string;
   terminal?: { state: "success" | "failure" | "cancelled"; url?: string; summary: string };
 };
@@ -21,11 +21,11 @@ export type BuildStorage = {
   setAlarm(at: number): Promise<void>;
 };
 
-export const POLL_MS = 30_000;
+const POLL_MS = 30_000;
 export const CLAIM_MS = 10 * 60_000;
 export const RETRY_DELAY_MS = 2 * 60_000;
 export const watchKey = ({ worker, commit }: WatchedBuild) => `${worker}/${commit}`;
-export const receiptPrefix = "source:";
+const receiptPrefix = "source:";
 const key = (worker: string) => `${receiptPrefix}${worker}`;
 
 /** BuildWatch owns both sides of the handoff. Its old watch keys and alarms survive the upgrade. */
@@ -40,6 +40,19 @@ export class BuildJournal {
 
   async read(worker: string) {
     return (await this.storage.get(key(worker))) as Receipt | undefined;
+  }
+
+  async watches() {
+    const records = await this.storage.list();
+    return [...records].filter(([key]) => !key.startsWith(receiptPrefix)).map(([, value]) => value as Stored);
+  }
+
+  async schedule() {
+    // Accept can set an immediate alarm while a poll is waiting on HTTP.
+    if (await this.storage.getAlarm() !== null) return;
+    const now = Date.now();
+    const times = (await this.watches()).map(({ retryAt }) => retryAt && retryAt > now ? retryAt : now + POLL_MS);
+    if (times.length) await this.storage.setAlarm(Math.min(...times));
   }
 
   async #published(build: WatchedBuild, receipt: Receipt | undefined) {
@@ -57,7 +70,7 @@ export class BuildJournal {
     const saved = await this.read(build.worker);
     // An unpushed intent can still be cancelled, leaving this attempt as the last publication.
     if (!await this.#published(build, saved)) return;
-    const source = saved?.source && { ...saved.source, hash: "" };
+    const source = saved?.source ? { ...saved.source, hash: "" } : { kind: "imported", hash: "" };
     await this.storage.put(key(build.worker), { state: "ready", ...saved, source });
     await this.kv.delete(sourceKey(build.worker));
   }
@@ -82,10 +95,10 @@ export class BuildJournal {
   }
 
   // A build may have claimed the commit while the alarm waited for Cloudflare.
-  async save(watch: Stored) {
+  async update(watch: Stored, patch: Partial<Stored>) {
     const current = await this.storage.get(watchKey(watch)) as Stored | undefined;
     if (!current || current.build !== watch.build) return false;
-    await this.storage.put(watchKey(watch), watch);
+    await this.storage.put(watchKey(watch), { ...current, ...patch });
     return true;
   }
 
@@ -119,7 +132,7 @@ export class BuildJournal {
           Object.assign(pins, { [name]: value });
         }
         if (operation.imported !== undefined && !receipt.source) {
-          receipt.source = { kind: "imported", hash: existing ? "" : operation.imported };
+          receipt.source = { kind: "imported", hash: operation.imported };
         }
         return save({ ...receipt, pins });
       }

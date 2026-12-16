@@ -1,13 +1,15 @@
 import { type BuildReport, signBuildReport } from "@notation/factory/router";
 import { buildsFor, matchesBuild } from "../lib/deployment/builds.ts";
 import { inspect, newBindings } from "../lib/deployment/ownership.ts";
-import { BuildJournal, CLAIM_MS, POLL_MS, receiptPrefix, RETRY_DELAY_MS, type Stored, watchKey } from "./build-journal.ts";
+import { BuildJournal, CLAIM_MS, RETRY_DELAY_MS, type Stored, watchKey } from "./build-journal.ts";
 import { canRetry, OwnershipError, publication } from "../lib/deployment/protocol.ts";
+import { retryAt } from "./backoff.ts";
 import type { OutpostSettings } from "./outpost-settings.ts";
 
 const logError = (build: Stored, error: unknown) =>
   console.error(JSON.stringify({ worker: build.worker, commit: build.commit, error: String(error) }));
 
+const MAX_REPORT_RETRIES = 8;
 const REPORT_TTL_MS = 5 * 60_000;
 
 const buildUrl = (accountId: string, worker: string, uuid: string) =>
@@ -46,51 +48,65 @@ export class BuildReports {
 
   async alarm() {
     let due: Stored | undefined;
-    for (const [key, build] of (await this.journal.storage.list()) as Map<string, Stored>) {
-      if (key.startsWith(receiptPrefix)) continue;
+    for (const build of await this.journal.watches()) {
       try {
-        if (build.terminal) await this.#finish(build, build.terminal);
-        else if (build.retryAt === undefined) await this.#poll(build);
-        else if (build.retryAt <= Date.now() && (!due || build.retryAt < due.retryAt!)) due = build;
+        if (build.terminal) {
+          if (!build.retryAt || build.retryAt <= Date.now()) await this.#deliver(build, build.terminal);
+        } else if (!build.retryAt) {
+          await this.#poll(build);
+        } else if (!canRetry(await this.journal.read(build.worker), build)) {
+          await this.#cancel(build);
+        } else if (build.retryAt > Date.now()) {
+          await this.#queued(build);
+        } else if (!due || build.retryAt < due.retryAt!) {
+          due = build;
+        }
       } catch (error) {
         logError(build, error);
       }
     }
     // Deliver reports before waiting for the serialized deployer. Handle at most one retry per alarm.
     if (due) await this.#dispatch(due).catch((error) => logError(due, error));
-    const keys = await this.journal.storage.list();
-    if ([...keys.keys()].some((k) => !k.startsWith(receiptPrefix))) await this.journal.storage.setAlarm(Date.now() + POLL_MS);
+    await this.#serialize(() => this.journal.schedule());
+  }
+
+  #cancel(build: Stored) {
+    return this.#finish(build, { state: "cancelled", url: build.url, summary: "A newer source superseded this build." });
   }
 
   async #dispatch(build: Stored) {
-    if (!canRetry(await this.journal.read(build.worker), build)) {
-      return this.#finish(build, { state: "cancelled", url: build.url, summary: "A newer source superseded this build." });
-    }
+    let transient = false;
     try {
       if (await this.retry(build)) return;
     } catch (error) {
       logError(build, error);
-      const failures = (build.dispatchFailures ?? 0) + 1;
-      if (failures < 3) {
-        const retryAt = Date.now() + POLL_MS * failures;
-        await this.#serialize(() => this.journal.save({ ...build, retryAt, dispatchFailures: failures }));
-        return;
-      }
+      transient = true;
     }
+    if (!canRetry(await this.journal.read(build.worker), build)) return this.#cancel(build);
+    if (transient && (build.retries ?? 0) < 2) return this.#defer(build);
     await this.#finish(build, { state: "failure", url: build.url, summary: "Factory could not retry the failed build." });
   }
 
-  // A router outage can outlast both the build and its timeout. Keep the result until the check is delivered.
+  async #defer(build: Stored) {
+    const retries = build.retries ?? 0;
+    await this.#serialize(() => this.journal.update(build, { retries: retries + 1, retryAt: retryAt(retries) }));
+  }
+
   async #finish(watched: Stored, terminal: NonNullable<Stored["terminal"]>) {
-    const key = watchKey(watched);
-    const saved = await this.#serialize(async () => {
-      if (!await this.journal.save({ ...watched, terminal })) return false;
-      if (terminal.state !== "success") await this.journal.failed(watched);
-      return true;
-    });
-    if (!saved) return;
-    await this.#report(watched, terminal);
-    await this.#serialize(() => this.journal.storage.delete(key));
+    const saved = await this.#serialize(() => this.journal.update(watched, { terminal, retryAt: undefined, retries: 0 }));
+    if (saved) await this.#deliver({ ...watched, retries: 0 }, terminal);
+  }
+
+  async #deliver(watched: Stored, terminal: NonNullable<Stored["terminal"]>) {
+    if (terminal.state !== "success") await this.#serialize(() => this.journal.failed(watched));
+    try {
+      await this.#report(watched, terminal);
+    } catch (error) {
+      logError(watched, error);
+      if ((watched.retries ?? 0) < MAX_REPORT_RETRIES) return this.#defer(watched);
+      logError(watched, "Build check delivery retries exhausted.");
+    }
+    await this.#serialize(() => this.journal.storage.delete(watchKey(watched)));
   }
 
   async #poll(watched: Stored) {
@@ -98,10 +114,7 @@ export class BuildReports {
     const { worker, owner, build: uuid } = watched;
     if (owner && !uuid) {
       const receipt = await journal.read(worker);
-      if (publication(receipt)?.commit !== watched.commit || receipt?.state === "deleting") {
-        return this.#finish(watched, { state: "cancelled", summary: "The source changed." });
-      }
-      if (receipt?.state === "staging") return;
+      if (receipt?.state !== "ready" || publication(receipt)?.commit !== watched.commit) return this.#cancel(watched);
       if (Date.now() - watched.since >= CLAIM_MS) return this.#failure(watched, "No build claimed this commit within ten minutes.");
       return this.#queued(watched);
     }
@@ -112,7 +125,7 @@ export class BuildReports {
     if (build.status !== "stopped") {
       if (!watched.url) {
         await this.#report(watched, { state: "in_progress", url });
-        await this.#serialize(() => journal.save({ ...watched, url }));
+        await this.#serialize(() => journal.update(watched, { url }));
       }
       return;
     }
@@ -138,9 +151,9 @@ export class BuildReports {
   }
 
   async #queued(watched: Stored) {
-    if (watched.queued || watched.retried || !watched.owner) return;
+    if (watched.queued || watched.url || watched.retried || !watched.owner) return;
     await this.#report(watched, { state: "queued" });
-    await this.#serialize(() => this.journal.save({ ...watched, queued: true }));
+    await this.#serialize(() => this.journal.update(watched, { queued: true }));
   }
 
   async #failure(watched: Stored, summary: string, url?: string) {
@@ -148,7 +161,7 @@ export class BuildReports {
       return this.#finish(watched, { state: "failure", url, summary });
     }
     const retryAt = Date.now() + RETRY_DELAY_MS;
-    if (!await this.#serialize(() => this.journal.save({ ...watched, url, retryAt }))) return;
+    if (!await this.#serialize(() => this.journal.update(watched, { url, retryAt, queued: true }))) return;
     await this.#report(watched, {
       state: "in_progress", url, summary: `${summary} Factory will retry in two minutes.`,
     });

@@ -66,7 +66,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     listBuilds: async () => builds,
     beforeStart: async (): Promise<void> => {},
   };
-  const { journal, values, kv } = memoryJournal();
+  const { journal, values, kv, fire } = memoryJournal();
   let outage = "";
   const interrupt = (where: string) => {
     if (cloudflare.interrupt === where) {
@@ -147,10 +147,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
       return ok({ deployments: [{ versions: [{ version_id: "serving", percentage: cloudflare.split ? 50 : 100 }] }] });
     }
     if (path === `/workers/scripts/${worker}/versions/serving`) return ok({ resources: cloudflare.built ? { bindings } : {}, annotations: { "workers/tag": cloudflare.version } });
-    if (path === `/workers/scripts/${worker}`) {
-      if (method === "GET") return new Response('export default { fetch: () => new Response("building", { status: 503 }) };');
-
-    }
+    if (path === `/workers/scripts/${worker}` && method === "GET") return new Response('export default { fetch: () => new Response("building", { status: 503 }) };');
     if (path === "/artifacts/namespaces/hub-namespace/repos" && method === "POST") {
       if (JSON.parse(String(init.body)).name === cloudflare.unavailableRepo) throw new Error("Second repo unavailable");
       artifact.description = JSON.parse(String(init.body)).description;
@@ -222,6 +219,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     run({ action: "adopt", repo, target, inventory: [{ worker, container: unit.container, hash }] });
   return {
     deploy, destroy, adopt, run, cloudflare, journal, values, kv, reports, poller: open(), open, rpc, gateway, databasePath,
+    fire: () => fire(open()),
     source: unit, worker, writes,
     approve(commit = cloudflare.head!, uuid = "build-0", owner = trigger.deploy_command.split(" ").at(-1)!) {
       return serialize(() => journal.approve({ worker, owner, commit, uuid }));

@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "test:cloudflare": "node scripts/build-sdk.ts && node scripts/build-outpost.ts && node packages/cloudflare/workers/test/cloudflare.e2e.ts --live",
     "compile": "tsx scripts/compile.ts",
     "viewer": "tsx scripts/compile.ts --view",
     "test": "node scripts/build-sdk.ts && node scripts/build-outpost.ts && node --test 'packages/*/router/*.test.ts' 'packages/*/workers/*.test.ts' 'packages/*/deployer/*.test.ts' 'packages/*/runner/*.test.ts' 'packages/*/lib/*.test.ts' 'packages/*/runtime/*.test.ts' 'packages/*/commands/*.test.ts'",

@@ -22,6 +22,22 @@ export const listen = async (t: TestContext, server: Server) => {
   return `http://127.0.0.1:${address.port}`;
 };
 
+export const stateModules = async () => {
+  const bundle = await rolldown({
+    input: join(import.meta.dirname, "../outpost-state.ts"), platform: "neutral", tsconfig: false,
+    external: [/^cloudflare:/, /^node:/], resolve: { conditionNames: ["workerd", "worker", "import", "default"] },
+  });
+  const { output } = await bundle.generate({ format: "esm", codeSplitting: false });
+  await bundle.close();
+  return {
+    "entry.mjs": `import state, {OutpostState} from './state.mjs';
+        export {OutpostState}; export default {fetch(request, env) {
+          return state.fetch(request, {STATE_DO:env.STATE_DO, STATE_TOKEN:{get:async()=>env.TEST_TOKEN}});
+        }}`,
+    "state.mjs": output[0].code,
+  };
+};
+
 export const stateStore = async (t: TestContext) => {
   const directory = mkdtempSync(join(tmpdir(), "factory-state-"));
   const ca = getCACertificates();
@@ -33,24 +49,14 @@ export const stateStore = async (t: TestContext) => {
     "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "key.pem", "-out", "cert.pem"], { cwd: directory, stdio: "ignore" });
   const httpsCert = readFileSync(join(directory, "cert.pem"), "utf8");
   setDefaultCACertificates([...ca, httpsCert]);
-  const bundle = await rolldown({
-    input: join(import.meta.dirname, "../outpost-state.ts"), platform: "neutral", tsconfig: false,
-    external: [/^cloudflare:/, /^node:/], resolve: { conditionNames: ["workerd", "worker", "import", "default"] },
-  });
-  const { output } = await bundle.generate({ format: "esm", codeSplitting: false });
-  await bundle.close();
   const { Miniflare, convertV4MiniflareOptions } = createRequire(import.meta.resolve("wrangler"))("miniflare");
   const token = crypto.randomUUID();
   const store = new Miniflare(convertV4MiniflareOptions({
     name: "state", host: "127.0.0.1", port: 0, cf: false, https: true, httpsCert,
     httpsKey: readFileSync(join(directory, "key.pem"), "utf8"), modulesRoot: directory,
-    modules: [
-      { type: "ESModule", path: join(directory, "entry.mjs"), contents: `import state, {OutpostState} from './state.mjs';
-        export {OutpostState}; export default {fetch(request, env) {
-          return state.fetch(request, {STATE_DO:env.STATE_DO, STATE_TOKEN:{get:async()=>env.TEST_TOKEN}});
-        }}` },
-      { type: "ESModule", path: join(directory, "state.mjs"), contents: output[0].code },
-    ],
+    modules: Object.entries(await stateModules()).map(([file, contents]) => ({
+      type: "ESModule", path: join(directory, file), contents,
+    })),
     compatibilityDate: COMPATIBILITY_DATE, compatibilityFlags: ["nodejs_compat"], bindings: { TEST_TOKEN: token },
     durableObjects: { STATE_DO: { className: "OutpostState", useSQLite: true } },
   }));
@@ -64,7 +70,7 @@ export const stateStore = async (t: TestContext) => {
   return { url, token, httpsCert, state: { url, token: credentials } };
 };
 
-export const buildWatch = async (t: TestContext) => {
+export const deployerCode = async () => {
   const options = functionBuildOptions("workerd");
   const bundle = await rolldown({
     ...options.input, input: join(import.meta.dirname, "../deployer.ts"),
@@ -76,6 +82,10 @@ export const buildWatch = async (t: TestContext) => {
   });
   const { output } = await bundle.generate({ ...options.output, codeSplitting: false });
   await bundle.close();
+  return output[0].code;
+};
+
+export const buildWatch = async (t: TestContext) => {
   const { Miniflare, convertV4MiniflareOptions } = createRequire(import.meta.resolve("wrangler"))("miniflare");
   const hub = new Miniflare(convertV4MiniflareOptions({
     name: "deployer", host: "127.0.0.1", port: 0, cf: false, modulesRoot: import.meta.dirname,
@@ -87,7 +97,7 @@ export const buildWatch = async (t: TestContext) => {
           const props = { containerId: "test", className: OutpostDeployment.name, enableInternet: false };
           return ctx.exports.ContainerProxy({ props }).fetch(request);
         } };` },
-      { type: "ESModule", path: join(import.meta.dirname, "deployer.mjs"), contents: output[0].code },
+      { type: "ESModule", path: join(import.meta.dirname, "deployer.mjs"), contents: await deployerCode() },
     ],
     compatibilityDate: COMPATIBILITY_DATE, compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
     kvNamespaces: ["FACTORY_KV"],

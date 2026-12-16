@@ -58,7 +58,7 @@ The Artifact resource owns the named Git repo. The Worker resource can upload a 
 
 The private Container reads fresh credentials for each request and runs the deployment in a Node worker thread. After four minutes the server stops the thread before admitting another deployment. The caller retries a busy response with backoff. A timeout can follow a successful write, so the next sync checks what Cloudflare accepted.
 
-Before a force push, Node records its commit, timestamp, nonce, prior head and target in `BuildWatch` through the private `builds.factory` outbound handler. If a response is lost, the next sync checks `refs/heads/main`. It can reproduce an unpushed commit or finish the handoff for a commit already on the server. A different remote head stops the operation.
+Before a force push, Node records its commit, timestamp, nonce, prior head and target in `BuildWatch` through the private `builds.factory` outbound handler. If a response is lost, the next sync checks `refs/heads/main`. It can reproduce an unpushed commit or finish the handoff for a commit already on the server. If a sync supersedes an unpushed change, Factory keeps the previous commit and its build result. An unexpected remote head stops the operation.
 
 The first push precedes trigger creation, so the deployer starts its build explicitly. It records the time and prior build IDs before the request. After a lost response it looks for one new matching build. It stops if it cannot identify one safely. Later pushes start builds automatically.
 

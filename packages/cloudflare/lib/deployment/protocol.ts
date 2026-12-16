@@ -61,7 +61,7 @@ export type Receipt = {
 
 export type JournalOperation =
   | { op: "pin"; worker: string; pins: Pins; creating?: Receipt["creating"]; imported?: string }
-  | { op: "cancel"; worker: string; commit: string }
+  | { op: "cancel"; worker: string; commit: string; head: string | null }
   | { op: "cancelRetry"; worker: string; commit: string; tag: string; trigger: string; repoId: string; builds: string[] }
   | { op: "confirmRetry"; worker: string; commit: string; tag: string; trigger: string; repoId: string; build: Build }
   | { op: "read" | "forget"; worker: string }

@@ -44,16 +44,21 @@ export class BuildJournal {
     await this.storage.put(key(worker), { hash });
   }
 
+  async #published(build: WatchedBuild, receipt: Receipt | undefined) {
+    if (!receipt) return (await this.kv.get(sourceKey(build.worker))) === build.hash;
+    return !receipt.deleting && receipt.hash === build.hash && (!receipt.commit || receipt.commit === build.commit);
+  }
+
   async current(build: WatchedBuild) {
     const receipt = await this.read(build.worker);
-    if (!receipt) return (await this.kv.get(sourceKey(build.worker))) === build.hash;
-    return !receipt.deleting && !receipt.pending && receipt.hash === build.hash &&
-      (!receipt.commit || receipt.commit === build.commit);
+    return !receipt?.pending && this.#published(build, receipt);
   }
 
   async failed(build: WatchedBuild) {
-    if (!await this.current(build)) return;
-    const { queued: _, ...receipt } = await this.read(build.worker) ?? { hash: "" };
+    const saved = await this.read(build.worker);
+    // An unpushed intent can still be cancelled, leaving this attempt as the last publication.
+    if (!await this.#published(build, saved)) return;
+    const { queued: _, ...receipt } = saved ?? { hash: "" };
     await this.storage.put(key(build.worker), { ...receipt, hash: "", commit: build.commit });
     await this.kv.delete(sourceKey(build.worker));
   }
@@ -141,7 +146,13 @@ export class BuildJournal {
       }
       case "cancel": {
         if (receipt.pending?.commit !== operation.commit) throw new Error(`Unexpected start for ${worker}.`);
-        const { pending, queued, ...rest } = receipt;
+        const { pending, ...last } = receipt;
+        if (operation.head !== pending.commit) {
+          if (pending.starting || operation.head !== pending.previous) throw new Error(`Unexpected Artifacts main for ${worker}.`);
+          await this.storage.put(record, last);
+          return last;
+        }
+        const { queued: _, ...rest } = last;
         const next = { ...rest, hash: "", commit: pending.commit };
         await this.storage.put(record, next);
         return next;

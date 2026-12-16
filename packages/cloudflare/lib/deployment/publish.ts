@@ -65,7 +65,7 @@ export const publish = async (params: Publish) => {
       throw new Error(`The interrupted build for ${worker} belongs to a different deployment.`);
     }
     if (head === pending.commit && pending.manual && !pending.starting && pending.hash !== hash) {
-      await journal({ op: "cancel", worker, commit: pending.commit });
+      await journal({ op: "cancel", worker, commit: pending.commit, head });
     } else if (head === pending.commit) {
       const id = await finish(pending);
       if (pending.hash === hash) return id;
@@ -76,6 +76,9 @@ export const publish = async (params: Publish) => {
       if (prepared.commit !== pending.commit) throw new Error(`Cannot reproduce the interrupted commit for ${worker}.`);
       await prepared.push();
       return finish(pending);
+    } else {
+      const restored = await journal({ op: "cancel", worker, commit: pending.commit, head });
+      if (trigger && restored.hash === hash) return trigger;
     }
   } else if (receipt.commit && head !== receipt.commit) {
     throw new Error(`Artifacts main for ${worker} no longer matches the last Factory push.`);

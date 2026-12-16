@@ -154,7 +154,7 @@ const preflight = async (job: Deployment, services: Services, runtime: NodeDurab
             else if (!builds.some((b) => b.build_trigger_metadata?.commit_hash === pending.commit &&
               (!b.trigger || b.trigger.trigger_uuid === live.trigger))) throw new Error(`Waiting for the build of ${worker}.`);
           }
-          cleanup.push(async () => { await services.journal({ op: "cancel", worker, commit: pending.commit }); });
+          cleanup.push(async () => { await services.journal({ op: "cancel", worker, commit: pending.commit, head }); });
         }
         const builds = live.tag ? await idle(services.token, target, worker, live.tag) : [];
         await services.journal({ op: "checkIdle", worker, builds });
@@ -256,7 +256,7 @@ const repair = async (job: Extract<Deployment, { action: "repair" }>, services: 
   if (request.kind !== "not-started" || builds.some((b) => !pending.starting!.before.includes(b.build_uuid))) {
     throw new Error(`Cannot rule out a build for ${commit}.`);
   }
-  await journal({ op: "cancel", worker, commit });
+  await journal({ op: "cancel", worker, commit, head });
 };
 
 /** The classes close over this request. Notation records even hidden params in the workflow journal. */

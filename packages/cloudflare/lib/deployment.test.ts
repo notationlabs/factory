@@ -683,6 +683,35 @@ test("an interrupted empty repo needs explicit confirmation of its exact ID", as
   assert.equal(f.events.filter((event) => event.endsWith("/repos")).length, 1);
 });
 
+for (const interruption of ["superseded", "removal", "failure"]) {
+  test(`cancelling an unpushed intent keeps the actual Git head after ${interruption}`, async (t) => {
+    const f = await fixture(t);
+    const first = (await f.deploy()).started[0]!;
+    f.live.interrupt = "before push";
+    await assert.rejects(f.deploy([await source("dev", "changed")]), /before push/);
+    if (interruption === "removal") {
+      const handle = f.journal.handle.bind(f.journal);
+      t.mock.method(f.journal, "handle", async (op: Parameters<Journal>[0]) => {
+        const saved = await handle(op);
+        if (op.op === "cancel") throw new Error("Interrupted after cancel");
+        return saved;
+      });
+      await assert.rejects(f.destroy(), /Interrupted after cancel/);
+      assert.equal((await f.journal.read(first.worker))?.commit, f.live.head);
+    } else if (interruption === "failure") {
+      f.live.builds[0]!.build_outcome = "fail";
+      await f.poller.alarm();
+      assert.equal((await f.journal.read(first.worker))?.hash, "");
+    }
+    const { started } = await f.deploy();
+    assert.equal(started[0]?.commit, f.live.head);
+    if (interruption === "failure") assert.notEqual(f.live.head, first.commit);
+    else assert.deepEqual(started, [first]);
+    assert.equal((await f.journal.read(first.worker))?.pending, undefined);
+    assert.equal(f.events.filter((event) => event === "push").length, interruption === "failure" ? 2 : 1);
+  });
+}
+
 test("a superseded push never starts a manual build or watch for the old commit", async (t) => {
   const f = await fixture(t);
   f.live.interrupt = "after push";

@@ -21,12 +21,15 @@ const context = (evaluate: DeployerContext["evaluate"]) => {
 
 test("deploy stores the evaluated outpost, with the repo as the scope of unscoped channels", async () => {
   const { ctx, stored } = context(async () => ({
+    containers: { dev: {} },
     channels: { issues: { provider: "github", connection: "gh" } },
   }));
   const status = await deploy("acme/api", { ref: "abc", files: { "infra.ts": "" } }, ctx);
   assert.equal(status.state, "deployed");
   assert.equal(status.ref, "abc");
+  assert.deepEqual(status.containers, ["dev"]);
   assert.deepEqual(stored["acme/api"], {
+    containers: { dev: {} },
     channels: { issues: { provider: "github", connection: "gh", scope: "acme/api" } },
   });
 });

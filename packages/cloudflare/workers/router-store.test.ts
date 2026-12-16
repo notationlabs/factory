@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { FactoryStatus } from "@notation/factory/router";
 import { type RouterEnv, routerStore } from "./router-store.ts";
 import { importWorker } from "./test/worker-import.ts";
 import type { KVNamespace } from "./types.ts";
@@ -50,6 +51,81 @@ const syncObject = async () => {
   return { sync, env, kv, fire, alarm: () => alarm };
 };
 
+const deployQueue = async (deploy: (ref: string) => Promise<void> = async () => {}) => {
+  const queue = await syncObject();
+  const refs: string[] = [];
+  const statuses: FactoryStatus[] = [];
+  let head = "current";
+  queue.env.CHANNEL = {
+    read: async (_repo: string, _dir: string, ref?: string) => ({ ref: ref ?? head, files: {} }),
+    writeStatus: async (_repo: string, status: FactoryStatus) => statuses.push(status),
+  };
+  queue.env.FACTORY_DEPLOYER = { deploy: async (_repo, source) => {
+    refs.push(source.ref);
+    await deploy(source.ref);
+    return { state: "deployed", ref: source.ref, at: "now" };
+  } } as RouterEnv["FACTORY_DEPLOYER"];
+  return { ...queue, refs, statuses, push: (ref: string) => { head = ref; } };
+};
+
+test("a late webhook and a hub sync deploy the current default branch once", async () => {
+  const { sync, fire, refs, alarm } = await deployQueue();
+  await sync.start([{ repo: "acme/api" }, { repo: "acme/api", ref: "current" }]);
+  await sync.start([{ repo: "Acme/API", ref: "older" }]);
+
+  await fire();
+
+  assert.deepEqual(refs, ["current"]);
+  assert.equal(alarm(), undefined);
+});
+
+test("a push arriving during deployment gets its own turn", async () => {
+  const { sync, fire, refs, push } = await deployQueue(async (ref) => {
+    if (ref !== "current") return;
+    push("next");
+    await sync.start([{ repo: "acme/api", ref: "next" }]);
+  });
+
+  await sync.start([{ repo: "acme/api" }]);
+  await fire();
+  await fire();
+
+  assert.deepEqual(refs, ["current", "next"]);
+});
+
+test("a transient error appears in the log while the queue waits to retry the latest source", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const { sync, fire, kv, statuses, push, alarm } = await deployQueue(async (ref) => {
+    if (ref === "current") throw new Error("Container unavailable");
+  });
+  await sync.start([{ repo: "acme/api" }]);
+  await fire();
+  const [attempt] = await (await deploys(kv)).list();
+  assert.equal(attempt!.status.error, "Container unavailable");
+  assert.equal(attempt!.status.ref, "current");
+  assert.deepEqual(statuses, []);
+
+  push("next");
+  t.mock.timers.tick(alarm()! - Date.now());
+  await fire();
+
+  assert.deepEqual(statuses.map(({ ref, state }) => [ref, state]), [["next", "deployed"]]);
+  assert.equal(alarm(), undefined);
+});
+
+test("exhausted retries report the commit that the deployer read", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const { sync, fire, statuses, alarm } = await deployQueue(async () => { throw new Error("busy"); });
+  await sync.start([{ repo: "acme/api", ref: "old" }]);
+  for (let i = 0; i < 13; i++) {
+    t.mock.timers.tick(alarm()! - Date.now());
+    await fire();
+  }
+
+  assert.deepEqual(statuses.map(({ ref, error }) => [ref, error]), [["current", "busy"]]);
+  assert.equal(alarm(), undefined);
+});
+
 test("a blocked removal retries after other work", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1000 });
   const { sync, env, kv, fire, alarm } = await syncObject();
@@ -66,7 +142,10 @@ test("a blocked removal retries after other work", async (t) => {
   await fire();
   assert.match((await (await deploys(kv)).list())[0]!.status.error!, /active build/);
   await fire();
-  assert.ok(alarm()! > Date.now());
+  const due = alarm();
+  assert.ok(due! > Date.now());
+  await sync.start([{ repo: "Acme/API", removed: true }]);
+  assert.equal(alarm(), due);
   t.mock.timers.tick(alarm()! - Date.now());
   await fire();
   assert.deepEqual(removed, ["acme/api", "acme/web", "acme/api"]);

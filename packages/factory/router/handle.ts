@@ -901,7 +901,7 @@ const redeploy = async (
   store: RouterStore,
   finalAttempt = true,
 ) => {
-  const { repo, ref } = change;
+  const { repo } = change;
   const log = store.deploys;
   if (change.removed) {
     await deployer.remove(repo);
@@ -914,20 +914,22 @@ const redeploy = async (
     await deployer.remove(repo);
     status = { state: "failed", error: `The hub doesn't serve ${repo}: the code host's allow list doesn't include it.`, at: at() };
   } else {
+    let ref = change.ref;
     try {
-      status = await deployer.deploy(repo, await channel.read(repo, FACTORY_DIR, ref));
+      const files = await channel.read(repo, FACTORY_DIR, ref);
+      ref = files.ref;
+      status = await deployer.deploy(repo, files);
     } catch (error) {
-      // A busy build or an interrupted request can be retried. A bad config returns a failed status directly.
-      if (!finalAttempt) throw error;
       status = { state: "failed", ref, error: message(error), at: at() };
+      if (!finalAttempt) {
+        await log?.put(repo, status);
+        return "retry";
+      }
     }
   }
   await log?.put(repo, status);
   await channel.writeStatus(repo, status);
-  if (log && status.state === "deployed") {
-    const outpost = await store.outpost(repo);
-    if (outpost) await log.pruneBuilds(repo, [...Object.keys(outpost.containers), ...(status.builds ?? [])]);
-  }
+  if (status.state === "deployed" && status.containers) await log?.pruneBuilds(repo, status.containers);
   console.log(JSON.stringify({ repo, ...status }));
   return "done" as const;
 };

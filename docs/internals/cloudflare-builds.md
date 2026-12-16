@@ -1,6 +1,6 @@
 # Cloudflare outpost builds
 
-The hub deploys a private Worker with a Worker Loader, a `BuildWatch` Durable Object and one `OutpostDeployment` Durable Object that hosts a Node 24 Container. Both webhook changes and hub syncs enter the router's durable `RepoSync` queue. One alarm handles one repo, so cold starts and deployment leases can outlast a webhook request.
+The hub deploys a private Worker with a Worker Loader, a `BuildWatch` Durable Object and one `OutpostDeployment` Durable Object that hosts a Node 24 Container. Both webhook changes and hub syncs enter the router's durable `RepoSync` queue. The queue combines pending changes for the same repo. Each alarm reads one repo’s current default branch, so a delayed webhook cannot roll it back. A push during deployment gets another turn.
 
 ```mermaid [Cloudflare outpost build pipeline]
 flowchart LR
@@ -106,7 +106,7 @@ The private Container takes one request at a time. Each runs in a Node worker th
 
 `BuildWatch` sends all build checks. Its first alarm runs as soon as it accepts a commit. It reports a queued check if the job is still waiting, then polls every 30 seconds. It signs each report for the original code host ref. It saves the final result before delivery and retries up to eight times with increasing delays. If delivery still fails, it logs the error and stops polling. A superseded job can close the check on its own ref without overwriting the latest build in the deploy log.
 
-The router reports invalid configuration immediately. If the deployer is busy or a deployment request fails, `RepoSync` retries before posting a failed deploy status. A stopped build with conflicting ownership reports failure and leaves cleanup blocked.
+The router reports invalid configuration immediately. When a request fails, `RepoSync` records the error and commit in the deploy log. It retries temporary failures before posting a failed status to the code host. After success, the router uses the evaluated config to prune builds for removed containers. A stopped build with conflicting ownership reports failure and leaves cleanup blocked.
 
 After a failure or termination, the watch waits two minutes and asks the same deployment Container for one retry. If no job claimed a commit within ten minutes, the watch closes it before scheduling that retry. A late job cannot publish a closed commit. An approved job keeps permission until Cloudflare lists that UUID as stopped, even if it disappears from history.
 

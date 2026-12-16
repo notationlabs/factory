@@ -1652,7 +1652,8 @@ test("a deploy drops the logged builds of containers that the outpost no longer 
   await deploys.putBuild("acme/api", "ci", { state: "success", ref: "old", at: "then" });
   await deploys.putBuild("acme/api", "gone", { state: "success", ref: "old", at: "then" });
   const s: RouterStore = { ...sourceStore(sourceChannel([{ repo: "acme/api", ref: "abc" }], []), []), deploys };
-  s.outpost = async () => ({ ...runOutpost, containers: { ci: runOutpost.containers.dev! } });
+  s.deployer!.deploy = async () => ({ state: "deployed", ref: "abc", at: "now", containers: ["ci"] });
+  s.outpost = async () => assert.fail("Pruning must not depend on a KV read after a write");
   await call(s);
   assert.deepEqual(Object.keys((await deploys.list())[0]!.builds), ["ci"]);
 });

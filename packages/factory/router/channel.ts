@@ -201,6 +201,8 @@ export type FactoryStatus = {
   at: string;
   /** The containers whose images this deploy started building. Each build's progress is in its `factory/build <container>` check, not here. */
   builds?: string[];
+  /** All containers in the deployed config, including images that did not need a new build. */
+  containers?: string[];
 };
 
 /** A container image's build, as a check on the commit it was built from. */

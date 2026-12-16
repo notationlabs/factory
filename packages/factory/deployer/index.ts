@@ -158,5 +158,6 @@ export const deploy = async (
   }
   // Unlike a config error, a lost deployment reply or a blocked container removal needs a retry.
   const builds = await context.putOutpost(repo, outpost, files, ref, executables);
-  return { state: "deployed", ref, at: new Date().toISOString(), ...(builds.length && { builds }) };
+  const containers = Object.keys(outpost.containers);
+  return { state: "deployed", ref, at: new Date().toISOString(), containers, ...(builds.length && { builds }) };
 };

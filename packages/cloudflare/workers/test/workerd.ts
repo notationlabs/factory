@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
+import type { Server as HttpsServer } from "node:https";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,13 +14,14 @@ import { sources } from "@notation/std/stateless";
 import { rolldown } from "rolldown";
 import { COMPATIBILITY_DATE } from "../../implementations/code.ts";
 
-export const listen = async (t: TestContext, server: Server) => {
+export const listen = async (t: TestContext, server: Server | HttpsServer) => {
   server.listen(0, "127.0.0.1");
   t.after(() => { server.close(); server.closeAllConnections(); });
   await once(server, "listening");
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  return `http://127.0.0.1:${address.port}`;
+  const protocol = "setSecureContext" in server ? "https" : "http";
+  return `${protocol}://127.0.0.1:${address.port}`;
 };
 
 export const workerModule = async (file: string) => {
@@ -42,22 +44,26 @@ export const stateModules = async () => {
   };
 };
 
-export const stateStore = async (t: TestContext) => {
-  const directory = mkdtempSync(join(tmpdir(), "factory-state-"));
-  const ca = getCACertificates();
-  t.after(() => {
-    setDefaultCACertificates(ca);
-    rmSync(directory, { recursive: true, force: true });
-  });
+export const testTLS = (t: TestContext) => {
+  const directory = mkdtempSync(join(tmpdir(), "factory-tls-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
     "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "key.pem", "-out", "cert.pem"], { cwd: directory, stdio: "ignore" });
-  const httpsCert = readFileSync(join(directory, "cert.pem"), "utf8");
+  const cert = readFileSync(join(directory, "cert.pem"), "utf8");
+  const key = readFileSync(join(directory, "key.pem"), "utf8");
+  return { directory, cert, key };
+};
+
+export const stateStore = async (t: TestContext) => {
+  const { directory, cert: httpsCert, key: httpsKey } = testTLS(t);
+  const ca = getCACertificates();
+  t.after(() => setDefaultCACertificates(ca));
   setDefaultCACertificates([...ca, httpsCert]);
   const { Miniflare, convertV4MiniflareOptions } = createRequire(import.meta.resolve("wrangler"))("miniflare");
   const token = crypto.randomUUID();
   const store = new Miniflare(convertV4MiniflareOptions({
     name: "state", host: "127.0.0.1", port: 0, cf: false, https: true, httpsCert,
-    httpsKey: readFileSync(join(directory, "key.pem"), "utf8"), modulesRoot: directory,
+    httpsKey, modulesRoot: directory,
     modules: Object.entries(await stateModules()).map(([file, contents]) => ({
       type: "ESModule", path: join(directory, file), contents,
     })),

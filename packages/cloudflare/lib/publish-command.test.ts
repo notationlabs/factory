@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import childProcess from "node:child_process";
-import { syncBuiltinESMExports } from "node:module";
+import { execFile } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { createServer } from "node:https";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { test, type TestContext } from "node:test";
 import { deriveKey } from "@notation/factory/router";
-import { buildWatch } from "../workers/test/workerd.ts";
+import { buildWatch, listen, testTLS } from "../workers/test/workerd.ts";
 
 test("workerd authorizes exactly one build UUID using a credential scoped to the Worker", async (t) => {
   const hub = await buildWatch(t);
@@ -36,54 +39,43 @@ test("workerd authorizes exactly one build UUID using a credential scoped to the
   assert.equal(await (await claim(contenders[winner]!)).text(), tag);
 });
 
-function buildCommand(t: TestContext, response: Response) {
-  const key = "test-build-secret";
-  const owner = "factory-" + "b".repeat(32);
-  const commit = "c".repeat(40);
-  const uuid = crypto.randomUUID();
+async function publish(t: TestContext, tag?: string) {
+  const { directory, key, cert } = testTLS(t);
   const worker = "worker";
-  const original = { env: process.env, argv: process.argv };
-  t.after(() => {
-    Object.assign(process, original);
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  });
-  process.argv = [process.execPath, "factory-deploy.mjs", owner];
-  process.env = {
-    PATH: "", FACTORY_WORKER: worker, FACTORY_ROUTER: "https://router.example", FACTORY_PUBLISH_KEY: key,
-    WORKERS_CI_COMMIT_SHA: commit, WORKERS_CI_BUILD_UUID: uuid,
-  };
-  const deploy = t.mock.method(childProcess, "execFileSync", () => {
-    assert.equal(process.env.FACTORY_PUBLISH_KEY, undefined);
-  });
-  syncBuiltinESMExports();
-  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    assert.equal(url.href, "https://router.example/_factory/publish");
-    assert.equal(init.redirect, "error");
-    assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${key}`);
-    assert.deepEqual(JSON.parse(String(init.body)), { worker, owner, commit, uuid });
-    return response;
-  });
+  const commit = "c".repeat(40);
+  const owner = "factory-" + "b".repeat(32);
+  const uuid = crypto.randomUUID();
+  const router = await listen(t, createServer({ key, cert }, async (request, response) => {
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, "/_factory/publish");
+    assert.equal(request.headers.authorization, "Bearer test-key");
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    assert.deepEqual(JSON.parse(body), { worker, owner, commit, uuid });
+    response.writeHead(tag ? 200 : 403).end(tag);
+  }));
 
-  return {
-    run: () => import(new URL(`./deployment/factory-deploy.mjs?${uuid}`, import.meta.url).href),
-    commands: () => deploy.mock.calls.map(({ arguments: args }) => args.slice(0, 2)),
-  };
+  // Only this child can find the stand-in for npx. It prints what Wrangler would receive.
+  writeFileSync(join(directory, "npx"), '#!/bin/sh\nset -u\ntest -z "${FACTORY_PUBLISH_KEY-}" || exit 1\nprintf "%s " "$@"\n', { mode: 0o700 });
+  const script = join(import.meta.dirname, "deployment/factory-deploy.mjs");
+  return promisify(execFile)(process.execPath, [script, owner], {
+    timeout: 10_000,
+    env: {
+      PATH: directory, NODE_EXTRA_CA_CERTS: join(directory, "cert.pem"),
+      FACTORY_WORKER: worker, FACTORY_ROUTER: router, FACTORY_PUBLISH_KEY: "test-key",
+      WORKERS_CI_COMMIT_SHA: commit, WORKERS_CI_BUILD_UUID: uuid,
+    },
+  });
 }
 
 test("the deploy command passes Wrangler only the approved tag and strips the publish key", async (t) => {
   const tag = "a".repeat(24);
-  const build = buildCommand(t, new Response(tag));
 
-  await build.run();
+  const { stdout } = await publish(t, tag);
 
-  assert.deepEqual(build.commands(), [["npx", ["wrangler", "deploy", "--tag", tag]]]);
+  assert.equal(stdout.trim(), `wrangler deploy --tag ${tag}`);
 });
 
 test("a rejected build exits without invoking Wrangler", async (t) => {
-  const build = buildCommand(t, new Response(null, { status: 403 }));
-
-  await assert.rejects(build.run(), /did not authorize/);
-
-  assert.deepEqual(build.commands(), []);
+  await assert.rejects(publish(t), { stdout: "", stderr: /did not authorize/ });
 });

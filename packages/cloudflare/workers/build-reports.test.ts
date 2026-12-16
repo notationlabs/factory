@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import type { Build } from "../lib/deployment/builds.ts";
 import { type Journal, outpostWorkerName } from "../lib/deployment/protocol.ts";
-import { BuildJournal, type Stored, watchKey } from "./build-journal.ts";
+import { type Stored, watchKey } from "./build-journal.ts";
 import { BuildReports, journalQueue } from "./build-reports.ts";
-import type { KVNamespace } from "./types.ts";
+import { memoryJournal } from "./test/journal.ts";
 
 const settings = {
   accountId: "account", namespace: "namespace", prefix: "outposts", deployer: "deployer", routerWorker: "router",
@@ -19,15 +19,7 @@ const key = watchKey(build);
 const ok = (result: unknown) => Response.json({ success: true, result });
 
 const fixture = async () => {
-  const values = new Map<string, unknown>();
-  const journal = new BuildJournal({
-    get: async (key) => values.get(key),
-    put: async (key, value) => void values.set(key, structuredClone(value)),
-    delete: async (key) => values.delete(key),
-    list: async (options) => new Map([...values].filter(([k]) => k.startsWith(options?.prefix ?? ""))),
-    getAlarm: async () => null,
-    setAlarm: async () => {},
-  }, { delete: async () => {} } as unknown as KVNamespace);
+  const { journal, values } = memoryJournal();
   const serialize = journalQueue();
   const rpc: Journal = (operation) => serialize(() => journal.handle(operation));
   await rpc({ op: "reserve", intent });

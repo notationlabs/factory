@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import { NodeDurableRuntime } from "@notation/core";
+import type { BuildReport } from "@notation/factory/router";
+import type { sources } from "@notation/std/stateless";
+import type { Build } from "../../lib/deployment/builds.ts";
+import { deploymentScope, reconcile } from "../../lib/deployment/deploy.ts";
+import { type Deployment, type Journal, type JournalOperation, outpostWorkerName, type Repair, type Source, sourceHash } from "../../lib/deployment/protocol.ts";
+import { commitSource, type GitRemote } from "../../lib/deployment/source-commit.ts";
+import type { Stored } from "../build-journal.ts";
+import { BuildReports } from "../build-reports.ts";
+import { memoryJournal } from "./journal.ts";
+
+export const target = {
+  accountId: "acc", prefix: "app--stage--outposts", namespace: "hub-namespace", deployer: "hub-deployer",
+  routerWorker: "hub-router", compatibilityDate: "2026-10-12",
+};
+export const repo = "Acme/An_Example.With--A-Long-Name-0123456789";
+export const secret = "not-a-real-builds-token-do-not-persist";
+export const source = async (container = "dev", text = "confidential-source-text") => {
+  const worker = await outpostWorkerName(target, repo, container);
+  const files = {
+    ".factory/infra.ts": text,
+    "outpost.js": "bundled-worker-content",
+    Dockerfile: "FROM private-dockerfile",
+    "wrangler.json": "private-wrangler-config",
+  };
+  return { worker, container, files, executables: [], hash: await sourceHash(files, []) };
+};
+
+export const localOutpost = async (t: TestContext, state?: { url: string; token: InstanceType<typeof sources.Env>["credentials"]["value"] }) => {
+  const directory = mkdtempSync(join(tmpdir(), "factory-test-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "state.db");
+  const unit = await source();
+  const { worker } = unit;
+  const app = { id: "app", name: worker.replace(/-{2,}/g, "-"), durable_objects: { namespace_id: "do" } };
+  const artifact = {
+    id: "repo-id", name: worker, remote: `https://acc.artifacts.cloudflare.net/git/hub-namespace/${worker}.git`,
+  };
+  const trigger = {
+    trigger_uuid: "trigger", external_script_id: "tag", branch_includes: ["main"], build_command: "",
+    deploy_command: "npx wrangler deploy", root_directory: "/",
+    repo_connection: {
+      repo_id: artifact.id, repo_name: worker, provider_type: "cloudflare_artifacts", provider_account_id: target.namespace,
+    },
+  };
+  const bindings = [
+    { type: "plain_text", name: "WORKER_NAME", text: worker },
+    { type: "plain_text", name: "REPO", text: repo },
+    { type: "plain_text", name: "CONTAINER", text: unit.container },
+    { type: "service", name: "DEPLOYER", service: target.deployer },
+    { type: "service", name: "SERVICES", service: target.routerWorker, entrypoint: "ServiceGateway" },
+    { type: "durable_object_namespace", name: "OUTPOSTS", class_name: "OutpostContainer", namespace_id: "do" },
+  ];
+  const writes: string[] = [];
+  const reports: { report: BuildReport; signature: string }[] = [];
+  const builds: Build[] = [];
+  const cloudflare = {
+    repo: false, worker: false, built: false, trigger: false, app: false, tag: "tag", bindings, artifact, appRecord: app, triggerRecord: trigger,
+    head: null as string | null, interrupt: "", unavailableRepo: "", builds, split: false, conflict: false, reserved: false,
+  };
+  const { journal, values } = memoryJournal();
+  const interrupt = (where: string) => {
+    if (cloudflare.interrupt === where) {
+      cloudflare.interrupt = "";
+      throw new Error(`Interrupted ${where}`);
+    }
+  };
+  const remote: GitRemote = {
+    head: async () => cloudflare.head,
+    prepare: async (source, nonce, timestamp) => {
+      const { commit } = await commitSource(source.files, source.executables, nonce, timestamp);
+      return { commit, push: async () => {
+        interrupt("before push");
+        writes.push("push");
+        cloudflare.head = commit;
+        interrupt("after push");
+      } };
+    },
+  };
+  const ok = (result: unknown) => Response.json({ success: true, result });
+  const absent = () => Response.json({ success: false }, { status: 404 });
+  const router = "https://router.example";
+  const poller = new BuildReports(journal, { ...target, router, sleepAfter: "10m", maxInstances: 5 }, secret, "test-root-key");
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit = {}) => {
+    if (url === `${router}/builds`) {
+      reports.push(JSON.parse(String(init.body)));
+      return ok({});
+    }
+    const path = new URL(url).pathname.replace("/client/v4/accounts/acc", "");
+    const method = init.method ?? "GET";
+    if (method !== "GET") writes.push(`${method} ${path}`);
+    if (cloudflare.unavailableRepo && path.endsWith(cloudflare.unavailableRepo)) return absent();
+    if (path === "/client/v4/user/tokens/verify") return ok({ id: "user-token" });
+    if (path === "/builds/tokens") return ok([{ cloudflare_token_id: "user-token", build_token_uuid: "token-uuid" }]);
+    if (path === "/containers/applications") return ok(cloudflare.app ? [app] : []);
+    if (path === "/containers/applications/app" && method === "DELETE") {
+      cloudflare.app = false;
+      return ok({});
+    }
+    if (path === `/workers/services/${worker}`) {
+      return cloudflare.worker ? ok({ default_environment: { script: { tag: cloudflare.tag } } }) : absent();
+    }
+    if (path === "/workers/workers" && method === "POST") {
+      if (cloudflare.conflict || cloudflare.reserved) return Response.json({ success: false }, { status: 409 });
+      cloudflare.reserved = true;
+      interrupt("after reservation");
+      return ok({ name: worker, id: cloudflare.tag });
+    }
+    if (path === `/workers/workers/${worker}`) {
+      return cloudflare.reserved || cloudflare.worker ? ok({ name: worker, id: cloudflare.tag }) : absent();
+    }
+    if (path === "/workers/workers/tag/versions") return ok(cloudflare.worker ? [{ id: "serving" }] : []);
+    if (path === "/workers/workers/tag" && method === "DELETE") {
+      cloudflare.worker = cloudflare.reserved = false;
+      return ok({});
+    }
+    if (path === `/workers/scripts/${worker}/deployments`) {
+      return ok({ deployments: [{ versions: [{ version_id: "serving", percentage: cloudflare.split ? 50 : 100 }] }] });
+    }
+    if (path === `/workers/scripts/${worker}/versions/serving`) return ok({ resources: cloudflare.built ? { bindings } : {} });
+    if (path === `/workers/scripts/${worker}`) {
+      if (method === "GET") return new Response('export default { fetch: () => new Response("building", { status: 503 }) };');
+      if (method === "PUT") {
+        interrupt("before placeholder");
+        assert.ok(cloudflare.reserved);
+        assert.equal(cloudflare.worker, false, "a live Worker must never be overwritten");
+        assert.equal(await ((init.body as FormData).get("placeholder.js") as Blob).text(),
+          'export default { fetch: () => new Response("building", { status: 503 }) };');
+        cloudflare.worker = true;
+        interrupt("after placeholder");
+      }
+      return ok({ tag: cloudflare.tag });
+    }
+    if (path === "/artifacts/namespaces/hub-namespace/repos" && method === "POST") {
+      if (JSON.parse(String(init.body)).name === cloudflare.unavailableRepo) throw new Error("Second repo unavailable");
+      cloudflare.repo = true;
+      interrupt("after repo");
+      return ok(artifact);
+    }
+    if (path === `/artifacts/namespaces/hub-namespace/repos/${worker}`) {
+      if (method === "DELETE") cloudflare.repo = false;
+      return cloudflare.repo ? ok(artifact) : absent();
+    }
+    if (path === "/builds/workers" && method === "POST") {
+      cloudflare.trigger = true;
+      interrupt("after trigger");
+      return ok({});
+    }
+    if (path === "/builds/workers/tag/triggers") return ok(cloudflare.trigger ? [trigger] : []);
+    if (path === "/builds/workers/tag/builds") return ok(builds);
+    if (path === "/builds/triggers/trigger/builds" && method === "POST") {
+      interrupt("before start");
+      if (cloudflare.interrupt === "reject") {
+        cloudflare.interrupt = "";
+        return Response.json({ success: false }, { status: 403 });
+      }
+      const build: Build = {
+        build_uuid: `build-${builds.length}`, created_on: new Date(Date.now()).toISOString(),
+        status: "stopped", build_outcome: "success",
+      };
+      builds.push(build);
+      interrupt("after start");
+      return ok(build);
+    }
+    if (path === "/builds/triggers/trigger" && method === "DELETE") {
+      cloudflare.trigger = false;
+      interrupt("after trigger delete");
+      return ok({});
+    }
+    throw new Error(`Unexpected request ${method} ${path}`);
+  });
+
+  let afterJournal: (operation: JournalOperation) => void = () => {};
+  const run = async (job: Deployment) => {
+    const deployment = await deploymentScope(target, job.repo);
+    const runtime = state ? await NodeDurableRuntime.open({ deployment: { ...deployment, state } }) :
+      new NodeDurableRuntime({ databasePath, deployment });
+    const call: Journal = async (op) => {
+      if (op.op === "accept") interrupt("before watch");
+      const result = await journal.handle(op);
+      afterJournal(op);
+      if (op.op === "accept") interrupt("after watch");
+      return result;
+    };
+    try {
+      const started = await reconcile(job, { token: secret, journal: call, remote: () => remote }, runtime);
+      return { started, state: await runtime.state.values() };
+    } finally {
+      runtime.close();
+    }
+  };
+  const deploy = (sources: Source[] = [unit]) => run({ action: "deploy", repo, target, sources, ref: "ref" });
+  const destroy = (tracked?: Deployment["tracked"]) => run({ action: "destroy", repo: repo.toLowerCase(), target, tracked });
+  const adopt = async (hash = unit.hash) => {
+    const result = await run({ action: "adopt", repo, target, inventory: [{ worker, container: unit.container, hash }] });
+    await journal.adopt(worker, hash);
+    return result;
+  };
+  const repair = (kind: Repair["kind"], commit = cloudflare.head!, repoId = artifact.id) => {
+    const unit = { repo, repoId, worker, container: "dev" };
+    const linked = { ...unit, tag: cloudflare.tag, trigger: trigger.trigger_uuid };
+    const repair: Repair = kind === "repo" ? { kind, ...unit } : kind === "worker" ? { kind, ...unit, tag: cloudflare.tag } :
+      kind === "application" ? { kind, ...linked, appId: app.id, namespaceId: "do" } :
+      kind === "retry-started" || kind === "started" ?
+        { kind, ...linked, commit, build: kind === "started" ? "build-0" : "build-1" } : { kind, ...linked, commit };
+    return run({ action: "repair", repo, target, repair });
+  };
+  return {
+    deploy, destroy, adopt, repair, run, cloudflare, journal, values, reports, poller, databasePath,
+    source: unit, worker, writes,
+    async interruptDeployment(point: string) {
+      cloudflare.interrupt = point;
+      await assert.rejects(deploy(), point === "reject" ? /failed with status 403/ : new RegExp(`Interrupted ${point}`));
+    },
+    get pushes() { return writes.filter((event) => event === "push").length; },
+    get starts() { return writes.filter((event) => event.endsWith("/trigger/builds")).length; },
+    receipt: () => journal.read(worker),
+    watch: (commit: string) => values.get(`${worker}/${commit}`) as Stored | undefined,
+    afterJournal: (callback: typeof afterJournal) => { afterJournal = callback; },
+  };
+};
+
+export type LocalOutpost = Awaited<ReturnType<typeof localOutpost>>;
+
+export const legacyOutpost = async (t: TestContext, state?: Parameters<typeof localOutpost>[1]) => {
+  const outpost = await localOutpost(t, state);
+  Object.assign(outpost.cloudflare, { repo: true, worker: true, built: true, trigger: true, app: true, head: "legacy" });
+  return outpost;
+};

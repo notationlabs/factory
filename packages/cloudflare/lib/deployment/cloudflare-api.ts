@@ -1,6 +1,11 @@
 const API = "https://api.cloudflare.com/client/v4";
 
-type Envelope<T> = { success: boolean; result: T; errors?: { code: number; message: string }[] };
+type Envelope<T> = {
+  success: boolean;
+  result: T;
+  errors?: { code: number; message: string }[];
+  result_info?: { page?: number; total_pages?: number; total_count?: number };
+};
 
 /** An error from the Cloudflare API, with the response's status. */
 export class CloudflareApiError extends Error {
@@ -13,17 +18,17 @@ export class CloudflareApiError extends Error {
 }
 
 /**
- * Calls the Cloudflare API with `token`, and returns the envelope's result.
+ * Calls the Cloudflare API with `token`.
  * `path` is relative to `/client/v4`. A JSON `body` is sent as JSON, and a
  * `FormData` as a multipart form. Throws a `CloudflareApiError` for a status
  * other than 2xx.
  */
-export const cloudflare = async <T = unknown>(
+const request = async <T>(
   token: string,
   method: string,
   path: string,
   body?: unknown,
-): Promise<T> => {
+): Promise<Envelope<T> | undefined> => {
   const headers: Record<string, string> = { authorization: `Bearer ${token}` };
   let payload: BodyInit | undefined;
   if (body instanceof FormData) payload = body;
@@ -44,7 +49,26 @@ export const cloudflare = async <T = unknown>(
   if (method === "GET" && (envelope?.success !== true || envelope.result == null)) {
     throw new CloudflareApiError(response.status, `Invalid Cloudflare response for ${path}.`);
   }
-  return envelope?.result as T;
+  return envelope;
+};
+
+export const cloudflare = async <T = unknown>(token: string, method: string, path: string, body?: unknown) =>
+  (await request<T>(token, method, path, body))?.result as T;
+
+/** An incomplete list can't establish that there are no other publishers. */
+export const cloudflareList = async <T>(token: string, path: string, pageSize?: number) => {
+  const items: T[] = [];
+  for (let page = 1; ; page++) {
+    const url = pageSize ? `${path}?per_page=${pageSize}&page=${page}` : path;
+    const { result, result_info: info } = (await request<T[]>(token, "GET", url))!;
+    if (!Array.isArray(result) || (info?.page !== undefined && info.page !== page)) {
+      throw new Error(`Invalid Cloudflare list for ${path}.`);
+    }
+    items.push(...result);
+    const more = (info?.total_pages ?? page) > page || (info?.total_count ?? items.length) > items.length;
+    if (!more) return items;
+    if (!pageSize || !result.length) throw new Error(`Incomplete Cloudflare list for ${path}.`);
+  }
 };
 
 /** Like `cloudflare`, but resolves to `undefined` for a 404. */

@@ -140,11 +140,12 @@ const preflight = async (job: Deployment, services: Services, runtime: NodeDurab
           }
           cleanup.push(async () => { await services.journal({ op: "cancel", worker, commit: pending.commit }); });
         }
-        if (live.tag) await idle(services.token, target, unit.worker, live.tag);
+        const builds = live.tag ? await idle(services.token, target, worker, live.tag) : [];
+        await services.journal({ op: "checkIdle", worker, builds });
         const saved = recorded.get(worker);
         // Notation cannot sweep a create whose response never reached its state store.
         if (!saved?.trigger) cleanup.push(async () => {
-          await services.journal({ op: "deleting", worker });
+          await services.journal({ op: "deleting", worker, builds });
           if (live.trigger) {
             await inspect(services.token, target, repo, unit);
             await cloudflareOrNone(services.token, "DELETE", `/accounts/${target.accountId}/builds/triggers/${encodeURIComponent(live.trigger)}`);
@@ -372,8 +373,8 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
       const saved = await journal({ op: "read", worker: Worker });
       if (!live.trigger && saved.deleting) return;
       if (requireComplete(Worker, live).trigger !== Trigger) throw new Error(`The trigger for ${Worker} changed.`);
-      await idle(token, target, Worker, Tag);
-      await journal({ op: "deleting", worker: Worker });
+      const builds = await idle(token, target, Worker, Tag);
+      await journal({ op: "deleting", worker: Worker, builds });
       await cloudflareOrNone(token, "DELETE", `/accounts/${accountId}/builds/triggers/${encodeURIComponent(Trigger)}`);
     },
   });

@@ -1,4 +1,4 @@
-import type { Build } from "./builds.ts";
+import type { Build, BuildEvidence } from "./builds.ts";
 
 export type Target = {
   accountId: string;
@@ -64,7 +64,8 @@ export type JournalOperation =
   | { op: "cancel"; worker: string; commit: string }
   | { op: "cancelRetry"; worker: string; commit: string; tag: string; trigger: string; repoId: string; builds: string[] }
   | { op: "confirmRetry"; worker: string; commit: string; tag: string; trigger: string; repoId: string; build: Build }
-  | { op: "read" | "forget" | "deleting"; worker: string }
+  | { op: "read" | "forget"; worker: string }
+  | { op: "checkIdle" | "deleting"; worker: string; builds: BuildEvidence[] }
   | { op: "reserve"; intent: Intent }
   | { op: "accept"; build: WatchedBuild }
   | { op: "reported"; worker: string; commit: string };

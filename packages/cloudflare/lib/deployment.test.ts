@@ -17,7 +17,8 @@ import type { KVNamespace } from "../workers/types.ts";
 import { deploymentScope, reconcile } from "./deployment/deploy.ts";
 import { type Deployment, type Journal, outpostWorkerName, type Repair, type Source, sourceHash } from "./deployment/protocol.ts";
 import { commitSource, type GitRemote } from "./deployment/source-commit.ts";
-import type { Build } from "./deployment/builds.ts";
+import { type Build, triggerFor } from "./deployment/builds.ts";
+import { idle } from "./deployment/ownership.ts";
 
 const target = {
   accountId: "acc", prefix: "app--stage--outposts", namespace: "hub-namespace", deployer: "hub-deployer",
@@ -402,11 +403,33 @@ for (const mismatch of ["repo", "remote", "tag", "trigger", "router", "namespace
   });
 }
 
+test("cleanup checks all build pages and rejects a missing or partial trigger list", async (t) => {
+  const pages: number[] = [];
+  let triggers: unknown = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith("/triggers")) {
+      return Response.json({ success: true, result: triggers, result_info: { total_count: 1 } });
+    }
+    const page = Number(searchParams.get("page"));
+    pages.push(page);
+    return Response.json({
+      success: true, result_info: { page, total_pages: 2 },
+      result: [{ build_uuid: String(page), status: page === 1 ? "stopped" : "running" }],
+    });
+  });
+  await assert.rejects(idle(secret, target, "worker", "tag"), /still publish/);
+  assert.deepEqual(pages, [1, 2]);
+  await assert.rejects(triggerFor(secret, target, "worker", "tag", "repo"), /Incomplete/);
+  triggers = {};
+  await assert.rejects(triggerFor(secret, target, "worker", "tag", "repo"), /Invalid/);
+});
+
 test("a placeholder with a pending legacy watch is adopted without pushing or resetting its retry", async (t) => {
   const f = await fixture(t);
   f.existing();
   f.live.built = f.live.app = false;
-  const pending = { hash: f.unit.hash, since: 1234, retried: true };
+  const pending = { ...f.unit, repo, ref: "old", tag: "tag", commit: "legacy", since: 1234, retried: true };
   const key = `${f.unit.worker}/legacy`;
   f.values.set(key, pending);
   await f.adopt();
@@ -416,6 +439,11 @@ test("a placeholder with a pending legacy watch is adopted without pushing or re
   await assert.rejects(f.deploy([]), /record its application/);
   assert.deepEqual(f.events, []);
   await f.deploy();
+  await assert.rejects(f.deploy([]), /Waiting for the build/);
+  f.live.builds.push({
+    build_uuid: "previous", build_trigger_metadata: { commit_hash: "legacy" },
+    status: "stopped", build_outcome: "success", created_on: new Date().toISOString(),
+  });
   await f.deploy([]);
   assert.equal(f.events[1], "DELETE /containers/applications/app");
   assert.equal(f.values.size, 0);
@@ -567,6 +595,24 @@ test("a failed first image can be corrected or removed without an application", 
   const next = (await f.deploy([await source("dev", "fix")])).started[0]!;
   assert.notEqual(next.commit, first.commit);
   assert.equal((await f.journal.read(first.worker))?.pins?.namespaceId, "do");
+  await assert.rejects(f.destroy(), /Waiting for the build/);
+  f.live.builds.push({
+    ...f.live.builds[0]!, build_uuid: "corrected", build_trigger_metadata: { commit_hash: next.commit },
+  });
+  assert.deepEqual((await f.destroy()).state, []);
+});
+
+test("a build accepted before it appears in history blocks removal until the exact build stops", async (t) => {
+  const f = await fixture(t);
+  const first = (await f.deploy()).started[0]!;
+  const accepted = f.live.builds.pop()!;
+  await assert.rejects(f.destroy(), /Waiting for the build/);
+  f.live.builds.push({ ...accepted, build_uuid: "different", build_trigger_metadata: { commit_hash: first.commit } });
+  await assert.rejects(f.destroy(), /Waiting for the build/);
+  f.live.builds.push({ ...accepted, trigger: { trigger_uuid: "other" } });
+  await assert.rejects(f.destroy(), /Waiting for the build/);
+  assert.ok(!f.events.some((event) => event.startsWith("DELETE")));
+  f.live.builds[1] = accepted;
   assert.deepEqual((await f.destroy()).state, []);
 });
 

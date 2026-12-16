@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
+import type { Build } from "../lib/deployment/builds.ts";
 import { type Journal, outpostWorkerName } from "../lib/deployment/protocol.ts";
 import { BuildJournal, type Stored, watchKey } from "./build-journal.ts";
 import { BuildReports, journalQueue } from "./build-reports.ts";
@@ -67,7 +68,10 @@ const retryFixture = async (t: TestContext, beforeList?: (rpc: Journal) => Promi
   const f = await fixture();
   await f.storage.put(key, { ...build, since: 0, retryAt: 1 });
   const live = {
-    trigger: "trigger", repoId: "repo-id", builds: [{ build_uuid: "original", build_trigger_metadata: { commit_hash: build.commit } }],
+    trigger: "trigger", repoId: "repo-id", builds: [{
+      build_uuid: "original", build_trigger_metadata: { commit_hash: build.commit },
+      status: "stopped", build_outcome: "fail", created_on: new Date().toISOString(),
+    }] as Build[],
     starts: 0, response: gate(),
   };
   t.mock.method(globalThis, "fetch", async (url: string) => {
@@ -130,7 +134,8 @@ test("cleanup cannot pass a retry reservation or a lost start, even past the wat
   };
   const alarm = poller.alarm();
   await saving.ready;
-  const deleting = assert.rejects(rpc({ op: "deleting", worker: build.worker }));
+  const remove = () => rpc({ op: "deleting", worker: build.worker, builds: live.builds });
+  const deleting = assert.rejects(remove());
   await new Promise((resolve) => setImmediate(resolve));
   resume.open();
   await deleting;
@@ -141,7 +146,7 @@ test("cleanup cannot pass a retry reservation or a lost start, even past the wat
   live.response.open();
   await alarm;
   await poller.alarm();
-  await assert.rejects(rpc({ op: "deleting", worker: build.worker }));
+  await assert.rejects(remove());
   await assert.rejects(rpc({ op: "forget", worker: build.worker }));
   await assert.rejects(rpc({ op: "reserve", intent: { ...intent, commit: "new" } }));
 
@@ -158,5 +163,8 @@ test("cleanup cannot pass a retry reservation or a lost start, even past the wat
   assert.equal(watch()?.starting, undefined);
   assert.equal(watch()?.build, "retry");
   assert.equal(live.starts, 1);
-  assert.equal((await rpc({ op: "deleting", worker: build.worker })).deleting, true);
+  const retry = live.builds.pop()!;
+  await assert.rejects(remove(), /Waiting for the build/);
+  live.builds.push(retry);
+  assert.equal((await remove()).deleting, true);
 });

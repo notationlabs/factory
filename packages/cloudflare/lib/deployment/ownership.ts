@@ -1,6 +1,6 @@
 import { getRepo, type Repo } from "./artifacts.ts";
 import { buildsFor, triggerFor } from "./builds.ts";
-import { cloudflare, cloudflareOrNone } from "./cloudflare-api.ts";
+import { cloudflare, cloudflareList, cloudflareOrNone } from "./cloudflare-api.ts";
 import { type Journal, type Outpost, outpostWorkerName, type Pins, type Target } from "./protocol.ts";
 
 export type Identity = Outpost & Pins;
@@ -129,7 +129,7 @@ export const inspect = async (token: string, target: Target, repo: string, ident
   const [artifact, found, apps] = await Promise.all([
     getRepo(token, target.accountId, target.namespace, worker),
     service(token, target, worker),
-    cloudflare<Application[]>(token, "GET", `${account(target)}/containers/applications?name=${encodeURIComponent(name)}`),
+    cloudflareList<Application>(token, `${account(target)}/containers/applications?name=${encodeURIComponent(name)}`),
   ]);
   if (artifact) checkedRepo(target, worker, artifact, identity.repoId);
   const matching = apps.filter((app) => app.name === name);
@@ -147,8 +147,7 @@ export const inspect = async (token: string, target: Target, repo: string, ident
         !artifact || app || identity.trigger || identity.namespaceId || (script?.tag && script.tag !== id)) {
         return refuse(worker, "Verify the reserved Worker ID and empty repo before repair.");
       }
-      const versions = await cloudflare<unknown[]>(token, "GET", `${workers(target, id)}/versions`);
-      if (!Array.isArray(versions)) return refuse(worker, "Invalid Worker version list.");
+      const versions = await cloudflareList<unknown>(token, `${workers(target, id)}/versions`);
       if (!versions.length) {
         if (await triggerFor(token, target, worker, id, artifact.id)) return refuse(worker, "The reservation has a trigger.");
         return { artifact, tag: id, reserved: true };
@@ -192,9 +191,15 @@ export const requireComplete = (worker: string, observed: Observed) => {
 };
 
 export const idle = async (token: string, target: Target, worker: string, tag: string) => {
-  if ((await buildsFor(token, target.accountId, tag)).some((build) => build.status !== "stopped")) {
+  const builds = await buildsFor(token, target.accountId, tag);
+  if (builds.some((build) => build.status !== "stopped")) {
     throw new Error(`A build can still publish ${worker}. Wait for it to finish before deleting the outpost.`);
   }
+  return builds.map(({ build_uuid, status, trigger, build_trigger_metadata: meta }) => ({
+    build_uuid, status,
+    trigger: trigger && { trigger_uuid: trigger.trigger_uuid },
+    build_trigger_metadata: meta && { branch: meta.branch, commit_hash: meta.commit_hash },
+  }));
 };
 
 export const deleteWorker = async (token: string, target: Target, repo: string, identity: Identity, reserving = false) => {

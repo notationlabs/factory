@@ -1,5 +1,5 @@
 import { type JournalOperation, type Receipt, type Start, type WatchedBuild, sourceKey } from "../lib/deployment/protocol.ts";
-import { recoverStart } from "../lib/deployment/builds.ts";
+import { matchesBuild, recoverStart } from "../lib/deployment/builds.ts";
 import type { KVNamespace } from "./types.ts";
 
 export type Stored = WatchedBuild & {
@@ -93,10 +93,14 @@ export class BuildJournal {
     const record = key(worker);
     const existing = await this.read(worker);
     const receipt = existing ?? { hash: "" };
-    if (["reserve", "deleting", "forget"].includes(operation.op)) {
-      const watches = await this.storage.list({ prefix: `${worker}/` });
-      if ([...watches.values()].some((watch) => (watch as Stored).starting)) {
-        throw new Error(`A retry for ${worker} has not finished starting.`);
+    if (["reserve", "checkIdle", "deleting", "forget"].includes(operation.op)) {
+      const watches = await this.storage.list({ prefix: `${worker}/` }) as Map<string, Stored>;
+      for (const watch of watches.values()) {
+        if (watch.starting) throw new Error(`A retry for ${worker} has not finished starting.`);
+        if (!receipt.deleting && (operation.op === "checkIdle" || operation.op === "deleting") &&
+          !operation.builds.some((build) => build.status === "stopped" && matchesBuild(build, watch))) {
+          throw new Error(`Waiting for the build of ${worker} to stop before removing it.`);
+        }
       }
     }
     switch (operation.op) {
@@ -141,6 +145,7 @@ export class BuildJournal {
         await this.storage.put(record, next);
         return next;
       }
+      case "checkIdle":
       case "read":
         return receipt;
       case "reserve": {

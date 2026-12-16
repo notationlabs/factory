@@ -1,5 +1,5 @@
-import { cloudflare, CloudflareApiError } from "./cloudflare-api.ts";
-import type { Start, Target } from "./protocol.ts";
+import { cloudflare, CloudflareApiError, cloudflareList } from "./cloudflare-api.ts";
+import type { Start, Target, WatchedBuild } from "./protocol.ts";
 
 export type Build = {
   build_uuid: string;
@@ -29,11 +29,26 @@ type Trigger = {
 const base = (accountId: string) => `/accounts/${accountId}/builds`;
 const command = "npx wrangler deploy";
 
-export const buildsFor = (token: string, accountId: string, tag: string) =>
-  cloudflare<Build[]>(token, "GET", `${base(accountId)}/workers/${encodeURIComponent(tag)}/builds?per_page=100`);
+export const buildsFor = async (token: string, accountId: string, tag: string) => {
+  const builds = await cloudflareList<Build>(token, `${base(accountId)}/workers/${encodeURIComponent(tag)}/builds`, 200);
+  if (builds.some((build) => !build.build_uuid) || new Set(builds.map((build) => build.build_uuid)).size !== builds.length) {
+    throw new Error(`Invalid or changing Workers Builds history for ${tag}.`);
+  }
+  return builds;
+};
+
+export type BuildEvidence = Pick<Build, "build_uuid" | "status" | "build_trigger_metadata" | "trigger">;
+
+export const matchesBuild = (build: BuildEvidence, watched: WatchedBuild) => {
+  if (watched.trigger && build.trigger && build.trigger.trigger_uuid !== watched.trigger) return false;
+  const metadata = build.build_trigger_metadata;
+  if (metadata?.branch && metadata.branch !== "main") return false;
+  if (metadata?.commit_hash && metadata.commit_hash !== watched.commit) return false;
+  return watched.build ? build.build_uuid === watched.build : metadata?.commit_hash === watched.commit;
+};
 
 export const triggerFor = async (token: string, target: Target, worker: string, tag: string, repoId: string) => {
-  const triggers = await cloudflare<Trigger[]>(token, "GET", `${base(target.accountId)}/workers/${encodeURIComponent(tag)}/triggers`);
+  const triggers = await cloudflareList<Trigger>(token, `${base(target.accountId)}/workers/${encodeURIComponent(tag)}/triggers`);
   if (!triggers.length) return;
   const trigger = triggers[0]!;
   const connection = trigger.repo_connection;

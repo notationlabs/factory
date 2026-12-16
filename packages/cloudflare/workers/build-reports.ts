@@ -1,5 +1,5 @@
 import { type BuildReport, signBuildReport } from "@notation/factory/router";
-import { buildsFor, recoverStart, startBuild, startRejected } from "../lib/deployment/builds.ts";
+import { buildsFor, matchesBuild, recoverStart, startBuild, startRejected } from "../lib/deployment/builds.ts";
 import { inspect, requireComplete } from "../lib/deployment/ownership.ts";
 import { BuildJournal, POLL_MS, receiptPrefix, type Stored, watchKey } from "./build-journal.ts";
 import type { OutpostSettings } from "./outpost-settings.ts";
@@ -82,9 +82,7 @@ export class BuildReports {
   async #poll(watched: Stored): Promise<Stored | undefined> {
     const { settings, token } = this;
     const builds = await buildsFor(token, settings.accountId, watched.tag);
-    const build = builds.find((b) =>
-      watched.build ? b.build_uuid === watched.build : b.build_trigger_metadata?.commit_hash === watched.commit,
-    );
+    const build = builds.find((b) => matchesBuild(b, watched));
     const late = Date.now() - watched.since > GIVE_UP_MS;
     if (!build || build.status !== "stopped") {
       if (late) {

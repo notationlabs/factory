@@ -50,7 +50,7 @@ const application = async (cleanup: AsyncDisposableStack, { accountId, token }: 
 const fixture = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
 const text = (name: string, text: string) => ({ type: "plain_text", name, text });
 
-export const startDeployer = async (stage: Stage, builds?: { token: string; hash: string }) => {
+export const startDeployer = async (stage: Stage, builds?: { token: string; hash?: string }) => {
   const { account, target, cleanup, repo, state, worker } = stage;
   const image = await stage.image();
   const { accountId, token } = account;
@@ -82,7 +82,7 @@ export const startDeployer = async (stage: Stage, builds?: { token: string; hash
       text("OUTPOST_SETTINGS_KEY", "settings"), text("OUTPOST_STATE_URL", state.url), text("REPO", repo), text("WORKER", worker),
       secret("STATE_TOKEN", state.token), secret("CONTROL", control), secret("ROOT", root),
       secret("BUILDS_TOKEN", builds ? builds.token : token), text("PREFIX", target.prefix),
-      ...(builds ? [text("LEGACY_HASH", builds.hash)] : []),
+      ...(builds?.hash ? [text("LEGACY_HASH", builds.hash)] : []),
     ],
   });
   const serving = await cloudflare<{ resources: { bindings: { name: string; namespace_id?: string }[] } }>(

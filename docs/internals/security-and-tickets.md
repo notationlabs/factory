@@ -51,7 +51,7 @@ The deployer's other requests to an outpost Worker, `POST /instances`, `POST /sh
 
 Workers Builds gets a secret scoped to one Worker. The deploy command sends it with the current Git commit and build UUID to `POST /_factory/publish`. The deployer verifies the credential and `BuildWatch` grants a version tag to one UUID for the current commit. The command discards the secret before starting Wrangler. The credential cannot sign build reports or authorize cleanup.
 
-`BuildWatch` uses the same pattern for `POST /builds`, attaching a 5-minute `BuildReport` expiry signed with `router:builds`.
+`BuildWatch` signs each `BuildReport` with `router:builds` and sends it to `POST /builds`. The report expires after five minutes.
 
 ## Service requests
 

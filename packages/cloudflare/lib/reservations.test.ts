@@ -42,8 +42,8 @@ test("a different Worker ID blocks the placeholder upload even with the original
   await outpost.interruptDeployment("before placeholder");
   outpost.cloudflare.tag = "replacement";
 
-  await assert.rejects(outpost.deploy(), /reserved Worker ID/);
-  await assert.rejects(outpost.destroy(), /reserved Worker ID/);
+  await assert.rejects(outpost.deploy(), /Worker ID/);
+  await assert.rejects(outpost.destroy(), /Worker ID/);
   assert.ok(!outpost.writes.some((event) => event.startsWith("DELETE")));
 });
 

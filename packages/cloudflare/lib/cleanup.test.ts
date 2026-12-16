@@ -27,7 +27,7 @@ test("an empty replacement store cannot acknowledge removal of a tracked live ou
 const conflicts: [string, (live: LocalOutpost["cloudflare"]) => void, RegExp][] = [
   ["Artifacts repo ID", (live) => live.artifact.id = "other", /Artifacts repo ID/],
   ["Git remote", (live) => live.artifact.remote = "https://elsewhere.example/", /remote differs/],
-  ["Worker tag", (live) => live.tag = "other", /Worker tag/],
+  ["Worker ID", (live) => live.tag = "other", /Worker ID/],
   ["trigger ID", (live) => live.triggerRecord.trigger_uuid = "other", /trigger ID differs/],
   ["router binding", (live) => live.bindings.find((b) => b.name === "SERVICES")!.service = "other", /bindings have changed/],
   ["Durable Object namespace", (live) => live.appRecord.durable_objects.namespace_id = "other", /different Durable Object namespace/],
@@ -148,4 +148,16 @@ test("a build that starts after preflight blocks removal without locking an unto
 
   assert.deepEqual((await outpost.deploy()).started, []);
   assert.deepEqual(outpost.writes, []);
+});
+
+test("a managed trigger changed back to an unguarded Wrangler command blocks sync and removal", async (t) => {
+  const outpost = await localOutpost(t);
+  await outpost.deploy();
+  outpost.cloudflare.triggerRecord.deploy_command = "npx wrangler deploy";
+  const before = [...outpost.writes];
+
+  await assert.rejects(outpost.deploy(), /deployment command/);
+  await assert.rejects(outpost.destroy(), /deployment command/);
+
+  assert.deepEqual(outpost.writes, before);
 });

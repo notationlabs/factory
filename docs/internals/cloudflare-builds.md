@@ -13,7 +13,7 @@ flowchart LR
   Builds -->|Request approval| Router["Router"]
   Router -->|Claim commit| Watch["BuildWatch"]
   Builds -->|Wrangler with approved tag| Worker["Outpost Worker and application"]
-  Node -->|Intent and receipt| Watch["BuildWatch"]
+  Node -->|Intent and receipt| Watch
   Watch -->|Signed reports| Router
 ```
 
@@ -38,9 +38,9 @@ pnpm test:cloudflare --env-file .env --container --builds
 
 | Option | What Factory checks |
 | --- | --- |
-| Always | Deploy an authenticated state Worker, reopen remote Notation state, recover the marker after a lost repo creation response, push reproducible commits and refuse to remove a Worker with a different ID. |
+| Always | Deploy an authenticated state Worker, reopen remote Notation state, recover the marker after a lost repo creation response, verify that a resumed push reuses its commit and a retry creates a fresh one, and refuse to remove a Worker with a different ID. |
 | `--container` | Check report signatures and private access. Verify that cleanup recovers an interrupted creation and preserves a namesake. |
-| `--builds` | Adopt a legacy placeholder and verify that its versions, Git head and build history stay unchanged. Interrupt a subsequent push before BuildWatch accepts it, retry, check the signed terminal report and verify that Workers Builds published once. |
+| `--builds` | Publish a new outpost and compare the serving version with the one Factory authorized. Adopt an old outpost without changing its versions, Git head, trigger or build history. Interrupt a later push, resume it and check for one publication and a signed terminal report. |
 
 For `--builds`, set `CLOUDFLARE_BUILDS_TOKEN` to a [user-owned API token](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/) with the [deployer permissions](../core/cloudflare.md#interactive-builds-token-prompt). The test checks access before creating resources. If the token has no Workers Builds registration, the test registers it under a unique name and removes that registration during cleanup. It leaves existing registrations alone.
 
@@ -60,7 +60,7 @@ The Worker Loader evaluates repository code in an isolate with no bindings or ne
 
 The hub keeps its original `cloudflare/outposts/Workers` resource. Before router sync, it asks the running hub to import every repo under `outpost-workers/`, including repos that no longer have source and repos without a deploy log. The deployer also checks for an import before processing an individual repo.
 
-The import graph uses the saved inventory and `outpost-source/<worker>` values. Each resource uses `find` and `read` to record the verified live identity. Adoption rejects creation, updates and deletion. An interrupted import can repeat before the repo is marked managed. Existing watches, namespaces and R2 worktrees remain in place.
+Factory waits for any builds started by the old deployer to stop before recording the application and namespace IDs. If a watched build is missing from Cloudflare’s history, adoption waits for confirmation. The import uses the saved inventory and `outpost-source/<worker>` values. Each resource uses `find` and `read` to record its identity. Adoption rejects creation, updates and deletion. An interrupted import can repeat before the repo is marked managed. Existing watches, namespaces and R2 worktrees remain in place.
 
 An empty KV read can miss an older inventory. If the inventory appears after an interrupted deploy, Factory checks the Worker names and imports the resources before retrying. It keeps the source hash already recorded in `BuildWatch`. A conflicting inventory stops the deploy.
 
@@ -108,7 +108,7 @@ The private Container takes one request at a time. Each runs in a Node worker th
 
 After a failure or termination, the watch waits two minutes and asks the same deployment Container for one retry. If no job claimed a commit within ten minutes, the watch closes it before scheduling that retry. A late job cannot publish a closed commit. An approved job keeps permission until Cloudflare lists that UUID as stopped, even if it disappears from history.
 
-The deployer checks that the original source is still current. It pushes a new commit with the same Git tree without checking out repository code. A newer source cancels the retry. A final failure clears only the failing attempt's source hash.
+The watch makes up to three attempts to hand off the retry before reporting failure. The deployer checks that the original source is still current. It pushes a new commit with the same Git tree without checking out repository code. A newer source cancels the retry. A final failure clears only the failing attempt's source hash.
 
 ## Cleanup and idle sleep
 

@@ -122,6 +122,14 @@ export async function loseRepoReply(stage: Stage) {
   const { journal } = memoryJournal();
   const scope = await deploymentScope(target, repo);
   const services = { token: account.token, journal: journal.handle.bind(journal) };
+  stage.cleanup.defer(async () => {
+    const cleanup = await state.open(scope);
+    try {
+      await reconcile({ action: "destroy", repo, target, tracked: [{ worker, container }] }, services, cleanup);
+    } finally {
+      cleanup.close();
+    }
+  });
   const runtime = await state.open(scope);
   const send = globalThis.fetch;
   let created = false;
@@ -142,14 +150,6 @@ export async function loseRepoReply(stage: Stage) {
     connection.mock.restore();
     runtime.close();
   }
-  stage.cleanup.defer(async () => {
-    const cleanup = await state.open(scope);
-    try {
-      await reconcile({ action: "destroy", repo, target, tracked: [{ worker, container }] }, services, cleanup);
-    } finally {
-      cleanup.close();
-    }
-  });
   const original = await stage.readRepo();
   assert.ok(original);
   return original;
@@ -169,6 +169,11 @@ export async function artifactsRepo(stage: Stage, token = stage.account.token) {
   return {
     id: artifact.id,
     head: async () => (await remote()).head(),
+    async retry(commit: string) {
+      const attempt = await (await remote()).prepare({ worker, commit }, crypto.randomUUID(), Math.floor(Date.now() / 1000));
+      await attempt.push(commit);
+      return attempt.commit;
+    },
     async prepare(files: Record<string, string>, nonce: string, timestamp: number) {
       return (await remote()).prepare({ worker, files, executables: [] }, nonce, timestamp);
     },

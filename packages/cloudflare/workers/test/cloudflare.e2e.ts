@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { parseArgs } from "node:util";
 import { deleteWorker, uploadPlaceholder } from "../../lib/deployment/ownership.ts";
-import { checkBuildsAccess, legacyOutpost } from "./builds.ts";
+import { checkBuildsAccess, legacyOutpost, newOutpost } from "./builds.ts";
 import { credentials, redact, waitFor, workerFixture } from "./cloudflare.ts";
 import { startDeployer } from "./container.ts";
 import { artifactsRepo, cloudflareTests, loseRepoReply } from "./stage.ts";
@@ -29,7 +29,7 @@ if (import.meta.main) {
     assert.deepEqual(await stage.records(), []);
   });
 
-  test("recreating a Git commit from the same inputs gives the hash already on Artifacts main", async (stage) => {
+  test("resuming a push reuses the Artifacts commit while a build retry pushes a new one", async (stage) => {
     const repo = await artifactsRepo(stage);
     stage.cleanup.defer(repo.remove);
     assert.equal(await repo.head(), null);
@@ -45,6 +45,11 @@ if (import.meta.main) {
       assert.equal(replay.commit, original.commit);
       assert.equal(await repo.head(), original.commit);
     }
+
+    const failed = (await repo.head())!;
+    const retry = await repo.retry(failed);
+    assert.notEqual(retry, failed);
+    assert.equal(await repo.head(), retry);
   });
 
   test("a different Worker ID blocks deletion even when the name and Artifacts repo match", async (stage) => {
@@ -61,7 +66,7 @@ if (import.meta.main) {
     assert.equal(versions.length, 1);
 
     const wrongId = { worker, container, repoId: artifact.id, tag: crypto.randomUUID() };
-    await assert.rejects(deleteWorker(account.token, target, repo, wrongId), /reserved Worker ID differs/);
+    await assert.rejects(deleteWorker(account.token, target, repo, wrongId), /Worker ID differs/);
 
     await reserved.verify();
     assert.deepEqual(await reserved.versions(), versions);
@@ -129,6 +134,20 @@ if (import.meta.main) {
   }
 
   if (userToken) {
+    test("a first build publishes the version that Factory authorized", async (stage) => {
+      const hub = await newOutpost(stage, userToken);
+
+      const [first] = await hub.deployer.deploy();
+      const report = await hub.report();
+
+      assert.equal(report.state, "success");
+      assert.equal(report.commit, first?.commit);
+      const live = await hub.inspect();
+      assert.ok(live.appId && live.namespaceId && live.gated && live.version);
+      assert.equal(live.version, (await hub.deployer.receipt()).version);
+      assert.deepEqual(await hub.deployer.deploy(), []);
+    });
+
     test("adoption leaves the Git head, Worker versions, trigger and build history unchanged", async (stage) => {
       const existing = await legacyOutpost(stage, userToken);
       const versions = await existing.versions();
@@ -165,7 +184,8 @@ if (import.meta.main) {
       assert.equal(report.container, stage.container);
       assert.equal(report.state, "success");
       const live = await existing.inspect();
-      assert.ok(live.appId && live.namespaceId);
+      assert.ok(live.appId && live.namespaceId && live.gated && live.version);
+      assert.equal(live.version, (await hub.receipt()).version);
       const versions = await existing.versions();
       assert.equal(versions.length, before.length + 1);
 

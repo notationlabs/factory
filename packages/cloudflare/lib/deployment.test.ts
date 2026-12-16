@@ -84,17 +84,26 @@ test("the deployment scope is name-safe, case-insensitive and isolated by hub an
   assert.notDeepEqual(await deploymentScope({ ...target, prefix: "other" }, repo), scope);
 });
 
-test("a placeholder with a pending legacy watch is adopted without pushing or resetting its retry", async (t) => {
+test("adoption waits for an old build and records the application it finished creating", async (t) => {
   const outpost = await legacyOutpost(t);
-  outpost.cloudflare.built = outpost.cloudflare.app = false;
-  const pending = { ...outpost.source, repo, ref: "old", tag: "tag", commit: "legacy", since: 1234, retried: true };
-  const key = `${outpost.worker}/legacy`;
+  const { cloudflare, worker, source } = outpost;
+  cloudflare.built = cloudflare.app = false;
+  const pending = { worker, container: source.container, repo, ref: "old", tag: "tag", commit: "legacy", since: 1234, retried: true };
+  const key = `${worker}/legacy`;
   outpost.values.set(key, pending);
-  await outpost.adopt();
+
+  await assert.rejects(outpost.adopt(), /Waiting for the build/);
   assert.deepEqual(outpost.values.get(key), pending);
-  assert.deepEqual(outpost.writes, []);
-  outpost.cloudflare.built = outpost.cloudflare.app = true;
-  await assert.rejects(outpost.deploy([]), /serving version cannot prove/);
+  assert.equal(await outpost.receipt(), undefined);
+
+  cloudflare.builds.push({
+    build_uuid: "old", status: "stopped", build_outcome: "success", created_on: new Date().toISOString(),
+    build_trigger_metadata: { commit_hash: "legacy" },
+  });
+  cloudflare.built = cloudflare.app = true;
+  await outpost.adopt();
+
+  assert.equal((await outpost.receipt())?.pins?.appId, "app");
   assert.deepEqual(outpost.writes, []);
 });
 

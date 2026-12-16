@@ -116,9 +116,6 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
       cloudflare.app = false;
       return ok({});
     }
-    if (path === `/workers/services/${worker}`) {
-      return cloudflare.worker || cloudflare.reserved ? ok({ default_environment: { script: { tag: cloudflare.tag } } }) : absent();
-    }
     if (path === "/workers/workers" && method === "POST") {
       if (cloudflare.conflict || cloudflare.reserved) return Response.json({ success: false }, { status: 409 });
       cloudflare.tags = JSON.parse(String(init.body)).tags;

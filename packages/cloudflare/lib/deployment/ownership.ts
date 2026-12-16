@@ -27,10 +27,9 @@ const placeholder = 'export default { fetch: () => new Response("building", { st
 const account = (target: Target) => `/accounts/${target.accountId}`;
 const scripts = (target: Target, worker: string) => `${account(target)}/workers/scripts/${worker}`;
 const workers = (target: Target, id: string) => `${account(target)}/workers/workers/${encodeURIComponent(id)}`;
-const service = (token: string, target: Target, worker: string) =>
-  cloudflareOrNone<{ default_environment: { script: { tag: string } } }>(
-    token, "GET", `${account(target)}/workers/services/${worker}`,
-  );
+
+export const getWorker = (token: string, target: Target, worker: string) =>
+  cloudflareOrNone<{ name: string; id: string; tags?: string[] }>(token, "GET", workers(target, worker));
 
 const refuse = (worker: string, reason: string): never => {
   throw new Error(`Cannot verify ownership of ${worker}. ${reason}`);
@@ -129,7 +128,7 @@ export const inspect = async (token: string, target: Target, repo: string, ident
   const name = worker.replace(/-{2,}/g, "-");
   const [artifact, found, apps] = await Promise.all([
     getRepo(token, target.accountId, target.namespace, worker),
-    service(token, target, worker),
+    getWorker(token, target, worker),
     cloudflareList<Application>(token, `${account(target)}/containers/applications?name=${encodeURIComponent(name)}`),
   ]);
   if (artifact) checkedRepo(target, worker, artifact, identity.repoId);
@@ -138,38 +137,28 @@ export const inspect = async (token: string, target: Target, repo: string, ident
   if (matching.length > 1 || (app && (!app.id || (identity.appId && identity.appId !== app.id)))) {
     refuse(worker, "The Container application is ambiguous.");
   }
-  // A create-only reservation can exist before the legacy service has a script or a serving deployment.
-  if (!found?.default_environment?.script?.tag || (!identity.trigger && !identity.namespaceId && !app)) {
-    const reservation = await cloudflareOrNone<{ name: string; id: string; tags?: string[] }>(token, "GET", workers(target, worker));
-    if (reservation) {
-      const { id } = reservation;
-      if (!id || reservation.name !== worker || (identity.tag && identity.tag !== id)) {
-        return refuse(worker, "The reserved Worker ID differs.");
-      }
-      const versions = await cloudflareList<unknown>(token, `${workers(target, id)}/versions`);
-      if (!versions.length) {
-        if (!artifact || app || identity.trigger || identity.namespaceId || !identity.owner ||
-          !reservation.tags?.includes(identity.owner) || await triggerFor(token, target, worker, id, artifact.id)) {
-          return refuse(worker, "The Worker reservation is not empty or belongs to someone else.");
-        }
-        return { artifact, tag: id, reserved: true };
-      }
-      if (!found?.default_environment?.script?.tag) return refuse(worker, "There is no serving script.");
-    } else if (found) return refuse(worker, "The Worker reservation is missing.");
-  }
   if (!found) {
     if (app) refuse(worker, "An application exists without its Worker.");
     return { artifact };
   }
-  const tag = found.default_environment?.script?.tag;
-  if (!tag || (identity.tag && identity.tag !== tag) || !artifact) {
-    return refuse(worker, "The Worker tag or linked Artifacts repo differs.");
+  const tag = found.id;
+  if (!tag || found.name !== worker || (identity.tag && identity.tag !== tag)) return refuse(worker, "The Worker ID differs.");
+  if (!artifact) return refuse(worker, "The linked Artifacts repo is missing.");
+  // Cloudflare assigns the ID before the Worker has any versions.
+  if (!identity.trigger && !identity.namespaceId && !app) {
+    const versions = await cloudflareList<unknown>(token, `${workers(target, tag)}/versions`);
+    if (!versions.length) {
+      if (!identity.owner || !found.tags?.includes(identity.owner) || await triggerFor(token, target, worker, tag, artifact.id)) {
+        return refuse(worker, "The Worker reservation is not empty or belongs to someone else.");
+      }
+      return { artifact, tag, reserved: true };
+    }
   }
   const [{ bindings, version }, build] = await Promise.all([
     servingVersion(token, target, worker),
     triggerFor(token, target, worker, tag, artifact.id, identity.owner),
   ]);
-  const trigger = build?.trigger_uuid;
+  const trigger = build?.id;
   if (identity.trigger && trigger !== identity.trigger) refuse(worker, "The trigger ID differs.");
   let namespaceId: string | undefined;
   if (bindings.length) {
@@ -181,7 +170,7 @@ export const inspect = async (token: string, target: Target, repo: string, ident
     if (app || identity.namespaceId) refuse(worker, "A placeholder cannot own a Container application.");
     await checkPlaceholder(token, target, worker);
   }
-  return { artifact, tag, namespaceId, appId: app?.id, trigger, version, gated: build?.deploy_command.startsWith("node ") };
+  return { artifact, tag, namespaceId, appId: app?.id, trigger, version, gated: build?.gated };
 };
 
 export type Observed = Awaited<ReturnType<typeof inspect>>;
@@ -214,7 +203,7 @@ export const requireComplete = (worker: string, observed: Observed) => {
 export const idle = async (token: string, target: Target, worker: string, tag: string) => {
   const builds = await buildsFor(token, target.accountId, tag);
   if (builds.some((build) => build.status !== "stopped")) {
-    throw new Error(`A build can still publish ${worker}. Wait for it to finish before deleting the outpost.`);
+    throw new Error(`A build can still publish ${worker}. Wait for it to finish before continuing.`);
   }
   return builds.map(({ build_uuid, status, trigger, build_trigger_metadata: meta }) => ({
     build_uuid, status,

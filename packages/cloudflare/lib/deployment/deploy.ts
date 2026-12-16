@@ -5,7 +5,7 @@ import { createRepo, deleteRepo, getRepo } from "./artifacts.ts";
 import { createTrigger, publicationSettings } from "./builds.ts";
 import { cloudflareOrNone, rejectedPost } from "./cloudflare-api.ts";
 import { provider, readGraph, types, type Unit } from "./graph.ts";
-import { applyPins, checkName, checkedRepo, deleteWorker, idle, inspect, newBindings, requireComplete, reserveWorker, uploadPlaceholder } from "./ownership.ts";
+import { applyPins, checkName, checkedRepo, deleteWorker, getWorker, idle, inspect, newBindings, requireComplete, reserveWorker, uploadPlaceholder } from "./ownership.ts";
 import { type Deployment, type Journal, sha256, type Target, type WatchedBuild } from "./protocol.ts";
 import { stageSource, publish, verifyHead } from "./publish.ts";
 import type { Repo } from "./artifacts.ts";
@@ -66,20 +66,31 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
     const removing = !wanted.has(worker);
     if (!removing && receipt.deleting) throw new Error(`Finish removing ${worker} before redeploying it.`);
     applyPins(unit, receipt.pins);
+    const importing = job.action === "adopt" && receipt.imported === undefined && !receipt.commit;
+    // An older build has no version tag. Wait for it to stop before taking the ownership snapshot.
+    if (importing) {
+      const tag = (await getWorker(token, target, worker))?.id;
+      if (!tag) throw new Error(`Missing Worker for ${worker}.`);
+      await journal({ op: "checkIdle", worker, builds: await idle(token, target, worker, tag) });
+      if (!unit.creating) unit.tag ??= tag;
+    }
     const live = await inspect(token, target, repo, receipt.deleting ? { ...unit, trigger: undefined } : unit);
     if (live.trigger && unit.trigger && live.trigger !== unit.trigger) throw new Error(`Changed trigger for ${worker}.`);
     if (!receipt.deleting && ((unit.appId && !live.appId) || (unit.tag && !live.tag) || (unit.repoId && !live.artifact))) {
       throw new Error(`A recorded resource for ${worker} is missing.`);
     }
+    const legacy = (job.action === "adopt" || receipt.imported !== undefined) && !receipt.commit && !receipt.pending && !unit.creating;
+    if (live.trigger && !live.gated && !legacy) throw new Error(`The deployment command for ${worker} changed.`);
     if (job.action === "adopt") {
       if (removing) throw new Error("Adoption would remove a recorded outpost.");
       requireComplete(worker, live);
-    } else if ((live.artifact && !unit.repoId && !(unit.creating === "artifact" && live.artifact.description === unit.owner)) ||
+    }
+    if ((job.action !== "adopt" || unit.creating) && (
+      (live.artifact && !unit.repoId && !(unit.creating === "artifact" && live.artifact.description === unit.owner)) ||
       (live.tag && !unit.tag && !(unit.creating === "outpost" && live.reserved)) ||
-      (live.trigger && !unit.trigger && !(unit.creating === "build" && live.gated))) {
+      (live.trigger && !unit.trigger && !(unit.creating === "build" && live.gated)))) {
       throw new Error(`Untracked resource for ${worker}.`);
     }
-    const importing = job.action === "adopt" && receipt.imported === undefined && !receipt.commit;
     const bindings = newBindings(worker, live, receipt, importing);
     if (bindings || importing) {
       const imported = job.action === "adopt" ? job.inventory.find((item) => item.worker === worker)!.hash : undefined;

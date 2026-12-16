@@ -27,6 +27,7 @@ type Trigger = {
 };
 
 const base = (accountId: string) => `/accounts/${accountId}/builds`;
+const legacyCommand = "npx wrangler deploy";
 const command = (owner: string) => `node factory-deploy.mjs ${owner}`;
 export const publicationSettings = (owner: string, source: Source) => ({
   deploy_command: command(owner),
@@ -63,12 +64,12 @@ export const triggerFor = async (token: string, target: Target, worker: string, 
   if (
     triggers.length !== 1 || !trigger.trigger_uuid || trigger.external_script_id !== tag ||
     trigger.branch_includes?.length !== 1 || trigger.branch_includes[0] !== "main" || trigger.branch_excludes?.length ||
-    (trigger.deploy_command !== "npx wrangler deploy" && (!owner || trigger.deploy_command !== command(owner))) ||
+    (trigger.deploy_command !== legacyCommand && (!owner || trigger.deploy_command !== command(owner))) ||
     trigger.build_command !== "" || trigger.root_directory !== "/" ||
     connection?.provider_type !== "cloudflare_artifacts" || connection.provider_account_id !== target.namespace ||
     connection.repo_id !== repoId || connection.repo_name !== worker
   ) throw new Error(`Cannot verify the Workers Builds trigger for ${worker}.`);
-  return trigger;
+  return { id: trigger.trigger_uuid, gated: trigger.deploy_command !== legacyCommand };
 };
 
 const buildToken = async (token: string, accountId: string) => {
@@ -90,7 +91,7 @@ export const createTrigger = async (
   settings: { deploy_command: string; environment_variables?: ReturnType<typeof publicationSettings>["environment_variables"] },
 ) => {
   const build = {
-    ...settings,
+    deploy_command: settings.deploy_command,
     build_command: "",
     build_token_uuid: await buildToken(token, target.accountId),
     root_directory: "/",
@@ -99,7 +100,7 @@ export const createTrigger = async (
     script_tag: tag,
     previews_enabled: false,
     previews_base_config: build,
-    production_settings: build,
+    production_settings: { ...build, ...settings },
     git_repository: {
       provider_type: "cloudflare_artifacts",
       provider_account_id: target.namespace,

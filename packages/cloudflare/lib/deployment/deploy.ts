@@ -44,12 +44,15 @@ const identity = (params: Location & Partial<BuildKey>) => ({
 const preflight = async (job: Deployment, services: Services, runtime: NodeDurableRuntime) => {
   const { target, repo } = job;
   const previous = new Map<string, Identity>();
+  const recordedHashes = new Map<string, string>();
   for (const record of await runtime.state.values()) {
     const saved = { ...record.params, ...record.output };
     if (record.provider !== provider || saved.AccountId !== target.accountId || saved.Namespace !== target.namespace ||
       saved.Repo !== repo.toLowerCase() || typeof saved.Worker !== "string" || typeof saved.Container !== "string" ||
       record.retired?.length) throw new Error(`Unexpected outpost state at ${record.id}.`);
     const current = previous.get(saved.Worker) ?? { worker: saved.Worker, container: saved.Container };
+    if (current.container !== saved.Container) throw new Error(`Conflicting containers at ${record.id}.`);
+    if (typeof record.params.Hash === "string") recordedHashes.set(saved.Worker, record.params.Hash);
     for (const [field, value] of Object.entries({
       repoId: saved.RepoId, tag: saved.Tag, trigger: saved.Trigger, appId: saved.ApplicationId, namespaceId: saved.NamespaceId,
     })) {
@@ -113,7 +116,8 @@ const preflight = async (job: Deployment, services: Services, runtime: NodeDurab
       if (!wanted.has(unit.worker)) throw new Error("Adoption would remove a recorded outpost.");
       requireComplete(unit.worker, live);
       const item = job.inventory.find((item) => item.worker === worker)!;
-      item.hash = receipt.imported ?? item.hash;
+      // A late inventory can arrive after Notation committed a deploy but its reply was lost.
+      item.hash = recordedHashes.get(worker) ?? receipt.imported ?? item.hash;
     } else {
       if (receipt.deleting && wanted.has(unit.worker)) throw new Error(`Finish removing ${unit.worker} before redeploying it.`);
       if (!receipt.deleting && unit.trigger) requireComplete(unit.worker, live);

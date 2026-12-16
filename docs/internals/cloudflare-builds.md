@@ -29,6 +29,8 @@ The hub keeps its original `cloudflare/outposts/Workers` resource. Before router
 
 The import graph uses the saved inventory and `outpost-source/<worker>` values. Each resource uses `find` and `read` to record the verified live identity. Adoption rejects creation, updates and deletion. An interrupted import can repeat before the repo is marked managed. Existing watches, namespaces and R2 worktrees remain in place.
 
+An empty KV read can miss an older inventory. If the inventory appears after an interrupted deploy, Factory checks the Worker names and imports the resources before retrying. It keeps any source hash that Notation already recorded. A conflicting inventory stops the deploy.
+
 The Worker and Artifacts repo share the name `<prefix>-<first 12 hex digits of sha256(lowercase(repo) + "/" + container)>`. The application name collapses repeated hyphens. The source hash includes the sorted generated files and sorted executable paths. Only the subsequent deploy compares the desired source to the recorded hash. An absent hash after a failed build allows a new attempt.
 
 ## Synthesized Artifacts repository

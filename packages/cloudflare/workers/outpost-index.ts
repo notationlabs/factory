@@ -94,7 +94,7 @@ export class OutpostIndex {
       if (owned.length !== names.size || owned.some(({ container, worker }) => names.get(container) !== worker)) {
         throw new Error(`Conflicting Worker inventory for ${repo}.`);
       }
-      if (!previous?.pending) {
+      if (previous?.deployed && !previous.pending) {
         await this.storage.put(key(repo), { ...previous, managed: true, verified: true });
         return;
       }
@@ -121,7 +121,8 @@ export class OutpostIndex {
     const workers = sources.map(({ worker, container }) => ({ worker, container }));
     const tracked = entry.workers ?? [];
     const all = new Map([...tracked, ...workers].map((item) => [item.worker, item]));
-    await this.storage.put(key(repo), { ...entry, deployed: true, workers: [...all.values()] });
+    // Keep the attempted names for cleanup. Only a completed deploy proves they entered Notation state.
+    await this.storage.put(key(repo), { ...entry, deployed: false, workers: [...all.values()] });
     const builds = await run({ ...job, tracked });
     await this.storage.put(key(repo), { ...entry, deployed: true, workers });
     return builds;

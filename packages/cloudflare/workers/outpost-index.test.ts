@@ -132,8 +132,28 @@ test("a conflicting late inventory cannot replace ownership after an interrupted
   kv.set(workersKey(repo), { dev: worker });
   await open().adopt(target, repo, run, seed);
   await open().remove(target, repo, run);
-  assert.deepEqual(jobs.map((job) => job.action), ["destroy"]);
-  assert.deepEqual(jobs[0]?.tracked, [{ worker, container: "dev" }]);
+  assert.deepEqual(jobs.map((job) => job.action), ["adopt", "destroy"]);
+  assert.deepEqual(jobs[1]?.tracked, [{ worker, container: "dev" }]);
+});
+
+test("a failed first attempt must import a matching legacy inventory before retrying", async () => {
+  const { kv, open, run, seed, jobs } = fixture();
+  const repo = "acme/api";
+  const worker = await outpostWorkerName(target, repo, "dev");
+  const unit = { worker, container: "dev", hash: "a".repeat(64) };
+  const job: Extract<Deployment, { action: "deploy" }> = {
+    action: "deploy", repo, target, ref: "ref", sources: [{ ...unit, files: {}, executables: [] }],
+  };
+  await open().adopt(target, repo, run, seed);
+  await assert.rejects(open().deploy(job, async () => { throw new Error("Untracked"); }));
+  kv.set(workersKey(repo), { dev: worker });
+  kv.set(sourceKey(worker), unit.hash);
+  await open().adopt(target, repo, run, seed);
+  await open().deploy(job, run);
+  assert.deepEqual(jobs, [
+    { action: "adopt", repo, target, inventory: [unit] },
+    { ...job, tracked: [{ worker, container: "dev" }] },
+  ]);
 });
 
 test("an interrupted import pins Worker identities and hashes even if the legacy build fails", async () => {

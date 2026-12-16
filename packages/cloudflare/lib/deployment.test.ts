@@ -580,6 +580,16 @@ test("a partial legacy build survives re-import after its source hash disappears
   assert.deepEqual((await f.destroy()).state, []);
 });
 
+test("a late legacy inventory cannot roll back a published source or force an adoption update", async (t) => {
+  const f = await fixture(t);
+  const { started: [build] } = await f.deploy();
+  const before = f.events.length;
+  await f.adopt("a".repeat(64));
+  assert.equal((await f.journal.read(f.unit.worker))?.hash, f.unit.hash);
+  assert.deepEqual((await f.deploy()).started, [build]);
+  assert.equal(f.events.length, before);
+});
+
 test("an interrupted empty repo needs explicit confirmation of its exact ID", async (t) => {
   const f = await fixture(t);
   f.live.interrupt = "after repo";

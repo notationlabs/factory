@@ -275,6 +275,21 @@ test("a source change has the deployer deploy .factory/ as the channel reads it,
   assert.deepEqual(calls, ["read acme/api .factory abc", "deploy acme/api abc", "status acme/api deployed"]);
 });
 
+test("a source webhook waits for the durable queue to accept all changes before answering", async () => {
+  const calls: string[] = [];
+  const changes = [{ repo: "acme/api", ref: "abc" }, { repo: "acme/ui", removed: true }];
+  const s = sourceStore(sourceChannel(changes, calls), calls);
+  const queued: unknown[] = [];
+  const response = await call({
+    ...s,
+    background: () => assert.fail("a deploy can outlive waitUntil"),
+    queueDeploys: async (batch) => void queued.push(batch),
+  });
+  assert.equal(response.status, 202);
+  assert.deepEqual(queued, [changes]);
+  assert.deepEqual(calls, []);
+});
+
 test("a repo outside the code host's allow list loses its outpost, and says why", async () => {
   const calls: string[] = [];
   await call(sourceStore(sourceChannel([{ repo: "other/api" }], calls), calls));

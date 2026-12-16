@@ -114,9 +114,8 @@ export type RouterStore = {
   sessions?: SessionStore;
   /**
    * Deploys each change with `redeployRepo`, one at a time, until all are
-   * done, without the time limit of a request. A new call replaces the
-   * changes that are left. Without it, a sync deploys the repos in the
-   * background.
+   * done, without the time limit of a request. A new call adds to the
+   * queue. Without it, the router deploys in the background.
    */
   queueDeploys?(changes: SourceChange[]): Promise<void>;
 };
@@ -972,7 +971,8 @@ const source = async (
   }
   const { deployer } = store;
   if (!deployer) return json(200, { ignored: "no deployer" });
-  await later(store, redeployEach(changes, codeHost.allow ?? [], channel, deployer, store));
+  if (store.queueDeploys) await store.queueDeploys(changes);
+  else await later(store, redeployEach(changes, codeHost.allow ?? [], channel, deployer, store));
   return json(202, { connection: key, deploying: changes.map((c) => c.repo) });
 };
 

@@ -27,6 +27,7 @@
     "@notation/build": "0.31.0",
     "@notation/cloudflare": "0.31.0",
     "@notation/core": "0.31.0",
+    "@notation/durable": "0.11.0",
     "@notation/resource": "0.31.0",
     "@notation/std": "0.31.0",
     "isomorphic-git": "1.44.16",

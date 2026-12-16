@@ -1,6 +1,6 @@
 import { defineResource, ResourceNotFoundError } from "@notation/resource";
 import * as v from "valibot";
-import { createNamespace, deleteNamespace, getNamespace } from "../lib/artifacts.ts";
+import { createNamespace, deleteNamespace, getNamespace } from "../lib/deployment/artifacts.ts";
 
 type ArtifactsNamespaceApi = {
   Key: { AccountId: string; Name: string };
@@ -17,7 +17,7 @@ const apiToken = () => {
 
 /**
  * An Artifacts namespace. Its name gets a random ending, since Artifacts
- * never frees a deleted namespace's name. Delete deletes its repos too.
+ * never frees a deleted namespace's name. Delete waits for the repo resources to empty it.
  */
 export const ArtifactsNamespace = defineResource<ArtifactsNamespaceApi>({
   type: "cloudflare/artifacts/Namespace",

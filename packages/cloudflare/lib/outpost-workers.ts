@@ -1,41 +1,32 @@
-import { cloudflare, cloudflareOrNone } from "./cloudflare-api.ts";
+import { hmacHex, timingSafeEqual } from "@notation/factory/router";
 
-type Application = { id: string; name: string };
+export const lifecyclePath = "/_factory/outposts";
+export type Lifecycle = { action: "adopt" | "destroy"; prefix: string; at: number };
+export type LifecycleRequest = Lifecycle & { signature: string };
 
-// Cloudflare refuses a container application's name with `--`, so the
-// outpost config collapses dashes, and names are compared the same way.
-const collapse = (name: string) => name.replace(/-{2,}/g, "-");
+export const signLifecycle = (key: string, origin: string, { action, prefix, at }: Lifecycle) =>
+  hmacHex(key, JSON.stringify(["outposts", origin, action, prefix, at]));
 
-const applications = (token: string, accountId: string) =>
-  cloudflare<Application[]>(token, "GET", `/accounts/${accountId}/containers/applications`);
+export const verifyLifecycle = async (key: string, origin: string, request: LifecycleRequest) =>
+  (request.action === "adopt" || request.action === "destroy") && typeof request.signature === "string" &&
+  typeof request.prefix === "string" && Number.isSafeInteger(request.at) && Math.abs(Date.now() - request.at) <= 300_000 &&
+  timingSafeEqual(request.signature, await signLifecycle(key, origin, request));
 
-const deleteApplication = (token: string, accountId: string, application: Application) =>
-  cloudflareOrNone(token, "DELETE", `/accounts/${accountId}/containers/applications/${application.id}`);
-
-/**
- * Deletes the outpost Worker `worker` and its container application.
- * Deleting a Worker leaves its container application in place.
- */
-export const deleteOutpostWorker = async (token: string, accountId: string, worker: string) => {
-  await cloudflareOrNone(token, "DELETE", `/accounts/${accountId}/workers/scripts/${worker}?force=true`);
-  const name = collapse(worker);
-  for (const application of await applications(token, accountId)) {
-    if (application.name === name || application.name.startsWith(`${name}-`)) {
-      await deleteApplication(token, accountId, application);
+export const runLifecycle = async (url: string, key: string, prefix: string, action: Lifecycle["action"]) => {
+  const target = new URL(lifecyclePath, url);
+  for (;;) {
+    const request = { action, prefix, at: Date.now() };
+    const response = await fetch(target, {
+      method: "POST",
+      redirect: "error",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...request, signature: await signLifecycle(key, target.origin, request) }),
+    });
+    if (!response.ok) {
+      throw new Error(`Could not ${action} the hub's outposts (${response.status}). ${(await response.text()).slice(0, 500)}`);
     }
-  }
-};
-
-/** Deletes every outpost Worker whose name starts with `${prefix}-`, and every container application of one. */
-export const deleteOutpostWorkers = async (token: string, accountId: string, prefix: string) => {
-  const scripts = await cloudflare<{ id: string }[]>(token, "GET", `/accounts/${accountId}/workers/scripts`);
-  for (const { id } of scripts) {
-    if (id.startsWith(`${prefix}-`)) {
-      await cloudflareOrNone(token, "DELETE", `/accounts/${accountId}/workers/scripts/${id}?force=true`);
-    }
-  }
-  const start = `${collapse(prefix)}-`;
-  for (const application of await applications(token, accountId)) {
-    if (application.name.startsWith(start)) await deleteApplication(token, accountId, application);
+    const result = await response.json() as { done: boolean; repo?: string };
+    if (result.done === true) return;
+    if (result.done !== false || !result.repo) throw new Error("Invalid outpost lifecycle response.");
   }
 };

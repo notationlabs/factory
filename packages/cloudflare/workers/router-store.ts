@@ -15,6 +15,7 @@ import {
   type SessionStore,
 } from "@notation/factory/router";
 import type { DeliveryInbox } from "./inbox.ts";
+import type { LifecycleRequest } from "../lib/outpost-workers.ts";
 import type { RepoSync } from "./repo-sync.ts";
 import type { DurableObjectNamespace, KVNamespace, SecretsStoreSecret } from "./types.ts";
 
@@ -22,7 +23,10 @@ export type RouterEnv = {
   FACTORY_KV: KVNamespace;
   FACTORY_ROOT_KEY: SecretsStoreSecret;
   FACTORY_SYNC_KEY?: SecretsStoreSecret;
-  FACTORY_DEPLOYER?: RemoteDeployer;
+  FACTORY_DEPLOYER?: RemoteDeployer & {
+    trackedRepos(): Promise<string[]>;
+    outpostLifecycle(request: LifecycleRequest): Promise<{ done: boolean; repo?: string }>;
+  };
   INBOX: DurableObjectNamespace<DeliveryInbox>;
   REPO_SYNC: DurableObjectNamespace<RepoSync>;
 } & Record<string, unknown>;
@@ -91,7 +95,11 @@ const deploys = (env: RouterEnv): DeployLog => {
       const builds = await listKeys(kv, `${BUILDS_PREFIX}${repo.toLowerCase()}/`);
       await Promise.all(builds.filter((key) => !kept.has(key)).map((key) => kv.delete(key)));
     },
-    repos: async () => (await listKeys(kv, DEPLOYS_PREFIX)).map((key) => key.slice(DEPLOYS_PREFIX.length)),
+    repos: async () => {
+      const logged = (await listKeys(kv, DEPLOYS_PREFIX)).map((key) => key.slice(DEPLOYS_PREFIX.length));
+      const tracked = await env.FACTORY_DEPLOYER?.trackedRepos() ?? [];
+      return [...new Set([...logged, ...tracked])];
+    },
     list: async () => {
       const [records, builds] = await Promise.all([
         listJson<DeployRecord>(kv, DEPLOYS_PREFIX),

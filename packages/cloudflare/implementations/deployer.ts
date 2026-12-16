@@ -1,10 +1,13 @@
 import { readFileSync } from "node:fs";
-import { deferredOutputRef, type OutputRef, ResourceGroup } from "@notation/resource";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { getActiveResourceCollection, onEvaluationEnd, type OutputRef, ResourceGroup } from "@notation/resource";
 import {
   type Account,
   bindingName,
   type Deployer as DeployerContract,
   type OutpostSecret,
+  RandomKey,
   reposOverlap,
   scopedName,
 } from "@notation/factory";
@@ -14,7 +17,6 @@ import {
   addBindings,
   json,
   type Worker,
-  type WorkerGroup,
   worker,
   workerLoader,
 } from "@notation/cloudflare/workers";
@@ -106,24 +108,6 @@ const runnerModulesModule = (id: string, accounts: Account[], router: Router) =>
   return `export default ${JSON.stringify(modules)};`;
 };
 
-const workerRegistration = Symbol.for("@notation/cloudflare/WorkerDeclaration");
-
-/**
- * A ref to the generated name of a Worker from `worker()`. Notation builds
- * the Worker's script once the infra modules have loaded, and has no public
- * API for its name yet, so this reads Notation's registration of the Worker.
- */
-const scriptNameRef = (declaration: Worker) =>
-  deferredOutputRef({
-    resourceId: `worker:${declaration.id}`,
-    key: "ScriptName",
-    resolve: () => {
-      const entry = (declaration as unknown as Record<symbol, { build(): WorkerGroup } | undefined>)[workerRegistration];
-      if (!entry) throw new Error(`The Worker ${declaration.id} has no registration in @notation/cloudflare.`);
-      return entry.build().script;
-    },
-  }) as OutputRef<string>;
-
 /**
  * Throws if a container could get two values for one env var: two secrets
  * with one name whose repos overlap, or a secret with an account secret's name.
@@ -169,7 +153,7 @@ export class Deployer
   readonly buildsToken: BuildsTokenInstance;
   /** Holds the builds token's value. */
   readonly buildsTokenSecret: CloudflareSecret;
-  readonly worker: Worker;
+  readonly worker: Worker & { readonly scriptName: OutputRef<string> };
 
   constructor(
     id: string,
@@ -204,6 +188,19 @@ export class Deployer
       value: this.buildsToken.credentials.Value,
     });
 
+    const stateKey = this.add(new RandomKey(`${id}-outpost-state-key`, { config: { Bytes: 32 } }));
+    const stateToken = vault.secret({ id: `${id}-outpost-state-token`, value: stateKey.credentials.Value });
+    const state = worker({
+      id: `${id}-outpost-state`,
+      compatibilityDate: COMPATIBILITY_DATE,
+      compatibilityFlags: ["nodejs_compat"],
+      code: workerBundle(`${id}-outpost-state`, "outpost-state"),
+      bindings: () => ({
+        STATE_DO: $durableObject({ id: `${id}-outpost-state`, class: class OutpostState {} }),
+        STATE_TOKEN: stateToken.secret,
+      }),
+    });
+    const deploymentId = `${id}-deployment`;
     const outpostSecrets = secrets.map((secret) => ({
       name: secret.name,
       binding: `OUTPOST_${bindingName(secret.id)}`,
@@ -218,7 +215,6 @@ export class Deployer
       compatibilityDate: COMPATIBILITY_DATE,
       // Cloudflare refuses a Worker's fetch of another workers.dev URL on the
       // same account without it, and containers reply through the router's.
-      // isomorphic-git and memfs need Node's APIs.
       compatibilityFlags: ["global_fetch_strictly_public", "nodejs_compat"],
       code: workerBundle(`${id}-deployer`, "deployer", {
         "factory:dockerfile": dockerfileModule(),
@@ -236,6 +232,18 @@ export class Deployer
         // class is a stand-in: Notation reads only its name, and the
         // deployer's bundle exports the real one.
         BUILDS: $durableObject({ id: `${id}-builds`, class: class BuildWatch {} }),
+        DEPLOYMENTS: $durableObject({
+          id: deploymentId,
+          class: class OutpostDeployment {},
+          container: {
+            image: { context: fileURLToPath(new URL("../lib/deployment", import.meta.url)) },
+            instanceType: "basic",
+            maxInstances: 1,
+          },
+        }),
+        OUTPOST_STATE_URL: state.url,
+        OUTPOST_STATE_TOKEN: stateToken.secret,
+        FACTORY_SYNC_KEY: router.syncKey.secret,
         FACTORY_ROOT_KEY: router.rootKey.secret,
         CLOUDFLARE_BUILDS_TOKEN: this.buildsTokenSecret.secret,
         OUTPOST_SETTINGS_KEY: json(settingsKey),
@@ -250,7 +258,7 @@ export class Deployer
         OUTPOST_SECRETS: json(outpostSecrets.map(({ name, binding, allowedRepos }) => ({ name, binding, allowedRepos }))),
       }),
     });
-    this.add(
+    const settings = this.add(
       kvJson({
         id: `${id}-outpost-settings`,
         namespace: router.kv,
@@ -260,9 +268,9 @@ export class Deployer
           accountId,
           namespace: this.namespace.outputRef("Name"),
           prefix,
-          deployer: scriptNameRef(this.worker),
+          deployer: this.worker.scriptName,
           router: router.url,
-          routerWorker: scriptNameRef(router.worker),
+          routerWorker: router.worker.scriptName,
           compatibilityDate: COMPATIBILITY_DATE,
           sleepAfter,
           maxInstances,
@@ -271,11 +279,23 @@ export class Deployer
         },
       }),
     );
-    this.add(
+    const outposts = this.add(
       new OutpostWorkers(`outposts:${id}-outposts`, {
-        config: { AccountId: accountId, Prefix: prefix, Deployer: scriptNameRef(this.worker) },
+        config: {
+          AccountId: accountId, Prefix: prefix, Deployer: this.worker.scriptName,
+          Router: router.url, SyncKey: router.syncKeyValue, DeployId: randomUUID(),
+        },
       }),
     );
+    outposts.dependOn(settings.value);
+    outposts.dependOn(this.namespace);
+    router.sync.dependOn(outposts);
+    // worker() declares its Container application after the bindings have been evaluated.
+    onEvaluationEnd(() => {
+      const application = getActiveResourceCollection()?.graph.resources.find((r) => r.id === `container:${deploymentId}`);
+      if (!application) throw new Error(`Missing deployment Container for ${id}.`);
+      outposts.dependOn(application);
+    });
     // The router hands the deployer the repos that a push or an install changed.
     addBindings(router.worker, { [DEPLOYER_BINDING]: this.worker });
     for (const account of accounts) {

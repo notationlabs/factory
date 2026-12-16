@@ -1,0 +1,160 @@
+import { getRepo, type Repo } from "./artifacts.ts";
+import { buildsFor, triggerFor } from "./builds.ts";
+import { cloudflare, cloudflareOrNone } from "./cloudflare-api.ts";
+import { type Outpost, outpostWorkerName, type Target } from "./protocol.ts";
+
+export type Identity = Outpost & { repoId?: string; tag?: string; trigger?: string; appId?: string; namespaceId?: string };
+type Application = { id: string; name: string; durable_objects?: { namespace_id: string } };
+type Binding = {
+  name: string;
+  type: string;
+  text?: string;
+  service?: string;
+  entrypoint?: string;
+  namespace_id?: string;
+  class_name?: string;
+  script_name?: string;
+};
+
+const placeholder = 'export default { fetch: () => new Response("building", { status: 503 }) };';
+const account = (target: Target) => `/accounts/${target.accountId}`;
+const scripts = (target: Target, worker: string) => `${account(target)}/workers/scripts/${worker}`;
+const service = (token: string, target: Target, worker: string) =>
+  cloudflareOrNone<{ default_environment: { script: { tag: string } } }>(
+    token, "GET", `${account(target)}/workers/services/${worker}`,
+  );
+
+const refuse = (worker: string, reason: string): never => {
+  throw new Error(`Cannot verify ownership of ${worker}. ${reason}`);
+};
+
+export const checkName = async (target: Target, repo: string, { worker, container }: Outpost) => {
+  if (!container || !/^[a-z0-9-]+$/.test(worker) || worker !== await outpostWorkerName(target, repo, container)) {
+    refuse(worker, "The name does not match the hub, repo and container.");
+  }
+};
+
+export const checkedRepo = (target: Target, worker: string, repo: Repo, expected?: string) => {
+  const remote = `https://${target.accountId}.artifacts.cloudflare.net/git/${target.namespace}/${worker}.git`;
+  if (!repo.id || (expected && repo.id !== expected) || repo.name !== worker || repo.remote !== remote) {
+    refuse(worker, "The Artifacts repo ID, name or remote differs.");
+  }
+  return repo;
+};
+
+/** A placeholder has no bindings. Verify its only module before trusting a pending first build. */
+const checkPlaceholder = async (token: string, target: Target, worker: string) => {
+  const response = await fetch(`https://api.cloudflare.com/client/v4${scripts(target, worker)}`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) refuse(worker, "Could not read the placeholder.");
+  if (response.headers.get("content-type")?.includes("multipart/form-data")) {
+    const form = await response.formData();
+    const parts = [...form].filter(([name]) => name !== "metadata");
+    const part = form.get("placeholder.js");
+    if (parts.length === 1 && part && (typeof part === "string" ? part : await part.text()) === placeholder) return;
+  } else if (await response.text() === placeholder) return;
+  refuse(worker, "The Worker has no Factory bindings and differs from the placeholder.");
+};
+
+export const createPlaceholder = async (token: string, target: Target, worker: string) => {
+  if (await service(token, target, worker)) refuse(worker, "A Worker already exists.");
+  const form = new FormData();
+  form.append("metadata", new Blob([JSON.stringify({
+    main_module: "placeholder.js", compatibility_date: target.compatibilityDate,
+  })], { type: "application/json" }));
+  form.append("placeholder.js", new Blob([placeholder], { type: "application/javascript+module" }), "placeholder.js");
+  const result = await cloudflare<{ tag: string }>(token, "PUT", scripts(target, worker), form);
+  if (!result.tag) refuse(worker, "The placeholder has no tag.");
+  return result.tag;
+};
+
+const verifyBindings = (bindings: Binding[], target: Target, repo: string, identity: Identity) => {
+  const { worker, container } = identity;
+  const binding = (name: string, type: string) => {
+    const found = bindings.filter((b) => b.name === name);
+    if (found.length !== 1 || found[0]?.type !== type) return refuse(worker, `Unexpected ${name} binding.`);
+    return found[0];
+  };
+  const deployer = binding("DEPLOYER", "service");
+  const services = binding("SERVICES", "service");
+  const outposts = binding("OUTPOSTS", "durable_object_namespace");
+  if (
+    binding("WORKER_NAME", "plain_text").text !== worker ||
+    binding("REPO", "plain_text").text?.toLowerCase() !== repo.toLowerCase() ||
+    binding("CONTAINER", "plain_text").text !== container ||
+    deployer.service !== target.deployer || deployer.entrypoint ||
+    services.service !== target.routerWorker || services.entrypoint !== "ServiceGateway" ||
+    outposts.class_name !== "OutpostContainer" || outposts.script_name || !outposts.namespace_id ||
+    (identity.namespaceId && identity.namespaceId !== outposts.namespace_id)
+  ) return refuse(worker, "The Worker bindings have changed.");
+  return outposts.namespace_id;
+};
+
+/** Reads the live version even on delete. A build can replace the placeholder between reconciliations. */
+export const inspect = async (token: string, target: Target, repo: string, identity: Identity) => {
+  await checkName(target, repo, identity);
+  const { worker } = identity;
+  const name = worker.replace(/-{2,}/g, "-");
+  const [artifact, found, apps] = await Promise.all([
+    getRepo(token, target.accountId, target.namespace, worker),
+    service(token, target, worker),
+    cloudflare<Application[]>(token, "GET", `${account(target)}/containers/applications?name=${encodeURIComponent(name)}`),
+  ]);
+  if (artifact) checkedRepo(target, worker, artifact, identity.repoId);
+  const matching = apps.filter((app) => app.name === name);
+  const app = matching[0];
+  if (matching.length > 1 || (app && (!app.id || (identity.appId && identity.appId !== app.id)))) {
+    refuse(worker, "The Container application is ambiguous.");
+  }
+  if (!found) {
+    if (app) refuse(worker, "An application exists without its Worker.");
+    return { artifact };
+  }
+  const tag = found.default_environment?.script?.tag;
+  if (!tag || (identity.tag && identity.tag !== tag) || !artifact) {
+    return refuse(worker, "The Worker tag or linked Artifacts repo differs.");
+  }
+  const [{ bindings }, trigger] = await Promise.all([
+    cloudflare<{ bindings: Binding[] }>(token, "GET", `${scripts(target, worker)}/settings`),
+    triggerFor(token, target, worker, tag, artifact.id),
+  ]);
+  if (identity.trigger && trigger !== identity.trigger) refuse(worker, "The trigger ID differs.");
+  let namespaceId: string | undefined;
+  if (bindings.length) {
+    namespaceId = verifyBindings(bindings, target, repo, identity);
+    if (app && app.durable_objects?.namespace_id !== namespaceId) {
+      refuse(worker, "The application points to a different Durable Object namespace.");
+    }
+  } else {
+    if (app || identity.namespaceId) refuse(worker, "A placeholder cannot own a Container application.");
+    await checkPlaceholder(token, target, worker);
+  }
+  return { artifact, tag, namespaceId, appId: app?.id, trigger };
+};
+
+export type Observed = Awaited<ReturnType<typeof inspect>>;
+
+export const requireComplete = (worker: string, observed: Observed) => {
+  if (!observed.artifact || !observed.tag || !observed.trigger || (observed.namespaceId && !observed.appId)) {
+    return refuse(worker, "The linked Worker, app, repo or trigger is missing.");
+  }
+  return { ...observed, artifact: observed.artifact, tag: observed.tag, trigger: observed.trigger };
+};
+
+export const idle = async (token: string, target: Target, worker: string, tag: string) => {
+  if ((await buildsFor(token, target.accountId, tag)).some((build) => build.status !== "stopped")) {
+    throw new Error(`A build can still publish ${worker}. Wait for it to finish before deleting the outpost.`);
+  }
+};
+
+export const deleteWorker = async (token: string, target: Target, repo: string, identity: Identity) => {
+  const live = await inspect(token, target, repo, identity);
+  if (!live.tag) return;
+  if (live.trigger) refuse(identity.worker, "A trigger is still attached.");
+  await idle(token, target, identity.worker, live.tag);
+  if (live.appId) {
+    await cloudflareOrNone(token, "DELETE", `${account(target)}/containers/applications/${encodeURIComponent(live.appId)}`);
+  }
+  await cloudflareOrNone(token, "DELETE", `${scripts(target, identity.worker)}?force=true`);
+};

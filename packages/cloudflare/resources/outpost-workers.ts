@@ -1,27 +1,16 @@
 import { defineResource } from "@notation/resource";
 import * as v from "valibot";
-import { deleteOutpostWorkers } from "../lib/outpost-workers.ts";
+import { runLifecycle } from "../lib/outpost-workers.ts";
 
+type LifecycleParams = { Deployer: string; Router: string; SyncKey: string; DeployId: string };
 type OutpostWorkersApi = {
   Key: { AccountId: string; Prefix: string };
-  CreateParams: { AccountId: string; Prefix: string; Deployer: string };
-  UpdateParams: { Deployer: string };
+  CreateParams: { AccountId: string; Prefix: string } & LifecycleParams;
+  UpdateParams: LifecycleParams;
   ReadResult: {};
 };
 
-const apiToken = () => {
-  const token = process.env.CLOUDFLARE_API_TOKEN;
-  if (!token) {
-    throw new Error("Deleting outpost Workers needs CLOUDFLARE_API_TOKEN, with Workers Scripts Edit and Containers Edit.");
-  }
-  return token;
-};
-
-/**
- * The outpost Workers that a deployer creates at run time, and their
- * container applications. Create does nothing. Delete deletes every Worker
- * whose name starts with `Prefix`.
- */
+/** Keep the original hub resource and key so upgrading a hub never orphans its cleanup record. */
 export const OutpostWorkers = defineResource<OutpostWorkersApi>({
   type: "cloudflare/outposts/Workers",
   provider: "@notation/factory-cloudflare",
@@ -29,15 +18,17 @@ export const OutpostWorkers = defineResource<OutpostWorkersApi>({
   .defineSchema({
     AccountId: { propertyType: "param", presence: "required", immutable: true, secondaryKey: true, value: v.string() },
     Prefix: { propertyType: "param", presence: "required", immutable: true, primaryKey: true, value: v.string() },
-    /**
-     * The deployer Worker's name. Outpost Workers bind the deployer as a
-     * service, so this makes deploy delete them before the deployer.
-     */
     Deployer: { propertyType: "param", presence: "required", value: v.string() },
+    Router: { propertyType: "param", presence: "required", value: v.string() },
+    SyncKey: { propertyType: "param", presence: "required", sensitive: true, value: v.string() },
+    DeployId: { propertyType: "param", presence: "required", value: v.string() },
   } as const)
   .defineOperations({
-    create: async () => {},
+    create: async ({ Router, SyncKey, Prefix }) => runLifecycle(Router, SyncKey, Prefix, "adopt"),
     read: async () => ({}),
-    update: async () => {},
-    delete: async ({ AccountId, Prefix }) => deleteOutpostWorkers(apiToken(), AccountId, Prefix),
+    update: async (_key, _patch, { Router, SyncKey, Prefix }) => runLifecycle(Router, SyncKey, Prefix, "adopt"),
+    delete: async ({ Prefix }, { Router, SyncKey }) => {
+      if (!Router || !SyncKey) throw new Error("Upgrade the hub and adopt its outposts before tearing it down.");
+      await runLifecycle(Router, SyncKey, Prefix, "destroy");
+    },
   });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import git from "isomorphic-git";
-import { commitSource } from "./source-commit.ts";
+import { commitSource } from "../lib/deployment/source-commit.ts";
 
 test("the commit keeps the files at executables executable, and the rest not", async () => {
   const files = { "Dockerfile": "FROM scratch\n", ".factory/bin/start": "#!/bin/sh\n", ".factory/infra.ts": "export {}\n" };

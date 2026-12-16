@@ -1,23 +1,21 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { deploy, evaluateOutpost, worktree } from "@notation/factory/deployer";
 import type { ReleaseRequest, ShellRequest } from "@notation/factory";
-import { allowsRepo, type OutpostConfig, outpostKey, type Run, type SourceFiles } from "@notation/factory/router";
-import type { BuildWatch } from "./build-watch.ts";
+import { allowsRepo, type OutpostConfig, type Run, type SourceFiles } from "@notation/factory/router";
+import { deployments, type DeploymentEnv } from "./outpost-deployment.ts";
+import { filesKey } from "./outpost-index.ts";
+import { type LifecycleRequest, verifyLifecycle } from "../lib/outpost-workers.ts";
 import { loaderContext } from "./loader.ts";
 import type { DeployerService } from "./outpost-api.ts";
 import runnerModules from "factory:runner-modules";
-import { deployOutposts, outpostAccess, type OutpostsEnv, postRun, verifyRun } from "./outposts.ts";
+import { outpostAccess, postRun, settingsOf, verifyRun } from "./outposts.ts";
 import { listInstances, openShell, releaseShell, verifyOutpostRequest } from "./shell.ts";
-import type { DurableObjectNamespace, R2Bucket, SecretsStoreSecret, WorkerLoader } from "./types.ts";
+import type { R2Bucket, SecretsStoreSecret, WorkerLoader } from "./types.ts";
 
-type Env = OutpostsEnv & {
+type Env = DeploymentEnv & {
   LOADER: WorkerLoader;
   FACTORY_BUCKET: R2Bucket;
-  BUILDS: DurableObjectNamespace<BuildWatch>;
 } & Record<string, unknown>;
-
-/** The KV key of the `.factory/` files that a repo's outpost was deployed from. */
-const filesKey = (repo: string) => `outpost-files/${repo.toLowerCase()}`;
 
 /** The bucket key of an object in a container's state store. */
 const stateKey = (container: string, key: string) => `outposts/${container}/${key}`;
@@ -40,24 +38,25 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
         files: Record<string, string>,
         ref: string,
         executables: string[] = [],
-      ) => {
-        const started = await deployOutposts(this.env, repo, outpost, files, executables);
-        await kv.put(filesKey(repo), JSON.stringify(files));
-        await kv.put(outpostKey(repo), JSON.stringify(outpost));
-        if (started.length) {
-          const watch = this.env.BUILDS.get(this.env.BUILDS.idFromName("builds"));
-          await watch.watch(started.map((build) => ({ ...build, repo, ref })));
-        }
-        return started.map((build) => build.container);
-      },
+      ) => deployments(this.env).apply({ remove: false, repo, outpost, files, ref, executables }),
       getFiles: async (repo: string) =>
         ((await kv.get(filesKey(repo), "json")) ?? undefined) as Record<string, string> | undefined,
       deleteOutpost: async (repo: string) => {
-        await deployOutposts(this.env, repo, undefined, {});
-        await kv.delete(outpostKey(repo));
-        await kv.delete(filesKey(repo));
+        await deployments(this.env).apply({ remove: true, repo });
       },
     };
+  }
+
+  trackedRepos() {
+    return deployments(this.env).repos();
+  }
+
+  async outpostLifecycle(request: LifecycleRequest) {
+    const settings = await settingsOf(this.env);
+    if (!(await verifyLifecycle(await this.env.FACTORY_SYNC_KEY.get(), new URL(settings.router).origin, request))) {
+      throw new Error("Invalid outpost lifecycle signature.");
+    }
+    return deployments(this.env).step(request);
   }
 
   /** Evaluates a repo's `.factory/` files, keyed by their path in `.factory/`, and returns its outpost config. */
@@ -140,3 +139,5 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
 }
 
 export { BuildWatch } from "./build-watch.ts";
+export { OutpostDeployment } from "./outpost-deployment.ts";
+export { ContainerProxy } from "@cloudflare/containers";

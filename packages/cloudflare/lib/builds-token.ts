@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { cloudflare } from "./cloudflare-api.ts";
+import { cloudflare } from "./deployment/cloudflare-api.ts";
 
 /** What the deployer's builds token may do: create outpost Workers and their Artifacts repos, and build them. */
 const PERMISSIONS = [

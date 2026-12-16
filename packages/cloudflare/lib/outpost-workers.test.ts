@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createResourceRegistry, NodeDurableRuntime, runHoldingDeployment } from "@notation/core";
+import { collectResourceGraph, defineResource } from "@notation/resource";
+import * as v from "valibot";
+import { OutpostWorkers } from "../resources/outpost-workers.ts";
+import { runLifecycle, signLifecycle, verifyLifecycle } from "./outpost-workers.ts";
+
+const url = "https://router.example";
+const key = "test-sync-key";
+const prefix = "hub--dev--outpost";
+
+test("the hub signs each teardown step for this router, prefix, action and time", async (t) => {
+  const seen: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (endpoint: URL, init: RequestInit) => {
+    assert.equal(endpoint.href, `${url}/_factory/outposts`);
+    assert.equal(init.method, "POST");
+    const command = JSON.parse(String(init.body));
+    assert.equal(await verifyLifecycle(key, url, command), true);
+    assert.equal(await verifyLifecycle(key, "https://another-router.example", command), false);
+    assert.equal(await verifyLifecycle(key, url, { ...command, action: "adopt" }), false);
+    assert.equal(await verifyLifecycle(key, url, { ...command, prefix: "other" }), false);
+    const stale = { ...command, at: Date.now() - 600_000 };
+    assert.equal(await verifyLifecycle(key, url, { ...stale, signature: await signLifecycle(key, url, stale) }), false);
+    seen.push(command);
+    return Response.json(seen.length === 2 ? { done: true } : { done: false, repo: "acme/api" });
+  });
+  await runLifecycle(url, key, prefix, "destroy");
+  assert.equal(seen.length, 2);
+});
+
+test("upgrading an existing hub updates its cleanup record in place and leaves it on failed teardown", async (t) => {
+  const old = { AccountId: "acc", Prefix: prefix, Deployer: "deployer" };
+  const Previous = defineResource<{
+    Key: Omit<typeof old, "Deployer">; CreateParams: typeof old; UpdateParams: { Deployer: string }; ReadResult: {};
+  }>({ type: "cloudflare/outposts/Workers", provider: "@notation/factory-cloudflare" }).defineSchema({
+    AccountId: { propertyType: "param", presence: "required", immutable: true, secondaryKey: true, value: v.string() },
+    Prefix: { propertyType: "param", presence: "required", immutable: true, primaryKey: true, value: v.string() },
+    Deployer: { propertyType: "param", presence: "required", value: v.string() },
+  }).defineOperations({
+    create: async () => {}, read: async () => ({}), update: async () => {},
+    delete: async () => assert.fail("the old prefix sweep must never run"),
+  });
+  const actions: string[] = [];
+  let fail = false;
+  t.mock.method(globalThis, "fetch", async (endpoint: URL, init: RequestInit) => {
+    assert.equal(endpoint.href, `${url}/_factory/outposts`);
+    actions.push(JSON.parse(String(init.body)).action);
+    return fail ? new Response("ambiguous owner", { status: 409 }) : Response.json({ done: true });
+  });
+  const runtime = new NodeDurableRuntime({ deployment: { app: "hub", stage: "dev" }, databasePath: ":memory:" });
+  t.after(() => runtime.close());
+  const id = "outposts:deployer-outposts";
+  const run = async (operation: "previous" | "upgrade" | "destroy") => {
+    const { resources } = await collectResourceGraph(() => {
+      if (operation === "previous") new Previous(id, { config: old });
+      else new OutpostWorkers(id, { config: { ...old, Router: url, SyncKey: key, DeployId: "deploy" } });
+    });
+    await runHoldingDeployment({
+      runtime, resources, registry: createResourceRegistry([OutpostWorkers]), executionId: crypto.randomUUID(),
+      ...(operation === "destroy" ? { workflowId: "destroy" as const } : { workflowId: "deploy" as const }),
+    });
+  };
+  await run("previous");
+  await run("upgrade");
+  assert.deepEqual(actions, ["adopt"]);
+  assert.equal((await runtime.state.get(id))?.lastOperation, "update");
+  fail = true;
+  await assert.rejects(run("destroy"));
+  assert.ok(await runtime.state.get(id));
+  fail = false;
+  await run("destroy");
+  assert.deepEqual(actions, ["adopt", "destroy", "destroy"]);
+  assert.deepEqual(await runtime.state.values(), []);
+});
+
+test("the existing hub keeps its state and drains outposts before losing the private deployer and its dependencies", async (t) => {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  process.env.CLOUDFLARE_ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
+  t.after(() => {
+    if (accountId) process.env.CLOUDFLARE_ACCOUNT_ID = accountId;
+    else delete process.env.CLOUDFLARE_ACCOUNT_ID;
+  });
+  const config = (await import("../../../examples/hub/notation.config.ts")).default;
+  assert.equal(config.state, "sqlite");
+  const { resources } = await collectResourceGraph(() => import("../../../examples/hub/factory.infra.ts"), {
+    scope: { app: "factory", stage: "test" },
+  });
+  const resource = (id: string) => resources.find((r) => r.id === id)!;
+  const dependencies = (id: string, seen = new Set<string>()) => {
+    for (const dep of resource(id).getDependencies()) {
+      if (!seen.has(dep.id)) {
+        seen.add(dep.id);
+        dependencies(dep.id, seen);
+      }
+    }
+    return seen;
+  };
+  const marker = "outposts:deployer-outposts";
+  assert.ok(dependencies("router-sync").has(marker));
+  const required = dependencies(marker);
+  for (const id of ["worker:deployer", "worker:router", "router-kv", "container:deployer-deployment",
+    "worker:deployer-outpost-state", "artifacts:deployer-outposts", "secret:deployer-builds-token",
+    "secret:deployer-outpost-state-token", "kv-json:deployer-outpost-settings"]) assert.ok(required.has(id), id);
+  assert.equal(resource("worker:deployer:subdomain"), undefined);
+  assert.equal(resource("container:deployer-deployment").config.MaxInstances, 1);
+  assert.ok(resource("worker:deployer-outpost-state:subdomain"));
+});

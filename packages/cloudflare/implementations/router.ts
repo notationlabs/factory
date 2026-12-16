@@ -59,10 +59,12 @@ export class Router extends ResourceGroup implements RouterContract {
   readonly rootKeyValue: RandomKeyInstance;
   readonly rootKey: CloudflareSecret;
   readonly syncKey: CloudflareSecret;
+  readonly syncKeyValue: OutputRef<string>;
+  readonly sync: InstanceType<typeof RouterSync>;
   codeHost?: CodeHost;
   readonly kv: kv.KVNamespaceInstance;
   readonly bucket: r2.R2BucketInstance;
-  readonly worker: Worker;
+  readonly worker: Worker & { readonly scriptName: OutputRef<string> };
   readonly url: OutputRef<string>;
   readonly store: KVJsonGroup<typeof RouterConfigSchema>;
   /** The bundle of each provider's channel, which its connections share. */
@@ -87,8 +89,9 @@ export class Router extends ResourceGroup implements RouterContract {
     const syncKeyValue = this.add(
       new RecordedKey(`${id}-sync-key`, { config: { Bytes: 32 } }),
     );
+    this.syncKeyValue = syncKeyValue.outputRef("Value");
     this.syncKey = new CloudflareSecret(
-      { id: `${id}-sync-key`, value: syncKeyValue.outputRef("Value") },
+      { id: `${id}-sync-key`, value: this.syncKeyValue },
       vault.store,
     );
 
@@ -139,14 +142,14 @@ export class Router extends ResourceGroup implements RouterContract {
       }),
     );
 
-    this.add(
+    this.sync = this.add(
       new RouterSync(`${id}-sync`, {
         config: {
           Url: this.url,
           Config: this.store.value
             .outputRef("Value")
             .map((value) => JSON.stringify(value)),
-          SyncKey: syncKeyValue.outputRef("Value"),
+          SyncKey: this.syncKeyValue,
           DeployId: randomUUID(),
         },
       }),

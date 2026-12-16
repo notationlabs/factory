@@ -1,0 +1,387 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { NodeDurableRuntime } from "@notation/core";
+import { isNameSafe } from "@notation/core/config";
+import { type BuildReport, signBuildReport } from "@notation/factory/router";
+import { BuildJournal, type Stored } from "../workers/build-journal.ts";
+import { BuildReports } from "../workers/build-reports.ts";
+import type { KVNamespace } from "../workers/types.ts";
+import { deploymentScope, reconcile } from "./deployment/deploy.ts";
+import { type Deployment, type Journal, outpostWorkerName, type Source, sourceHash } from "./deployment/protocol.ts";
+import { commitSource, type GitRemote } from "./deployment/source-commit.ts";
+import type { Build } from "./deployment/builds.ts";
+
+const target = {
+  accountId: "acc", prefix: "app--stage--outposts", namespace: "hub-namespace", deployer: "hub-deployer",
+  routerWorker: "hub-router", compatibilityDate: "2026-10-12",
+};
+const repo = "Acme/An_Example.With--A-Long-Name-0123456789";
+const secret = "not-a-real-builds-token-do-not-persist";
+const source = async (container = "dev", text = "confidential-source-text") => {
+  const worker = await outpostWorkerName(target, repo, container);
+  const files = {
+    ".factory/infra.ts": text,
+    "outpost.js": "bundled-worker-content",
+    Dockerfile: "FROM private-dockerfile",
+    "wrangler.json": "private-wrangler-config",
+  };
+  return { worker, container, files, executables: [], hash: await sourceHash(files, []) };
+};
+
+const fixture = async (t: TestContext) => {
+  const directory = mkdtempSync(join(tmpdir(), "factory-test-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "state.db");
+  const unit = await source();
+  const { worker } = unit;
+  const app = { id: "app", name: worker.replace(/-{2,}/g, "-"), durable_objects: { namespace_id: "do" } };
+  const artifact = {
+    id: "repo-id", name: worker, remote: `https://acc.artifacts.cloudflare.net/git/hub-namespace/${worker}.git`,
+  };
+  const trigger = {
+    trigger_uuid: "trigger", external_script_id: "tag", branch_includes: ["main"], build_command: "",
+    deploy_command: "npx wrangler deploy", root_directory: "/",
+    repo_connection: {
+      repo_id: artifact.id, repo_name: worker, provider_type: "cloudflare_artifacts", provider_account_id: target.namespace,
+    },
+  };
+  const bindings = [
+    { type: "plain_text", name: "WORKER_NAME", text: worker },
+    { type: "plain_text", name: "REPO", text: repo },
+    { type: "plain_text", name: "CONTAINER", text: unit.container },
+    { type: "service", name: "DEPLOYER", service: target.deployer },
+    { type: "service", name: "SERVICES", service: target.routerWorker, entrypoint: "ServiceGateway" },
+    { type: "durable_object_namespace", name: "OUTPOSTS", class_name: "OutpostContainer", namespace_id: "do" },
+  ];
+  const events: string[] = [];
+  const reports: { report: BuildReport; signature: string }[] = [];
+  const builds: Build[] = [];
+  const live = {
+    repo: false, worker: false, built: false, trigger: false, app: false, tag: "tag", bindings, artifact, appRecord: app, triggerRecord: trigger,
+    head: null as string | null, interrupt: "", builds,
+  };
+  const existing = () => Object.assign(live, { repo: true, worker: true, built: true, trigger: true, app: true, head: "legacy" });
+  const values = new Map<string, unknown>();
+  let alarm: number | null = null;
+  const journal = new BuildJournal({
+    get: async (key) => values.get(key),
+    put: async (key, value) => void values.set(key, structuredClone(value)),
+    delete: async (key) => values.delete(key),
+    list: async (options) => new Map([...values].filter(([k]) => k.startsWith(options?.prefix ?? ""))),
+    setAlarm: async (time) => void (alarm = time),
+    getAlarm: async () => alarm,
+  }, { delete: async () => {} } as unknown as KVNamespace);
+  const interrupt = (where: string) => {
+    if (live.interrupt === where) {
+      live.interrupt = "";
+      throw new Error(`Interrupted ${where}`);
+    }
+  };
+  const remote: GitRemote = {
+    head: async () => live.head,
+    prepare: async (source, nonce, timestamp) => {
+      const { commit } = await commitSource(source.files, source.executables, nonce, timestamp);
+      return { commit, push: async () => {
+        interrupt("before push");
+        events.push("push");
+        live.head = commit;
+        interrupt("after push");
+      } };
+    },
+  };
+  const ok = (result: unknown) => Response.json({ success: true, result });
+  const absent = () => Response.json({ success: false }, { status: 404 });
+  const router = "https://router.example";
+  const poller = new BuildReports(journal, { ...target, router, sleepAfter: "10m", maxInstances: 5 }, secret, "test-root-key");
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit = {}) => {
+    if (url === `${router}/builds`) {
+      reports.push(JSON.parse(String(init.body)));
+      return ok({});
+    }
+    const path = new URL(url).pathname.replace("/client/v4/accounts/acc", "");
+    const method = init.method ?? "GET";
+    if (method !== "GET") events.push(`${method} ${path}`);
+    if (path === "/client/v4/user/tokens/verify") return ok({ id: "user-token" });
+    if (path === "/builds/tokens") return ok([{ cloudflare_token_id: "user-token", build_token_uuid: "token-uuid" }]);
+    if (path === "/containers/applications") return ok(live.app ? [app] : []);
+    if (path === "/containers/applications/app" && method === "DELETE") {
+      live.app = false;
+      return ok({});
+    }
+    if (path === `/workers/services/${worker}`) {
+      return live.worker ? ok({ default_environment: { script: { tag: live.tag } } }) : absent();
+    }
+    if (path === `/workers/scripts/${worker}/settings`) return ok({ bindings: live.built ? bindings : [] });
+    if (path === `/workers/scripts/${worker}`) {
+      if (method === "GET") return new Response('export default { fetch: () => new Response("building", { status: 503 }) };');
+      if (method === "DELETE") live.worker = false;
+      if (method === "PUT") {
+        assert.equal(live.worker, false, "a live Worker must never be overwritten");
+        assert.equal(await ((init.body as FormData).get("placeholder.js") as Blob).text(),
+          'export default { fetch: () => new Response("building", { status: 503 }) };');
+        live.worker = true;
+      }
+      return ok({ tag: live.tag });
+    }
+    if (path === "/artifacts/namespaces/hub-namespace/repos" && method === "POST") {
+      live.repo = true;
+      return ok(artifact);
+    }
+    if (path === `/artifacts/namespaces/hub-namespace/repos/${worker}`) {
+      if (method === "DELETE") live.repo = false;
+      return live.repo ? ok(artifact) : absent();
+    }
+    if (path === "/builds/workers" && method === "POST") {
+      live.trigger = true;
+      interrupt("after trigger");
+      return ok({});
+    }
+    if (path === "/builds/workers/tag/triggers") return ok(live.trigger ? [trigger] : []);
+    if (path === "/builds/workers/tag/builds") return ok(builds);
+    if (path === "/builds/triggers/trigger/builds" && method === "POST") {
+      const build: Build = {
+        build_uuid: `build-${builds.length}`, created_on: new Date().toISOString(),
+        status: "stopped", build_outcome: "success",
+      };
+      builds.push(build);
+      interrupt("after start");
+      return ok(build);
+    }
+    if (path === "/builds/triggers/trigger" && method === "DELETE") {
+      live.trigger = false;
+      interrupt("after trigger delete");
+      return ok({});
+    }
+    throw new Error(`Unexpected request ${method} ${path}`);
+  });
+  const run = async (job: Deployment) => {
+    const deployment = await deploymentScope(target, job.repo);
+    const runtime = new NodeDurableRuntime({ databasePath, deployment });
+    const call: Journal = async (op) => {
+      if (op.op === "accept") interrupt("before watch");
+      const result = await journal.handle(op);
+      if (op.op === "accept") interrupt("after watch");
+      return result;
+    };
+    try {
+      const started = await reconcile(job, { token: secret, journal: call, remote: () => remote }, runtime);
+      return { started, state: await runtime.state.values() };
+    } finally {
+      runtime.close();
+    }
+  };
+  const deploy = (sources: Source[] = [unit]) => run({ action: "deploy", repo, target, sources, ref: "ref" });
+  const destroy = () => run({ action: "destroy", repo: repo.toLowerCase(), target });
+  const adopt = async (hash = unit.hash) => {
+    const result = await run({ action: "adopt", repo, target, inventory: [{ worker, container: unit.container, hash }] });
+    await journal.adopt(worker, hash);
+    return result;
+  };
+  return { events, live, existing, adopt, deploy, destroy, journal, values, unit, databasePath, alarm: () => alarm, reports, poller };
+};
+
+test("the deployment scope is name-safe, case-insensitive and isolated by hub and repo", async () => {
+  const scope = await deploymentScope(target, repo);
+  assert.ok(isNameSafe(scope.app) && isNameSafe(scope.stage));
+  assert.deepEqual(await deploymentScope(target, repo.toLowerCase()), scope);
+  assert.notDeepEqual(await deploymentScope(target, repo + "-fork"), scope);
+  assert.notDeepEqual(await deploymentScope({ ...target, prefix: "other" }, repo), scope);
+});
+
+test("adoption and an unchanged deploy never publish, including after a repeated import", async (t) => {
+  const f = await fixture(t);
+  f.existing();
+  assert.equal((await f.adopt()).state.length, 3);
+  await f.adopt();
+  assert.deepEqual((await f.deploy()).started, []);
+  assert.deepEqual(f.events, []);
+});
+
+test("a new outpost only uploads a placeholder, starts once and persists no source or tokens", async (t) => {
+  const f = await fixture(t);
+  const { started, state } = await f.deploy();
+  assert.equal(started[0]?.build, "build-0");
+  assert.ok(f.alarm());
+  assert.equal(f.events.filter((e) => e === "push").length, 1);
+  const recorded = readFileSync(f.databasePath);
+  for (const value of [secret, ...Object.values(f.unit.files)]) {
+    assert.equal(recorded.includes(value), false);
+    assert.equal(JSON.stringify(state).includes(value), false);
+  }
+  const count = f.events.length;
+  await f.deploy();
+  assert.equal(f.events.length, count);
+});
+
+test("first-sync removal imports without source and deletes only the verified graph in order", async (t) => {
+  const f = await fixture(t);
+  f.existing();
+  await f.adopt("");
+  assert.deepEqual(f.events, []);
+  assert.deepEqual((await f.destroy()).state, []);
+  assert.deepEqual(f.events, [
+    "DELETE /builds/triggers/trigger", "DELETE /containers/applications/app",
+    `DELETE /workers/scripts/${f.unit.worker}`, `DELETE /artifacts/namespaces/hub-namespace/repos/${f.unit.worker}`,
+  ]);
+});
+
+for (const where of ["before push", "after push", "after trigger", "after start", "before watch", "after watch"]) {
+  test(`the next deployment recovers an interruption ${where} without a second publication`, async (t) => {
+    const f = await fixture(t);
+    f.live.interrupt = where;
+    await assert.rejects(f.deploy());
+    const before = await f.journal.read(f.unit.worker);
+    if (where !== "after watch") assert.equal(before?.hash, "");
+    const { started } = await f.deploy();
+    assert.equal(started.length, 1);
+    assert.equal(started[0]!.commit, f.live.head);
+    assert.equal(started[0]!.build, "build-0");
+    assert.equal(f.live.builds.length, 1);
+    assert.equal(f.events.filter((event) => event === "push").length, 1);
+    assert.equal((await f.journal.read(f.unit.worker))?.hash, f.unit.hash);
+    assert.ok(f.values.has(`${f.unit.worker}/${f.live.head}`));
+  });
+}
+
+for (const mismatch of ["repo", "remote", "tag", "trigger", "router", "namespace", "application", "active build"]) {
+  test(`${mismatch} mismatch stops deletion before the first write`, async (t) => {
+    const f = await fixture(t);
+    f.existing();
+    await f.adopt();
+    const { live } = f;
+    if (mismatch === "repo") live.artifact.id = "other";
+    if (mismatch === "remote") live.artifact.remote = "https://somewhere-else.example/";
+    if (mismatch === "tag") live.tag = "other";
+    if (mismatch === "trigger") live.triggerRecord.trigger_uuid = "other";
+    if (mismatch === "router") live.bindings.find((b) => b.name === "SERVICES")!.service = "other";
+    if (mismatch === "namespace") live.appRecord.durable_objects.namespace_id = "other";
+    if (mismatch === "application") live.appRecord.id = "other";
+    if (mismatch === "active build") live.builds.push({
+      build_uuid: "in-flight", status: "running", build_outcome: null, created_on: new Date().toISOString(),
+    });
+    await assert.rejects(f.destroy());
+    assert.deepEqual(f.events, []);
+  });
+}
+
+test("a placeholder with a pending legacy watch is adopted without pushing or resetting its retry", async (t) => {
+  const f = await fixture(t);
+  f.existing();
+  f.live.built = f.live.app = false;
+  const pending = { hash: f.unit.hash, since: 1234, retried: true };
+  const key = `${f.unit.worker}/legacy`;
+  f.values.set(key, pending);
+  await f.adopt();
+  assert.deepEqual(f.values.get(key), pending);
+  assert.deepEqual(f.events, []);
+  f.live.built = f.live.app = true;
+  await f.deploy([]);
+  assert.equal(f.events[1], "DELETE /containers/applications/app");
+  assert.equal(f.values.size, 0);
+});
+
+test("a changed desired hash only publishes in the deploy pass, and automatic builds recover a lost push response", async (t) => {
+  const f = await fixture(t);
+  f.existing();
+  await f.adopt("1".repeat(64));
+  assert.deepEqual(f.events, []);
+  f.live.interrupt = "after push";
+  await assert.rejects(f.deploy());
+  const { started } = await f.deploy();
+  assert.equal(started[0]?.commit, f.live.head);
+  assert.equal(started[0]?.build, undefined);
+  assert.deepEqual(f.events, ["push"]);
+});
+
+test("a terminal failure permits a new commit of the same source and stale failures cannot clear it", async (t) => {
+  const f = await fixture(t);
+  const first = (await f.deploy()).started[0]!;
+  await f.journal.failed(first);
+  const second = (await f.deploy()).started[0]!;
+  assert.equal(second.hash, first.hash);
+  assert.notEqual(second.commit, first.commit);
+  await f.journal.failed(first);
+  assert.equal(await f.journal.current(second), true);
+  assert.equal(await f.journal.current(first), false);
+  assert.equal(f.live.builds.length, 1);
+  assert.equal(f.events.filter((event) => event === "push").length, 2);
+});
+
+test("a destroy resumes after losing the response to a trigger delete", async (t) => {
+  const f = await fixture(t);
+  f.existing();
+  await f.adopt();
+  f.live.interrupt = "after trigger delete";
+  await assert.rejects(f.destroy());
+  assert.equal(f.live.worker, true);
+  assert.deepEqual((await f.destroy()).state, []);
+  assert.equal(f.live.repo, false);
+});
+
+test("BuildWatch signs reports and recovers a lost response to the one delayed retry by UUID", async (t) => {
+  const f = await fixture(t);
+  const build = (await f.deploy()).started[0]!;
+  const key = `${build.worker}/${build.commit}`;
+  f.live.builds[0]!.build_outcome = "terminated";
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  await f.poller.alarm();
+  assert.equal((f.values.get(key) as Stored).retryAt, now + 120_000);
+  now += 119_999;
+  await f.poller.alarm();
+  assert.equal(f.live.builds.length, 1);
+  now++;
+  f.live.interrupt = "after start";
+  await f.poller.alarm();
+  assert.equal(f.live.builds.length, 2);
+  f.live.builds[1]!.created_on = new Date(now).toISOString();
+  await f.poller.alarm();
+  const retry = f.values.get(key) as Stored;
+  assert.equal(retry.build, "build-1");
+  assert.equal(retry.retried, true);
+  f.live.builds[1]!.build_outcome = "fail";
+  await f.poller.alarm();
+  assert.equal(f.values.has(key), false);
+  assert.equal(await f.journal.current(build), false);
+  assert.equal(f.live.builds.length, 2);
+  assert.deepEqual(f.reports.map(({ report }) => report.state), ["in_progress", "in_progress", "failure"]);
+  for (const { report, signature } of f.reports) {
+    assert.equal(report.ref, "ref");
+    assert.equal(report.repo, repo);
+    assert.equal(signature, await signBuildReport("test-root-key", report));
+  }
+});
+
+test("a newer push during the retry delay prevents a retry and keeps its hash", async (t) => {
+  const f = await fixture(t);
+  const first = (await f.deploy()).started[0]!;
+  f.live.builds[0]!.build_outcome = "fail";
+  await f.poller.alarm();
+  const second = (await f.deploy([await source("dev", "changed")])).started[0]!;
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 120_000);
+  await f.poller.alarm();
+  assert.equal(f.live.builds.length, 1);
+  assert.equal(await f.journal.current(first), false);
+  assert.equal(await f.journal.current(second), true);
+  assert.equal(f.reports.at(-1)!.report.state, "failure");
+  f.live.builds.push({
+    build_uuid: "auto", status: "stopped", build_outcome: "success", created_on: new Date().toISOString(),
+    build_trigger_metadata: { commit_hash: second.commit },
+  });
+  await f.poller.alarm();
+  assert.equal(f.reports.at(-1)!.report.state, "success");
+});
+
+test("ambiguous manual start results do not cause a duplicate start or a false acknowledgement", async (t) => {
+  const f = await fixture(t);
+  f.live.interrupt = "after start";
+  await assert.rejects(f.deploy());
+  f.live.builds.push({ ...f.live.builds[0]!, build_uuid: "unrelated" });
+  await assert.rejects(f.deploy());
+  assert.equal(f.events.filter((e) => e === "POST /builds/triggers/trigger/builds").length, 1);
+  assert.equal((await f.journal.read(f.unit.worker))?.hash, "");
+});

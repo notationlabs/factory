@@ -17,7 +17,7 @@ The `factory` CLI runs on [Bun](https://bun.sh), which must be available on your
 In your infrastructure repository (`factory.infra.ts` and `notation.config.ts`), install Notation, the core package, and the plugins your hub uses:
 
 ```bash [Terminal]
-@pm.dev("@notation/cli @notation/core @notation/std @notation/factory @notation/factory-cloudflare @notation/factory-github @notation/factory-claude")
+@pm.dev("@notation/cli @notation/core @notation/cloudflare @notation/std @notation/factory @notation/factory-cloudflare @notation/factory-github @notation/factory-claude")
 ```
 
 Add `@notation/factory-cursor` or `@notation/factory-droid` if your hub also provides accounts for Cursor Agent or Droid.

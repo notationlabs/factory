@@ -130,7 +130,7 @@ test("upgrading an existing hub updates its cleanup record in place and leaves i
   assert.deepEqual(await runtime.state.values(), []);
 });
 
-test("the existing hub keeps its state and drains outposts before losing the private deployer and its dependencies", async (t) => {
+test("the hub keeps the private deployer and the outpost store available until cleanup finishes", async (t) => {
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
   process.env.CLOUDFLARE_ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
   t.after(() => {
@@ -138,9 +138,8 @@ test("the existing hub keeps its state and drains outposts before losing the pri
     else delete process.env.CLOUDFLARE_ACCOUNT_ID;
   });
   const config = (await import("../../../examples/hub/notation.config.ts")).default;
-  assert.equal(config.state, "sqlite");
   const { resources } = await collectResourceGraph(() => import("../../../examples/hub/factory.infra.ts"), {
-    scope: { app: "factory", stage: "test" },
+    scope: { app: config.app, stage: config.defaultStage! },
   });
   const resource = (id: string) => resources.find((r) => r.id === id)!;
   const dependencies = (id: string, seen = new Set<string>()) => {

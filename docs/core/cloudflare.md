@@ -41,11 +41,11 @@ new cloudflare.Deployer("deployer", {
 
 ## Outpost state and upgrades
 
-The hub keeps its configured Notation state. Each hub stage also creates a dedicated Cloudflare Worker backed by Durable Objects for outpost state. The state token in the vault covers that stage's outpost deployments. Factory gives each repo its own Notation deployment and pins the store URL. Agent containers have no access to that token.
+You supply the hub's [state store](./infra.md#hub-configuration-files) in `notation.config.ts`. For outposts, Factory creates a separate Cloudflare Worker backed by Durable Objects for each hub stage. Factory gives each repo its own Notation deployment in that store. The private deployer reads the stage's outpost token from the vault. Agent containers have no access to it.
 
 The deployer runs Notation 0.36.0 in Node 24 in a private hub Container. **Docker must be running on the machine that runs `factory infra up` whenever Notation builds the deployer image.** This includes the first deployment, the first upgrade from the Worker-only deployer, a changed image, or a missing registry image. The builder must support `linux/amd64`. Dry runs and teardown need no Docker daemon. Cloudflare Workers Builds handles repository image builds.
 
-When upgrading an existing hub, keep the app, stage and hub state intact. Use `state: sqlite()` if your previous hub used the default local database. Keep the existing store setting if your hub already uses remote state. Back up the hub state and allow pending builds to finish before the upgrade.
+Before upgrading, back up the hub state and let pending builds finish. Keep the same app, stage and store. Changing `state` does not move the hub's deployment history.
 
 1. The hub registers each repo in the legacy Worker inventory, including repos due for removal. It verifies ownership against Cloudflare and records the live resources and previous source hash. This pass never pushes a commit, uploads a Worker or starts a build.
 2. The router queues the normal sync. A changed source, including a changed Factory Worker bundle, or a previous terminal failure can start a build in this pass. An unchanged source keeps the current Worker, container and worktrees.

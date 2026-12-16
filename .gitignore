@@ -1,5 +1,5 @@
 node_modules
-/.env
+.env
 dist
 .notation
 packages/factory/deployer/sdk.gen.ts

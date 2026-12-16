@@ -75,6 +75,9 @@ importers:
       '@notation/cli':
         specifier: 0.36.0
         version: 0.36.0(typescript@7.0.2)
+      '@notation/cloudflare':
+        specifier: 0.36.0
+        version: 0.36.0(typescript@7.0.2)
       '@notation/core':
         specifier: 0.36.0
         version: 0.36.0(typescript@7.0.2)

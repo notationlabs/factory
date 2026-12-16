@@ -4,9 +4,7 @@ Notation Factory runs coding agents in remote containers triggered by events in 
 
 ## The hub
 
-An organization deploys one shared hub in `factory.infra.ts` alongside its Notation project config:
-
-::code-group
+Declare your shared hub in `factory.infra.ts`. Pass the hub's state store in [`notation.config.ts`](./infra.md#hub-configuration-files). Factory manages outpost state separately for each stage.
 
 ```ts [factory.infra.ts]
 import * as claude from "@notation/factory-claude";
@@ -37,19 +35,6 @@ new cloudflare.Deployer("deployer", {
   accounts: [claudeAccount],
 });
 ```
-
-```ts [notation.config.ts]
-import { defineConfig, sqlite } from "@notation/core/config";
-
-export default defineConfig({
-  app: "acme-factory",
-  state: sqlite(),
-  entry: "factory.infra.ts",
-  defaultStage: "prod",
-});
-```
-
-::
 
 Each hub groups four concerns:
 

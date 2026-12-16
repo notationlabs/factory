@@ -7,19 +7,26 @@ Deploy a Notation Factory hub on Cloudflare, subscribe a GitHub repository, and 
 In a new hub repository, install the hub dependencies:
 
 ```bash [Terminal]
-@pm.dev("@notation/cli @notation/core @notation/std @notation/factory @notation/factory-cloudflare @notation/factory-github @notation/factory-claude")
+@pm.dev("@notation/cli @notation/core @notation/cloudflare @notation/std @notation/factory @notation/factory-cloudflare @notation/factory-github @notation/factory-claude")
 ```
 
-Declare your Notation project config and hub resources:
+Pass your hub's state store to `defineConfig`. This example uses a managed Cloudflare store. Choose a unique Worker name in your account and add `.env` to `.gitignore` before deploying.
 
 ::code-group
 
 ```ts [notation.config.ts]
-import { defineConfig, sqlite } from "@notation/core/config";
+import * as cloudflare from "@notation/cloudflare/services";
+import { defineConfig } from "@notation/core/config";
+import { secrets } from "@notation/std/stateless";
 
 export default defineConfig({
   app: "acme-factory",
-  state: sqlite(),
+  state: cloudflare.stateStore({
+    name: "acme-factory-hub-state",
+    token: new secrets.Dotenv("hub-state-token", {
+      config: { path: ".env", key: "NOTATION_STATE_TOKEN" },
+    }),
+  }),
   entry: "factory.infra.ts",
   defaultStage: "prod",
 });
@@ -68,7 +75,9 @@ export CLAUDE_CODE_OAUTH_TOKEN="your-claude-oauth-token"
 factory infra up
 ```
 
-On the first deploy, Factory opens your browser twice: first to confirm creating the GitHub App and obtain its numeric App ID, and second to paste a Cloudflare user API token for Workers Builds. See [Cloudflare Provider](./cloudflare.md).
+On the first deploy, Notation creates the hub's state store and saves `NOTATION_STATE_TOKEN` in `.env`. Commit the verified store URL in `notation.config.ts`. Keep the token private and back it up. Factory creates a separate [outpost store](./cloudflare.md#outpost-state-and-upgrades) for each hub stage.
+
+Factory also opens your browser to confirm the GitHub App and obtain its numeric App ID, then to request a Cloudflare user API token for Workers Builds. See [Cloudflare Provider](./cloudflare.md).
 
 `factory infra up` also prints the router URL. Save it in `factory.config.ts` beside `factory.infra.ts` so the status and replay commands can reach the hub:
 

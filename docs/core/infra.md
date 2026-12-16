@@ -73,11 +73,18 @@ Alongside `factory.infra.ts`, the hub repository uses `notation.config.ts` for d
 ::code-group
 
 ```ts [notation.config.ts]
-import { defineConfig, sqlite } from "@notation/core/config";
+import * as cloudflare from "@notation/cloudflare/services";
+import { defineConfig } from "@notation/core/config";
+import { secrets } from "@notation/std/stateless";
 
 export default defineConfig({
   app: "acme-factory",
-  state: sqlite(),
+  state: cloudflare.stateStore({
+    name: "acme-factory-hub-state",
+    token: new secrets.Dotenv("hub-state-token", {
+      config: { path: ".env", key: "NOTATION_STATE_TOKEN" },
+    }),
+  }),
   entry: "factory.infra.ts",
   defaultStage: "prod",
 });
@@ -92,7 +99,7 @@ export default {
 
 ::
 
-The example keeps hub state in SQLite. For an existing hub, retain its app, stage, state backend and database. Notation 0.36.0 requires an explicit `state` option. Each Cloudflare hub stage manages a separate [outpost state store](./cloudflare.md#outpost-state-and-upgrades).
+Pass the hub's state store as `state`. In this example, Notation manages a Cloudflare Worker for the hub's deployment history. Keep `.env` out of Git and share the token securely with anyone who deploys the hub. Factory manages a separate [outpost state store](./cloudflare.md#outpost-state-and-upgrades) for each stage.
 
 `factory.config.ts` is optional and accepts two fields:
 

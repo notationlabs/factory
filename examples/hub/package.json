@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@notation/cli": "0.36.0",
+    "@notation/cloudflare": "0.36.0",
     "@notation/core": "0.36.0",
     "@notation/std": "0.36.0",
     "@notation/factory": "workspace:*",

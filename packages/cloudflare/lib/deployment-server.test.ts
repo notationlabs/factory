@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer, type Server } from "node:http";
+import { registerHooks } from "node:module";
+import { test, type TestContext } from "node:test";
+import { sendDeployment } from "./deployment/client.ts";
+import { type Deployment, journal } from "./deployment/protocol.ts";
+import { deploymentServer } from "./deployment/server.ts";
+
+const job: Deployment = {
+  action: "destroy", repo: "owner/repo",
+  target: { accountId: "account", namespace: "ns", prefix: "test", deployer: "deploy", routerWorker: "router", compatibilityDate: "2026-06-01" },
+};
+
+const listen = async (t: TestContext, server: Server) => {
+  server.listen(0, "127.0.0.1");
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return `http://127.0.0.1:${address.port}`;
+};
+
+test("a warm deployment server terminates a stalled upstream call before retrying with rotated credentials", { timeout: 10_000 }, async (t) => {
+  const upstream = createServer();
+  const url = await listen(t, upstream);
+  const entry = new URL(`data:text/javascript,${encodeURIComponent(`
+    import { workerData, parentPort } from "node:worker_threads";
+    if (workerData.repo === "stalled") await fetch(process.env.FACTORY_OUTPOST_STATE_URL);
+    const version = workerData.repo;
+    const ok = process.env.CLOUDFLARE_BUILDS_TOKEN === "build-" + version &&
+      process.env.FACTORY_OUTPOST_STATE_TOKEN === "state-" + version && !("stateToken" in workerData);
+    parentPort.postMessage(ok ? { builds: [] } : { error: "stale credentials" });
+  `)}`);
+  const server = await listen(t, deploymentServer(1000, entry));
+  let version = "before";
+  const credentials = async () => ({ url, stateToken: `state-${version}`, buildsToken: `build-${version}` });
+  const statuses: number[] = [];
+  const send = async (request: Request) => {
+    const response = await fetch(`${server}/deployment`, request);
+    statuses.push(response.status);
+    if (response.status === 409) version = "after";
+    return response;
+  };
+  assert.deepEqual(await sendDeployment({ ...job, repo: version }, credentials, send), []);
+  const started = once(upstream, "request");
+  const stalled = assert.rejects(sendDeployment({ ...job, repo: "stalled" }, credentials, send), /timed out/);
+  const [request] = await started;
+  const closed = once(request.socket, "close");
+  const retry = sendDeployment({ ...job, repo: "after" }, credentials, send);
+  await Promise.all([stalled, closed, retry]);
+  assert.equal(statuses[1], 409);
+  assert.deepEqual(statuses.filter((status) => status !== 409), [200, 504, 200]);
+});
+
+test("a persistently busy server gets bounded retries", async (t) => {
+  const delays: number[] = [];
+  t.mock.method(globalThis, "setTimeout", (resume: () => void, delay: number) => {
+    delays.push(delay);
+    resume();
+  });
+  const credentials = async () => ({ url: "https://state.test", stateToken: "test-state", buildsToken: "test-build" });
+  const send = async () => new Response("still running", { status: 409 });
+  await assert.rejects(sendDeployment(job, credentials, send), /still running/);
+  assert.deepEqual(delays, [500, 1000, 2000, 4000, 8000, 16000]);
+});
+
+test("the Node entrypoint reports invalid state configuration without echoing private request data", async (t) => {
+  const server = await listen(t, deploymentServer());
+  const credentials = async () => ({ url: "invalid", stateToken: "test-state", buildsToken: "test-build" });
+  await assert.rejects(sendDeployment(job, credentials, (request) => fetch(`${server}/deployment`, request)), /state.url/);
+  const response = await fetch(`${server}/deployment`, { method: "POST", body: "test-state" });
+  assert.equal(response.status, 500);
+  assert.doesNotMatch(await response.text(), /test-state/);
+});
+
+test("the private builds.factory route forwards the Node journal operation to the hub's BuildWatch", async (t) => {
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "@cloudflare/containers") return { shortCircuit: true, url: "data:text/javascript,export class Container {}" };
+      if (specifier === "factory:dockerfile") return { shortCircuit: true, url: "data:text/javascript,export default ''" };
+      return next(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { OutpostDeployment } = await import("../workers/outpost-deployment.ts");
+  const operation = { op: "read", worker: "example" } as const;
+  const env = { BUILDS: {
+    idFromName: (name: string) => name,
+    get(id: string) {
+      assert.equal(id, "builds");
+      return { journal(input: unknown) { assert.deepEqual(input, operation); return { hash: "saved" }; } };
+    },
+  } };
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const request = new Request(url, init);
+    assert.equal(request.method, "POST");
+    const handler = OutpostDeployment.outboundByHost![new URL(url).host];
+    return handler(request, env, { containerId: "test", className: "OutpostDeployment" });
+  });
+  assert.deepEqual(await journal(operation), { hash: "saved" });
+});

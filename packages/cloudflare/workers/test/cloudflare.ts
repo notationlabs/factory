@@ -18,6 +18,7 @@ export const credentials = (file?: string) => {
   }
   recordSecretValue(token);
   recordSecretValue(accountId);
+  process.env.CLOUDFLARE_ACCOUNT_ID = accountId;
   process.env.CLOUDFLARE_API_TOKEN = token;
   return { accountId, token };
 };
@@ -26,9 +27,11 @@ export type Account = ReturnType<typeof credentials>;
 
 export const redact = (error: unknown) => new Error(scrubSecretValues(error instanceof Error ? error.message : String(error)));
 
-export const waitFor = async (what: string, check: () => Promise<boolean>, timeout = 90_000) => {
+export const waitFor = async <T>(what: string, check: () => Promise<T | false>, timeout = 90_000) => {
   const deadline = Date.now() + timeout;
-  while (!await check()) {
+  for (;;) {
+    const result = await check();
+    if (result) return result;
     if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${what}.`);
     await delay(2000);
   }

@@ -77,7 +77,10 @@ export const deployerCode = async () => {
     plugins: [options.input.plugins, {
       name: "test-outpost-inputs",
       resolveId(id) { if (id === "factory:dockerfile" || id === "factory:runner-modules") return id; },
-      load(id) { if (id.startsWith("factory:")) return "export default ''"; },
+      load(id) {
+        if (id === "factory:dockerfile") return `export default ${JSON.stringify(readFileSync(new URL("../../image/Dockerfile", import.meta.url), "utf8"))}`;
+        if (id === "factory:runner-modules") return "export default {}";
+      },
     }],
   });
   const { output } = await bundle.generate({ ...options.output, codeSplitting: false });

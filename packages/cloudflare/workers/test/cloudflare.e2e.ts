@@ -8,12 +8,14 @@ import { COMPATIBILITY_DATE } from "../../implementations/code.ts";
 import { createRepo, deleteRepo, getNamespace, getRepo, repoToken } from "../../lib/deployment/artifacts.ts";
 import { deploymentScope } from "../../lib/deployment/deploy.ts";
 import { checkedRepo, deleteWorker, uploadPlaceholder } from "../../lib/deployment/ownership.ts";
-import { outpostWorkerName, sourceHash, type Target } from "../../lib/deployment/protocol.ts";
+import { outpostWorkerName, sourceHash, type Receipt, type Target } from "../../lib/deployment/protocol.ts";
 import { gitRemote } from "../../lib/deployment/source-commit.ts";
 import { ArtifactsNamespace } from "../../resources/artifacts.ts";
 import {
   type Account, credentials, durableObject, live, redact, secret, testName, waitFor, waitForAuth, workerFixture,
 } from "./cloudflare.ts";
+import { startDeployer } from "./container.ts";
+import { withImage } from "./image.ts";
 import { stateModules } from "./workerd.ts";
 
 const repo = "factory/cloudflare-e2e";
@@ -41,7 +43,15 @@ const withState = async (account: Account, run: (state: State) => Promise<void>)
     await run({
       url, token,
       async open(scope) {
-        return NodeDurableRuntime.open({ deployment: { ...scope, state: { url, token: credentials } } });
+        // A new Worker can answer HTTP before its first Durable Object accepts WebSockets.
+        return waitFor("the authenticated state connection", async () => {
+          try {
+            return await NodeDurableRuntime.open({ deployment: { ...scope, state: { url, token: credentials } } });
+          } catch (error) {
+            if (error instanceof Error && error.message.startsWith("Could not connect to the runtime object")) return false;
+            throw error;
+          }
+        });
       },
     });
   } finally {
@@ -151,15 +161,78 @@ const artifactsAndWorker = async (t: TestContext, account: Account) => withNames
   }
 });
 
+const interruptedDeployment = async (t: TestContext, account: Account) => withImage(account, async (image) => {
+  await withNamespace(account, t, async (target, state) => {
+    await using cleanup = new AsyncDisposableStack();
+    const { worker, request } = await startDeployer(cleanup, account, target, state, image, repo);
+    const { accountId, namespace } = target;
+    const read = () => getRepo(account.token, accountId, namespace, worker);
+    const receipt = () => request<Receipt>("/receipt");
+    const records = async () => {
+      const runtime = await state.open(await deploymentScope(target, repo));
+      try {
+        return await runtime.state.values();
+      } finally {
+        runtime.close();
+      }
+    };
+    assert.equal(await read(), undefined);
+    assert.deepEqual(await records(), []);
+    try {
+      let id: string | undefined;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await assert.rejects(request("/apply"), /BuildWatch refused pin with status 503/);
+        const saved = await receipt();
+        assert.equal(saved.creating, "worker");
+        assert.ok(saved.pins?.repoId);
+        const artifact = await read();
+        assert.ok(artifact);
+        checkedRepo(target, worker, artifact, saved.pins.repoId);
+        if (id) assert.equal(artifact.id, id);
+        id = artifact.id;
+        const graph = await records();
+        assert.equal(graph.find((r) => r.id === `artifact:${worker}`)?.output.RepoId, id);
+        const serialized = JSON.stringify(graph);
+        assert.ok(!serialized.includes(account.token) && !serialized.includes(state.token));
+        if (attempt === 0) {
+          const stranger = await workerFixture(account, worker);
+          try {
+            await assert.rejects(request("/remove"), /Verify the reserved Worker ID and empty repo before repair/);
+            await stranger.verify();
+            assert.deepEqual(await stranger.versions(), []);
+            assert.equal((await read())?.id, id);
+            assert.deepEqual(await receipt(), saved);
+            assert.deepEqual(await records(), graph);
+          } finally {
+            await stranger.remove();
+          }
+        }
+      }
+    } catch (error) {
+      t.diagnostic(redact(error).message);
+      throw error;
+    } finally {
+      await request("/remove");
+    }
+    await waitFor("the interrupted repo to disappear", async () => !await read());
+    assert.deepEqual(await receipt(), { hash: "" });
+    assert.deepEqual(await records(), []);
+  });
+});
+
 if (import.meta.main) {
-  const { values } = parseArgs({ options: { live: { type: "boolean" }, "env-file": { type: "string" } } });
+  const { values } = parseArgs({
+    options: { live: { type: "boolean" }, "env-file": { type: "string" }, container: { type: "boolean" } },
+  });
   if (!values.live) throw new Error("Use pnpm test:cloudflare to run the live Cloudflare tests.");
   const account = credentials(values["env-file"]);
-  test("Cloudflare persists Notation state, accepts repeatable Git pushes and preserves a Worker with a different ID", async (t) => {
+  const run = (name: string, scenario: typeof artifactsAndWorker) => test(name, async (t) => {
     try {
-      await artifactsAndWorker(t, account);
+      await scenario(t, account);
     } catch (error) {
       throw redact(error);
     }
   });
+  run("Cloudflare persists Notation state, accepts repeatable Git pushes and preserves a Worker with a different ID", artifactsAndWorker);
+  if (values.container) run("The private Node Container refuses an unowned Worker and recovers the interrupted repo", interruptedDeployment);
 }

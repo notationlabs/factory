@@ -15,6 +15,19 @@ flowchart LR
   Watch -->|Signed reports| Router["Router"]
 ```
 
+## Test on Cloudflare
+
+`pnpm test` runs locally. Use a test account for the live tests. They create billable Cloudflare resources. Put `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in an ignored `.env` file or export them and omit `--env-file .env`. Give the token access to Workers Scripts, Artifacts and Containers. The Container test also needs Workers KV edit access.
+
+```sh
+pnpm test:cloudflare --env-file .env
+pnpm test:cloudflare --env-file .env --container
+```
+
+The first command deploys an authenticated outpost state Worker, reopens Notation state, pushes Git commits to Artifacts and checks Worker ownership. The `--container` flag adds the private deployment Worker and its Node Container. Docker with Buildx and `linux/amd64` support must be running for this test. It uses the same Notation image resource and Dockerfile as the hub.
+
+Each run uses new names starting with `fx-e2e-`. The tests check resource identities before cleanup and verify removal. They never run `factory infra up` or `factory infra down`. If you interrupt a test, check its diagnostics and the Cloudflare account before removing any leftovers. A prefix alone cannot prove ownership.
+
 ## Deployment state
 
 Each hub stage owns a separate state Worker. It uses `RuntimeObject` and `runtimeFetch` from `@notation/durable/cloudflare`, the runtime behind Notation's Cloudflare state service. The hub graph creates the Worker and a vault token. The deployment object pins its URL, target account, namespace and Worker prefix. The hub's own state stays on its configured backend.

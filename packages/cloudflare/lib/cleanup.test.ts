@@ -119,7 +119,7 @@ test("a build accepted before it appears in history blocks removal until the exa
   assert.deepEqual((await outpost.destroy()).state, []);
 });
 
-for (const point of ["after repo", "after reservation", "after placeholder", "after trigger", "after push", "reject", "after start", "after watch"]) {
+for (const point of ["after repo", "after reservation", "after placeholder", "after trigger", "after push", "after start", "after watch"]) {
   test(`removal resumes directly ${point} without publishing`, async (t) => {
     const outpost = await localOutpost(t);
     await outpost.interruptDeployment(point);

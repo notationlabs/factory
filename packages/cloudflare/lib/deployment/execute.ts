@@ -2,7 +2,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { NodeDurableRuntime, recordSecretValue, scrubSecretValues } from "@notation/core";
 import { stateOrigin } from "@notation/core/config";
 import { sources } from "@notation/std/stateless";
-import { deploymentScope, reconcile } from "./deploy.ts";
+import { deploymentScope, isRejection, reconcile } from "./deploy.ts";
 import { type Deployment, journal } from "./protocol.ts";
 
 const execute = async (job: Deployment) => {
@@ -24,5 +24,5 @@ try {
   parentPort!.postMessage({ builds: await execute(workerData) });
 } catch (error) {
   const message = error instanceof Error ? error.message : "Outpost deployment failed.";
-  parentPort!.postMessage({ error: scrubSecretValues(message).slice(0, 1500) });
+  parentPort!.postMessage({ error: scrubSecretValues(message).slice(0, 1500), rejected: isRejection(error) });
 }

@@ -23,7 +23,8 @@ export interface DeployerContext {
    * Stores the repo's outpost config, where the router reads it, and the
    * `.factory/` files it was evaluated from. `ref` is the commit they were
    * read at, and `executables` are the paths of the files that are
-   * executable. Resolves to the containers whose images started building.
+   * executable. Returns the containers whose builds started or the reason
+   * a deploy was rejected. Throws if the platform needs to retry.
    */
   putOutpost(
     repo: string,
@@ -31,7 +32,7 @@ export interface DeployerContext {
     files: Record<string, string>,
     ref: string,
     executables?: string[],
-  ): Promise<string[]>;
+  ): Promise<string[] | { error: string }>;
   /** The `.factory/` files of the repo's outpost. */
   getFiles(repo: string): Promise<Record<string, string> | undefined>;
   deleteOutpost(repo: string): Promise<void>;
@@ -156,8 +157,8 @@ export const deploy = async (
   } catch (error) {
     return { state: "failed", ref, error: message(error), at: new Date().toISOString() };
   }
-  // Unlike a config error, a lost deployment reply or a blocked container removal needs a retry.
   const builds = await context.putOutpost(repo, outpost, files, ref, executables);
+  if ("error" in builds) return { state: "failed", ref, error: builds.error, at: new Date().toISOString() };
   const containers = Object.keys(outpost.containers);
   return { state: "deployed", ref, at: new Date().toISOString(), containers, ...(builds.length && { builds }) };
 };

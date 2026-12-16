@@ -1,7 +1,7 @@
 import { getRepo, type Repo } from "./artifacts.ts";
 import { buildsFor, triggerFor } from "./builds.ts";
 import { cloudflare, cloudflareList, cloudflareOrNone } from "./cloudflare-api.ts";
-import { type Outpost, outpostWorkerName, OwnershipError, publication, type Receipt, type Target } from "./protocol.ts";
+import { type Outpost, outpostWorkerName, DeploymentRejected, publication, type Receipt, type Target } from "./protocol.ts";
 
 export type Identity = Outpost & {
   repoId?: string;
@@ -32,7 +32,7 @@ export const getWorker = (token: string, target: Target, worker: string) =>
   cloudflareOrNone<{ name: string; id: string; tags?: string[] }>(token, "GET", workers(target, worker));
 
 const refuse = (worker: string, reason: string): never => {
-  throw new OwnershipError(`Cannot verify ownership of ${worker}. ${reason}`);
+  throw new DeploymentRejected(`Cannot verify ownership of ${worker}. ${reason}`);
 };
 
 export const checkName = async (target: Target, repo: string, { worker, container }: Outpost) => {

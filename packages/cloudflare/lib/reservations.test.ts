@@ -10,7 +10,13 @@ test("a name claimed between lookup and create prevents any Worker upload", asyn
   assert.ok(!outpost.writes.some((event) => event.endsWith("/versions") || event === "push"));
 });
 
-for (const point of ["after repo", "after reservation", "after trigger"]) {
+const creates = {
+  "after repo": "POST /artifacts/namespaces/hub-namespace/repos",
+  "after reservation": "POST /workers/workers",
+  "after trigger": "POST /builds/workers",
+};
+
+for (const [point, request] of Object.entries(creates)) {
   test(`a lost response ${point} creation recovers the original resource`, async (t) => {
     const outpost = await localOutpost(t);
     await outpost.interruptDeployment(point);
@@ -20,7 +26,7 @@ for (const point of ["after repo", "after reservation", "after trigger"]) {
     assert.equal(started.length, 1);
     assert.equal(outpost.pushes, 1);
     assert.equal(outpost.starts, 1);
-    assert.equal(outpost.writes.filter((event) => event.startsWith("POST")).length, 5);
+    assert.equal(outpost.writes.filter((event) => event === request).length, 1);
   });
 
   test(`losing the ownership marker ${point} creation blocks both sync and cleanup`, async (t) => {

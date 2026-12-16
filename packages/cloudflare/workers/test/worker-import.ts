@@ -2,9 +2,10 @@ import { registerHooks } from "node:module";
 
 const base = "constructor(ctx, env) { this.ctx = ctx; this.env = env; }";
 const stubs = new Map([
-  ["cloudflare:workers", `export class DurableObject { ${base} } export class WorkerEntrypoint {}`],
-  ["@cloudflare/containers", `export class Container { ${base} }`],
+  ["cloudflare:workers", `export class DurableObject { ${base} } export class WorkerEntrypoint { ${base} }`],
+  ["@cloudflare/containers", `export class Container { ${base} } export class ContainerProxy {}`],
   ["factory:dockerfile", "export default ''"],
+  ["factory:runner-modules", "export default {}"],
 ]);
 
 // Node cannot load workerd's base classes or the Dockerfile module that Factory bundles for Workers.

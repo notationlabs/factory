@@ -1,3 +1,5 @@
+import { DeploymentRejected } from "./protocol.ts";
+
 const API = "https://api.cloudflare.com/client/v4";
 
 type Envelope<T> = {
@@ -14,6 +16,7 @@ export class CloudflareApiError extends Error {
 
   constructor(status: number, message: string, method?: string) {
     super(message);
+    if ([400, 401, 403, 404, 422].includes(status)) this.name = DeploymentRejected.code;
     this.status = status;
     this.method = method;
   }

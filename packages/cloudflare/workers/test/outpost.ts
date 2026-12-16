@@ -97,13 +97,16 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
   const rpc: Journal = (op) => serialize(() => journal.handle(op));
   const open = () => new BuildReports(journal, { ...target, router, sleepAfter: "10m", maxInstances: 5 }, secret, "test-root-key", serialize,
     async (build) => (await run({ action: "retry", build, target, repo })).started.length > 0);
-  const gateway = { available: true };
+  const gateway = {
+    available: true,
+    report: async (_request: Request) => ok({}),
+  };
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit = {}) => {
     if (outage === "trigger readback") return Response.json({ success: false }, { status: 429 });
     if (outage) throw new Error(`Interrupted ${outage}`);
     if (url === `${router}/builds`) {
       reports.push(JSON.parse(String(init.body)));
-      return gateway.available ? ok({}) : new Response("Router offline", { status: 503 });
+      return gateway.available ? gateway.report(new Request(url, init)) : new Response("Router offline", { status: 503 });
     }
     const path = new URL(url).pathname.replace("/client/v4/accounts/acc", "");
     const method = init.method ?? "GET";
@@ -117,6 +120,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
       return ok({});
     }
     if (path === "/workers/workers" && method === "POST") {
+      if (cloudflare.interrupt === "forbidden") return Response.json({ success: false }, { status: 403 });
       if (cloudflare.conflict || cloudflare.reserved) return Response.json({ success: false }, { status: 409 });
       cloudflare.tags = JSON.parse(String(init.body)).tags;
       cloudflare.reserved = true;
@@ -194,13 +198,13 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
   });
 
   let afterJournal: (operation: JournalOperation) => void = () => {};
-  const run = async (job: Deployment) => {
+  const run = async (job: Deployment, dispatch: Journal = rpc) => {
     const deployment = await deploymentScope(target, job.repo);
     const runtime = state ? await NodeDurableRuntime.open({ deployment: { ...deployment, state } }) :
       new NodeDurableRuntime({ databasePath, deployment });
     const call: Journal = async (op) => {
       if (op.op === "accept") interrupt("before watch");
-      const result = await rpc(op);
+      const result = await dispatch(op);
       afterJournal(op);
       if (op.op === "accept") interrupt("after watch");
       return result;
@@ -219,14 +223,14 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     run({ action: "adopt", repo, target, inventory: [{ worker, container: unit.container, hash }] });
   return {
     deploy, destroy, adopt, run, cloudflare, journal, values, kv, reports, poller: open(), open, rpc, gateway, databasePath,
-    fire: () => fire(open()),
+    fire: (watch: { alarm(): Promise<void> } = open()) => fire(watch),
     source: unit, worker, writes,
     approve(commit = cloudflare.head!, uuid = "build-0", owner = trigger.deploy_command.split(" ").at(-1)!) {
       return serialize(() => journal.approve({ worker, owner, commit, uuid }));
     },
     async interruptDeployment(point: string) {
       cloudflare.interrupt = point;
-      await assert.rejects(deploy(), point === "reject" ? /failed with status 403/ : new RegExp(`Interrupted ${point}`));
+      await assert.rejects(deploy(), new RegExp(`Interrupted ${point}`));
     },
     get pushes() { return writes.filter((event) => event === "push").length; },
     get starts() { return writes.filter((event) => event.endsWith("/trigger/builds")).length; },

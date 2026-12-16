@@ -217,13 +217,28 @@ test("a definite start rejection schedules one retry without waiting for the cla
   const outpost = await localOutpost(t);
   const before = Date.now();
 
-  await outpost.interruptDeployment("reject");
+  outpost.cloudflare.interrupt = "reject";
+  await outpost.deploy();
 
   await outpost.fire();
   assert.equal(outpost.reports[0]?.report.state, "queued");
   const retryAt = outpost.watch(outpost.cloudflare.head!)?.retryAt!;
   assert.ok(retryAt >= before + 120_000 && retryAt <= Date.now() + 120_000);
   assert.equal(await outpost.approve(), undefined);
+  assert.deepEqual((await outpost.deploy()).started, []);
+  assert.equal(outpost.starts, 1);
+});
+
+test("cleanup cancels the pending retry after a rejected start", async (t) => {
+  const outpost = await localOutpost(t);
+  outpost.cloudflare.interrupt = "reject";
+  await outpost.deploy();
+
+  await outpost.destroy();
+
+  assert.equal(outpost.values.size, 0);
+  assert.equal(outpost.pushes, 1);
+  assert.equal(outpost.starts, 1);
 });
 
 for (const change of ["removed", "replaced"]) {

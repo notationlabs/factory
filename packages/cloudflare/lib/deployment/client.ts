@@ -1,4 +1,4 @@
-import type { Deployment, WatchedBuild } from "./protocol.ts";
+import { type Deployment, DeploymentRejected, type WatchedBuild } from "./protocol.ts";
 
 export const deploymentTimeout = 240_000;
 export type DeploymentRequest = { job: Deployment; url: string; stateToken: string; buildsToken: string };
@@ -24,7 +24,11 @@ export const sendDeployment = async (
       await new Promise((resolve) => setTimeout(resolve, delay));
       continue;
     }
-    if (!response.ok) throw new Error(`Outpost ${job.action} failed for ${job.repo}. ${body.slice(0, 1500)}`);
+    if (!response.ok) {
+      const message = `Outpost ${job.action} failed for ${job.repo}. ${body.slice(0, 1500)}`;
+      if (response.status === 422) throw new DeploymentRejected(message);
+      throw new Error(message);
+    }
     return JSON.parse(body) as WatchedBuild[];
   }
 };

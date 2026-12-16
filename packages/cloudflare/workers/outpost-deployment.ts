@@ -2,7 +2,7 @@ import { Container } from "@cloudflare/containers";
 import { type OutpostConfig, outpostKey } from "@notation/factory/router";
 import { checkEmptyNamespace } from "../lib/deployment/artifacts.ts";
 import { sendDeployment } from "../lib/deployment/client.ts";
-import type { Deployment, JournalOperation, WatchedBuild } from "../lib/deployment/protocol.ts";
+import { type Deployment, DeploymentRejected, type JournalOperation, type WatchedBuild } from "../lib/deployment/protocol.ts";
 import type { Lifecycle } from "../lib/outpost-workers.ts";
 import type { BuildWatch } from "./build-watch.ts";
 import { filesKey, OutpostIndex } from "./outpost-index.ts";
@@ -109,6 +109,10 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
       await this.env.FACTORY_KV.put(filesKey(repo), JSON.stringify(files));
       await this.env.FACTORY_KV.put(outpostKey(repo), JSON.stringify(outpost));
       return builds;
+    }).catch((error) => {
+      // RPC does not preserve custom Error classes. Only deploy can return a failed status.
+      if (!change.remove && error instanceof DeploymentRejected) return { error: error.message };
+      throw error;
     });
   }
 }

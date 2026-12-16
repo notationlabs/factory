@@ -1,6 +1,9 @@
 import type { BuildEvidence } from "./builds.ts";
 
-export class OwnershipError extends Error {}
+export class DeploymentRejected extends Error {
+  static readonly code = "DeploymentRejected";
+  override name = DeploymentRejected.code;
+}
 
 export type Target = {
   accountId: string;

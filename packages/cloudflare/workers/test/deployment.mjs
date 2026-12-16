@@ -73,11 +73,13 @@ export default class TestDeployer extends Deployer {
         case "/repos":
           return Response.json(await deployment.repos());
         case "/clear":
-        case "/apply":
-          return Response.json(await deployment.apply({
+        case "/apply": {
+          const result = await deployment.apply({
             repo, remove: false, ref: "test", files: {}, executables: [],
             outpost: { containers: new URL(request.url).pathname === "/clear" ? {} : { dev: { runtimes: [], instanceType: "basic" } } },
-          }));
+          });
+          return "error" in result ? new Response(result.error, { status: 422 }) : Response.json(result);
+        }
         case "/remove":
           return Response.json(await deployment.apply({ repo, remove: true }));
         default:

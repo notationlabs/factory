@@ -2,7 +2,7 @@ import { type BuildReport, signBuildReport } from "@notation/factory/router";
 import { buildsFor, matchesBuild } from "../lib/deployment/builds.ts";
 import { inspect, newBindings } from "../lib/deployment/ownership.ts";
 import { BuildJournal, CLAIM_MS, RETRY_DELAY_MS, type Stored, watchKey } from "./build-journal.ts";
-import { canRetry, OwnershipError, publication } from "../lib/deployment/protocol.ts";
+import { canRetry, DeploymentRejected, publication } from "../lib/deployment/protocol.ts";
 import { retryAt } from "./backoff.ts";
 import type { OutpostSettings } from "./outpost-settings.ts";
 
@@ -138,7 +138,7 @@ export class BuildReports {
           if (await journal.current(watched)) await journal.handle({ op: "pin", worker, pins });
         });
       } catch (error) {
-        if (!(error instanceof OwnershipError)) throw error;
+        if (!(error instanceof Error) || error.name !== DeploymentRejected.code) throw error;
         return this.#finish(watched, { state: "failure", url, summary: error.message });
       }
     }
@@ -152,7 +152,8 @@ export class BuildReports {
 
   async #queued(watched: Stored) {
     if (watched.queued || watched.url || watched.retried || !watched.owner) return;
-    await this.#report(watched, { state: "queued" });
+    const summary = watched.retryAt ? "Cloudflare refused to start the build. Factory will retry in two minutes." : undefined;
+    await this.#report(watched, { state: "queued", summary });
     await this.#serialize(() => this.journal.update(watched, { queued: true }));
   }
 

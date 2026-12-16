@@ -41,7 +41,7 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
         executables: string[] = [],
       ) => {
         const builds = await deployments(this.env).apply({ remove: false, repo, outpost, files, ref, executables });
-        return builds.map(({ container }) => container);
+        return "error" in builds ? builds : builds.map(({ container }) => container);
       },
       getFiles: async (repo: string) =>
         ((await kv.get(filesKey(repo), "json")) ?? undefined) as Record<string, string> | undefined,

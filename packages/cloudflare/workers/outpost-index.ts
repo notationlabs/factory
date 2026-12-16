@@ -1,6 +1,6 @@
 import { outpostKey } from "@notation/factory/router";
 import {
-  type Deployment, type Outpost, type Target, type WatchedBuild, outpostWorkerName, sourceKey, workersKey,
+  type Deployment, DeploymentRejected, type Outpost, type Target, type WatchedBuild, outpostWorkerName, sourceKey, workersKey,
 } from "../lib/deployment/protocol.ts";
 import type { KVNamespace } from "./types.ts";
 
@@ -35,7 +35,7 @@ export class OutpostIndex {
   async pin(target: Target, url: string) {
     const scope = JSON.stringify([url, target.accountId, target.namespace, target.prefix]);
     const pinned = await this.storage.get("scope");
-    if (pinned && pinned !== scope) throw new Error("The outpost store or hub identity changed. Restore it before continuing.");
+    if (pinned && pinned !== scope) throw new DeploymentRejected("The outpost store or hub identity changed. Restore it before continuing.");
     if (!pinned) await this.storage.put("scope", scope);
   }
 
@@ -69,16 +69,16 @@ export class OutpostIndex {
       if (!entry) await this.storage.put(key(repo), { repo, state: "deploying" });
       return;
     }
-    if (typeof workers !== "object" || Array.isArray(workers)) throw new Error(`Invalid Worker inventory for ${repo}.`);
+    if (typeof workers !== "object" || Array.isArray(workers)) throw new DeploymentRejected(`Invalid Worker inventory for ${repo}.`);
     const byContainer = new Map(Object.entries(workers));
     const tracked: Outpost[] = [];
     for (const [container, worker] of byContainer) {
-      if (worker !== await outpostWorkerName(target, repo, container)) throw new Error(`Invalid Worker name for ${repo}/${container}.`);
+      if (worker !== await outpostWorkerName(target, repo, container)) throw new DeploymentRejected(`Invalid Worker name for ${repo}/${container}.`);
       tracked.push({ worker, container });
     }
     if (entry?.workers && (entry.workers.length !== tracked.length ||
       entry.workers.some(({ container, worker }) => byContainer.get(container) !== worker))) {
-      throw new Error(`Conflicting Worker inventory for ${repo}.`);
+      throw new DeploymentRejected(`Conflicting Worker inventory for ${repo}.`);
     }
 
     // A legacy build may clear its hash while an interrupted import is being retried.
@@ -89,7 +89,7 @@ export class OutpostIndex {
       inventory = [];
       for (const { worker, container } of tracked) {
         const hash = await this.kv.get(sourceKey(worker)) ?? "";
-        if (hash && !/^[a-f0-9]{64}$/.test(hash)) throw new Error(`Invalid source hash for ${worker}.`);
+        if (hash && !/^[a-f0-9]{64}$/.test(hash)) throw new DeploymentRejected(`Invalid source hash for ${worker}.`);
         inventory.push({ worker, container, hash });
       }
       await this.storage.put(key(repo), { repo, state: "importing", workers: tracked, inventory });

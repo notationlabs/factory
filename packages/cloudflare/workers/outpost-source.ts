@@ -1,4 +1,5 @@
 import type { OutpostConfig } from "@notation/factory/router";
+import { DeploymentRejected } from "../lib/deployment/protocol.ts";
 import { CONTAINER_CLASS, SERVICE_GATEWAY } from "./outpost-api.ts";
 import type { AuthorizedKey, OutpostSettings } from "./outpost-settings.ts";
 
@@ -63,13 +64,13 @@ export const instanceType = (container: OutpostConfig["containers"][string]) => 
   const type = container.instanceType ?? "standard-1";
   if (typeof type === "object") {
     const { vcpu, memoryMib, diskMb } = type;
-    if (!(vcpu >= 0.0625)) throw new Error(`Cloudflare's smallest custom instance has vcpu 0.0625, and the container asks for ${vcpu}.`);
-    if (!(memoryMib >= 256)) throw new Error(`Cloudflare's smallest custom instance has memoryMib 256, and the container asks for ${memoryMib}.`);
-    if (!(diskMb >= 2000)) throw new Error(`Cloudflare's smallest custom instance has diskMb 2000, and the container asks for ${diskMb}.`);
+    if (!(vcpu >= 0.0625)) throw new DeploymentRejected(`Cloudflare's smallest custom instance has vcpu 0.0625, and the container asks for ${vcpu}.`);
+    if (!(memoryMib >= 256)) throw new DeploymentRejected(`Cloudflare's smallest custom instance has memoryMib 256, and the container asks for ${memoryMib}.`);
+    if (!(diskMb >= 2000)) throw new DeploymentRejected(`Cloudflare's smallest custom instance has diskMb 2000, and the container asks for ${diskMb}.`);
     return { vcpu, memory_mib: memoryMib, disk_mb: diskMb };
   }
   if (!INSTANCE_TYPES.includes(type)) {
-    throw new Error(`Cloudflare has no instance type \`${type}\`. Use one of ${INSTANCE_TYPES.map((t) => `\`${t}\``).join(", ")}.`);
+    throw new DeploymentRejected(`Cloudflare has no instance type \`${type}\`. Use one of ${INSTANCE_TYPES.map((t) => `\`${t}\``).join(", ")}.`);
   }
   return type;
 };
@@ -98,13 +99,13 @@ export const imageSource = (
   if (container.image) {
     const path = container.image.replace(/^\.\//, "");
     const own = files[path];
-    if (own === undefined) throw new Error(`The image .factory/${path} doesn't exist.`);
+    if (own === undefined) throw new DeploymentRejected(`The image .factory/${path} doesn't exist.`);
     dockerfile = own;
     context = "./.factory";
   } else {
     const missing = setups.find(({ setup }) => !setup);
     if (missing) {
-      throw new Error(
+      throw new DeploymentRejected(
         `The hub has no setup for the runtime ${missing.id}. Give the container an image that installs it, or deploy the hub with an account for ${missing.id}.`,
       );
     }

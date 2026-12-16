@@ -1,4 +1,4 @@
-import { createResourceRegistry, type NodeDurableRuntime, recordSecretValue, runHoldingDeployment } from "@notation/core";
+import { createResourceRegistry, type NodeDurableRuntime, recordSecretValue, ResourcesFailedError, runHoldingDeployment } from "@notation/core";
 import { collectResourceGraph, defineResource, ResourceCreationUnknownError, ResourceNotFoundError } from "@notation/resource";
 import * as v from "valibot";
 import { createRepo, deleteRepo, getRepo } from "./artifacts.ts";
@@ -6,10 +6,15 @@ import { createTrigger, publicationSettings } from "./builds.ts";
 import { cloudflareOrNone, rejectedPost } from "./cloudflare-api.ts";
 import { provider, readGraph, types, type Unit } from "./graph.ts";
 import { type Observed, checkName, checkedRepo, deleteWorker, getWorker, idle, inspect, newBindings, requireComplete, reserveWorker, uploadPlaceholder } from "./ownership.ts";
-import { type Deployment, type Journal, sha256, type Target, type WatchedBuild } from "./protocol.ts";
+import { type Deployment, DeploymentRejected, type Journal, sha256, type Target, type WatchedBuild } from "./protocol.ts";
 import { stageSource, publish, verifyHead } from "./publish.ts";
 import type { Repo } from "./artifacts.ts";
 import type { GitRemote } from "./source-commit.ts";
+
+// Notation keeps the error name when several resources fail or a dependent resource is blocked.
+export const isRejection = (error: unknown) => ResourcesFailedError.is(error)
+  ? error.failed.some(({ name }) => name === DeploymentRejected.code)
+  : error instanceof Error && error.name === DeploymentRejected.code;
 
 export const deploymentScope = async (target: Target, repo: string) => ({
   app: `hub-${(await sha256(JSON.stringify([target.accountId, target.namespace, target.prefix]))).slice(0, 28)}`,
@@ -49,14 +54,14 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
   for (const tracked of job.tracked ?? []) {
     if (graph.has(tracked.worker)) continue;
     const live = await inspect(token, target, repo, tracked);
-    if (live.artifact || live.tag) throw new Error(`Missing deployment state for ${tracked.worker}. Restore the outpost store.`);
+    if (live.artifact || live.tag) throw new DeploymentRejected(`Missing deployment state for ${tracked.worker}. Restore the outpost store.`);
     if ((await journal({ op: "read", worker: tracked.worker })).state === "deleting") await journal({ op: "forget", worker: tracked.worker });
   }
   const verified = new Map<string, Observed>();
   const wanted = new Set<string>();
   for (const { worker, container } of desired) {
     await checkName(target, repo, { worker, container });
-    if (wanted.has(worker)) throw new Error(`Duplicate outpost Worker ${worker}.`);
+    if (wanted.has(worker)) throw new DeploymentRejected(`Duplicate outpost Worker ${worker}.`);
     wanted.add(worker);
     if (!graph.has(worker)) graph.set(worker, { worker, container, owner: `factory-${crypto.randomUUID().replaceAll("-", "")}` });
   }
@@ -77,12 +82,12 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
       if (!unit.creating) unit.tag ??= tag;
     }
     const live = await inspect(token, target, repo, deleting ? { ...unit, trigger: undefined } : unit);
-    if (live.trigger && unit.trigger && live.trigger !== unit.trigger) throw new Error(`Changed trigger for ${worker}.`);
+    if (live.trigger && unit.trigger && live.trigger !== unit.trigger) throw new DeploymentRejected(`Changed trigger for ${worker}.`);
     if (!deleting && ((unit.appId && !live.appId) || (unit.tag && !live.tag) || (unit.repoId && !live.artifact))) {
-      throw new Error(`A recorded resource for ${worker} is missing.`);
+      throw new DeploymentRejected(`A recorded resource for ${worker} is missing.`);
     }
     const legacy = (importing || receipt.source?.kind === "imported") && receipt.state !== "staging" && !unit.creating;
-    if (live.trigger && !live.gated && !legacy) throw new Error(`The deployment command for ${worker} changed.`);
+    if (live.trigger && !live.gated && !legacy) throw new DeploymentRejected(`The deployment command for ${worker} changed.`);
     if (job.action === "adopt") {
       if (removing) throw new Error("Adoption would remove a recorded outpost.");
       requireComplete(worker, live);
@@ -91,7 +96,7 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
       (live.artifact && !unit.repoId && !(unit.creating === "artifact" && live.artifact.description === unit.owner)) ||
       (live.tag && !unit.tag && !(unit.creating === "outpost" && live.reserved)) ||
       (live.trigger && !unit.trigger && !(unit.creating === "build" && live.gated)))) {
-      throw new Error(`Untracked resource for ${worker}.`);
+      throw new DeploymentRejected(`Untracked resource for ${worker}.`);
     }
     const bindings = newBindings(worker, live, receipt, importing);
     if (bindings || importing) {
@@ -149,7 +154,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
       const artifact = await artifactFor(Worker);
       if (!artifact) return missing(Worker);
       const unit = graph.get(Worker)!;
-      if (job.action !== "adopt" && !unit.repoId && artifact.description !== Owner) throw new Error(`Untracked repo ${Worker}.`);
+      if (job.action !== "adopt" && !unit.repoId && artifact.description !== Owner) throw new DeploymentRejected(`Untracked repo ${Worker}.`);
       return { RepoId: checkedRepo(target, Worker, artifact, unit.repoId).id };
     },
     create: async ({ Worker, Owner }) => {
@@ -161,7 +166,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     },
     read: async ({ Worker, RepoId }) => {
       const artifact = await artifactFor(Worker);
-      if (!artifact) throw new Error(`The recorded Artifacts repo ${Worker} is missing.`);
+      if (!artifact) throw new DeploymentRejected(`The recorded Artifacts repo ${Worker} is missing.`);
       checkedRepo(target, Worker, artifact, RepoId);
       return {};
     },
@@ -181,7 +186,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     find: async ({ Worker }) => {
       const live = await observe(Worker);
       if (!live.tag) return missing(Worker);
-      if (job.action !== "adopt" && !graph.get(Worker)!.tag && !live.reserved) throw new Error(`Untracked Worker ${Worker}.`);
+      if (job.action !== "adopt" && !graph.get(Worker)!.tag && !live.reserved) throw new DeploymentRejected(`Untracked Worker ${Worker}.`);
       return { Tag: live.tag };
     },
     create: async ({ Worker, Owner }) => {
@@ -190,7 +195,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     },
     read: async ({ Worker, Tag }) => {
       const live = await observe(Worker);
-      if (live.tag !== Tag) throw new Error(`The recorded Worker ${Worker} is missing or changed.`);
+      if (live.tag !== Tag) throw new DeploymentRejected(`The recorded Worker ${Worker} is missing or changed.`);
       if (live.reserved) verified.set(Worker, live);
       return {};
     },
@@ -208,7 +213,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     find: async ({ Worker }) => {
       const live = await observe(Worker);
       if (!live.trigger) return missing(Worker);
-      if (job.action !== "adopt" && !live.gated) throw new Error(`Untracked trigger for ${Worker}.`);
+      if (job.action !== "adopt" && !live.gated) throw new DeploymentRejected(`Untracked trigger for ${Worker}.`);
       return { Trigger: live.trigger };
     },
     create: async ({ Worker, Owner, Tag, RepoId }) => {
@@ -232,16 +237,16 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
       const live = job.action === "adopt"
         ? await inspect(token, target, repo, { ...unit, repoId: RepoId, tag: Tag, trigger: Trigger })
         : await observe(Worker);
-      if (live.trigger !== Trigger) throw new Error(`The trigger for ${Worker} changed.`);
-      if (live.appId !== unit.appId || live.namespaceId !== unit.namespaceId) throw new Error(`The bindings for ${Worker} changed during deployment.`);
+      if (live.trigger !== Trigger) throw new DeploymentRejected(`The trigger for ${Worker} changed.`);
+      if (live.appId !== unit.appId || live.namespaceId !== unit.namespaceId) throw new DeploymentRejected(`The bindings for ${Worker} changed during deployment.`);
       return {};
     },
     delete: async ({ Worker, Tag, Trigger }) => {
       const unit = graph.get(Worker)!;
       const live = await inspect(token, target, repo, { ...unit, trigger: undefined });
-      if (live.appId !== unit.appId || live.namespaceId !== unit.namespaceId) throw new Error(`The bindings for ${Worker} changed during deletion.`);
+      if (live.appId !== unit.appId || live.namespaceId !== unit.namespaceId) throw new DeploymentRejected(`The bindings for ${Worker} changed during deletion.`);
       if (!live.trigger) return;
-      if (live.trigger !== Trigger) throw new Error(`The trigger for ${Worker} changed.`);
+      if (live.trigger !== Trigger) throw new DeploymentRejected(`The trigger for ${Worker} changed.`);
       await beginRemoval(Worker, Tag);
       await cloudflareOrNone(token, "DELETE", `/accounts/${accountId}/builds/triggers/${encodeURIComponent(Trigger)}`);
     },

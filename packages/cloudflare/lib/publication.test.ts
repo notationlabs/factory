@@ -32,7 +32,7 @@ for (const point of ["before placeholder", "after placeholder", "before push", "
   });
 }
 
-for (const point of ["after start", "after watch", "before start", "reject"]) {
+for (const point of ["after start", "after watch", "before start"]) {
   test(`an interruption ${point} leaves a durable watch without repeating the start`, async (t) => {
     const outpost = await localOutpost(t);
     await outpost.interruptDeployment(point);

@@ -3,7 +3,7 @@ import { Worker } from "node:worker_threads";
 import { deploymentTimeout, type DeploymentRequest } from "./client.ts";
 import type { WatchedBuild } from "./protocol.ts";
 
-type Result = { builds: WatchedBuild[] } | { error: string };
+type Result = { builds: WatchedBuild[] } | { error: string; rejected: boolean };
 
 export const deploymentServer = (timeout = deploymentTimeout, entry = new URL("./execute.ts", import.meta.url)) => {
   let busy = false;
@@ -38,7 +38,7 @@ export const deploymentServer = (timeout = deploymentTimeout, entry = new URL(".
         worker.once("exit", () => reject(new Error("Deployment exited without a result.")));
         deadline.signal.addEventListener("abort", reject, { once: true });
       }).finally(() => worker.terminate());
-      if ("error" in result) return response.writeHead(500).end(result.error);
+      if ("error" in result) return response.writeHead(result.rejected ? 422 : 500).end(result.error);
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result.builds));
     } catch {
       // Parse errors can quote the private request body.

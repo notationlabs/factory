@@ -10,6 +10,7 @@ type Publish = {
   repoId: string;
   trigger?: string;
   remote: GitRemote;
+  verify: (trigger?: string) => Promise<unknown>;
   journal: Journal;
   target: Target;
   token: string;
@@ -28,6 +29,7 @@ export const publish = async (params: Publish) => {
   const finish = async (intent: Intent) => {
     if (!trigger) {
       if (!intent.manual || intent.starting) throw new Error(`The trigger for ${worker} disappeared.`);
+      await params.verify();
       await journal({ op: "pin", worker, pins: {}, creating: "trigger" });
       trigger = await createTrigger(token, target, worker, tag, repoId);
       await journal({ op: "pin", worker, pins: { trigger } });
@@ -40,7 +42,9 @@ export const publish = async (params: Publish) => {
       if (intent.starting) {
         build.build = recoverStart(await list(), intent.starting, trigger, intent.commit);
       } else {
-        const starting = { before: (await list()).map((b) => b.build_uuid), since: Date.now() };
+        const before = (await list()).map((b) => b.build_uuid);
+        await params.verify(trigger);
+        const starting = { before, since: Date.now() };
         await journal({ op: "reserve", intent: { ...intent, trigger, starting } });
         try {
           build.build = await startBuild(token, target.accountId, trigger, intent.commit);
@@ -55,6 +59,15 @@ export const publish = async (params: Publish) => {
     }
     await journal({ op: "accept", build });
     return trigger;
+  };
+
+  const push = async (intent: Intent, prepared: Awaited<ReturnType<GitRemote["prepare"]>>) => {
+    if (prepared.commit !== intent.commit) throw new Error(`Cannot reproduce the interrupted commit for ${worker}.`);
+    await params.verify(trigger);
+    const current = await remote.head();
+    if (current === intent.previous) await prepared.push();
+    else if (current !== intent.commit) throw new Error(`Artifacts main for ${worker} changed before the push.`);
+    return finish(intent);
   };
 
   // A previous request may have ended anywhere between a push and its durable watch.
@@ -73,9 +86,7 @@ export const publish = async (params: Publish) => {
       throw new Error(`Artifacts main for ${worker} changed during an interrupted build.`);
     } else if (pending.hash === hash) {
       const prepared = await remote.prepare(source, pending.nonce, pending.timestamp);
-      if (prepared.commit !== pending.commit) throw new Error(`Cannot reproduce the interrupted commit for ${worker}.`);
-      await prepared.push();
-      return finish(pending);
+      return push(pending, prepared);
     } else {
       const restored = await journal({ op: "cancel", worker, commit: pending.commit, head });
       if (trigger && restored.hash === hash) return trigger;
@@ -92,6 +103,5 @@ export const publish = async (params: Publish) => {
     ...(trigger && { trigger }), commit: prepared.commit, previous: head, manual: !trigger,
   };
   await journal({ op: "reserve", intent });
-  await prepared.push();
-  return finish(intent);
+  return push(intent, prepared);
 };

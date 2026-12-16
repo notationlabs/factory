@@ -438,6 +438,40 @@ for (const parent of ["artifact", "outpost"]) {
   });
 }
 
+for (const changed of ["application", "missing app", "namespace", "trigger", "head"]) {
+  test(`a changed ${changed} after reserving a push stops publication until the original target is restored`, async (t) => {
+    const f = await fixture(t);
+    f.existing();
+    await f.adopt();
+    const { live } = f;
+    const binding = live.bindings.find(({ name }) => name === "OUTPOSTS")!;
+    const handle = f.journal.handle.bind(f.journal);
+    t.mock.method(f.journal, "handle", async (op: Parameters<Journal>[0]) => {
+      const saved = await handle(op);
+      if (op.op === "reserve") {
+        if (changed === "application") live.appRecord.id = "replacement";
+        if (changed === "missing app") live.app = false;
+        if (changed === "namespace") binding.namespace_id = live.appRecord.durable_objects.namespace_id = "other";
+        if (changed === "trigger") live.triggerRecord.trigger_uuid = "replacement";
+        if (changed === "head") live.head = "external";
+      }
+      return saved;
+    });
+    const next = await source("dev", "fix");
+    await assert.rejects(f.deploy([next]), /ambiguous|missing|changed|differs/);
+    assert.deepEqual(f.events, []);
+    const intent = (await f.journal.read(f.unit.worker))?.pending;
+    assert.ok(intent);
+    live.appRecord.id = "app";
+    live.app = true;
+    binding.namespace_id = live.appRecord.durable_objects.namespace_id = "do";
+    live.triggerRecord.trigger_uuid = "trigger";
+    live.head = "legacy";
+    assert.equal((await f.deploy([next])).started[0]?.commit, intent.commit);
+    assert.deepEqual(f.events, ["push"]);
+  });
+}
+
 test("cleanup checks all build pages and rejects a missing or partial trigger list", async (t) => {
   const pages: number[] = [];
   let triggers: unknown = [];

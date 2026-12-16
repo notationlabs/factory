@@ -62,6 +62,8 @@ Before a force push, Node records its commit, timestamp, nonce, prior head and t
 
 The first push precedes trigger creation, so the deployer starts its build explicitly. It records the time and prior build IDs before the request. After a lost response it looks for one new matching build. It stops if it cannot identify one safely. Later pushes start builds automatically.
 
+Preparing a commit can take time. After recording the intent and before pushing, Factory checks the Worker, application, namespace, trigger, Artifacts repo and branch head again. If a recorded identity changes, the push stops. The same intent can resume once the original target is restored.
+
 `BuildWatch` commits the watch, current hash and alarm together. It polls every 30 seconds for up to two hours and signs progress and terminal reports to `/builds`. The watch follows an explicit build UUID or the pushed commit. After a failure or termination it waits two minutes and retries once if the same source is still current. Terminal failure clears only that attempt's hash. A new attempt gets a fresh commit even for identical files.
 
 The router uses a separate `RepoSync` object for each container to write the build log and code host check in order. The router acknowledges the Artifacts commit only after it records the build. If a container finishes while the deployer is still starting another container, the router keeps the result instead of posting `queued` again. An unacknowledged build keeps the original code host commit even if a later sync reads the same files at a newer commit.

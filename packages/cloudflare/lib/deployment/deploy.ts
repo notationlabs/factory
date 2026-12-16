@@ -7,7 +7,7 @@ import { buildsFor, recoverStart } from "./builds.ts";
 import {
   checkName, checkedRepo, createPlaceholder, deleteWorker, type Identity, idle, inspect, requireComplete, uploadPlaceholder,
 } from "./ownership.ts";
-import { type Deployment, type Journal, sha256, type Target, type WatchedBuild } from "./protocol.ts";
+import { type Deployment, type Journal, type Receipt, sha256, type Target, type WatchedBuild } from "./protocol.ts";
 import { publish } from "./publish.ts";
 import { type GitRemote, gitRemote } from "./source-commit.ts";
 
@@ -40,6 +40,8 @@ const missing = (worker: string): never => { throw new ResourceNotFoundError(`No
 const identity = (params: Location & Partial<BuildKey>) => ({
   worker: params.Worker, container: params.Container, repoId: params.RepoId, tag: params.Tag, trigger: params.Trigger,
 });
+
+const published = (receipt: Receipt) => receipt.imported !== undefined || receipt.commit || receipt.pending?.starting;
 
 /** Checks the previous graph before changing Cloudflare, including on a first-sync removal. */
 const preflight = async (job: Deployment, services: Services, runtime: NodeDurableRuntime) => {
@@ -124,8 +126,7 @@ const preflight = async (job: Deployment, services: Services, runtime: NodeDurab
       throw new Error(`A recorded resource for ${worker} is missing.`);
     }
     if (removing && live.appId && !unit.appId) throw new Error(`Sync ${worker} to record its application before removal.`);
-    const firstBuild = receipt.imported !== undefined || receipt.commit || receipt.pending?.starting;
-    if (live.namespaceId && !unit.namespaceId && job.action !== "adopt" && !firstBuild) {
+    if (live.namespaceId && !unit.namespaceId && job.action !== "adopt" && !published(receipt)) {
       throw new Error(`No first build recorded for ${worker}.`);
     }
     if (job.action === "adopt") {
@@ -273,7 +274,19 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
   const mutating = () => {
     if (job.action === "adopt") throw new Error("Adoption cannot create, change or delete outpost resources.");
   };
-  const observe = (params: Location & Partial<BuildKey>) => inspect(token, target, repo, identity(params));
+  const observe = async (params: Location & Partial<BuildKey>) => {
+    const known = previous.get(params.Worker)!;
+    const { worker, appId, namespaceId } = known;
+    const live = await inspect(token, target, repo, { ...identity(params), appId, namespaceId });
+    if (appId && !live.appId) throw new Error(`The recorded application for ${worker} is missing.`);
+    if ((live.namespaceId && !namespaceId) || (live.appId && !appId)) {
+      if (!published(await journal({ op: "read", worker }))) throw new Error(`No first build recorded for ${worker}.`);
+      const pins = { appId: live.appId, namespaceId: live.namespaceId };
+      await journal({ op: "pin", worker, pins });
+      Object.assign(known, pins);
+    }
+    return live;
+  };
 
   const Artifact = defineResource<{
     Key: ArtifactKey; CreateParams: Location; UpdateParams: {}; ReadResult: {};
@@ -303,7 +316,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     },
     delete: async (params) => {
       mutating();
-      const live = await observe(params);
+      const live = await inspect(token, target, repo, identity(params));
       if (live.tag) throw new Error(`A Worker still uses ${params.Worker}.`);
       if (live.artifact) await deleteRepo(token, accountId, namespace, params.Worker);
     },
@@ -350,12 +363,17 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     if (job.action !== "deploy") throw new Error("Only deploy can publish a source.");
     const source = job.sources.find((item) => item.worker === params.Worker && item.hash === params.Hash);
     if (!source) throw new Error(`No source for ${params.Worker}.`);
-    const live = await observe(params);
-    if (!live.tag || !live.artifact || live.trigger !== trigger) throw new Error(`The publication target for ${params.Worker} changed.`);
-    const remote = await remoteFor(services, target, live.artifact);
+    const verify = async (expected?: string) => {
+      const live = await observe(params);
+      if (!live.tag || !live.artifact || live.trigger !== expected) {
+        throw new Error(`The publication target for ${params.Worker} changed.`);
+      }
+      return live.artifact;
+    };
+    const remote = await remoteFor(services, target, await verify(trigger));
     return publish({
       source, repo, ref: job.ref, tag: params.Tag, repoId: params.RepoId,
-      trigger, remote, journal, target, token,
+      trigger, remote, journal, target, token, verify,
     });
   };
 
@@ -387,6 +405,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
       const live = await inspect(token, target, repo, { ...known, trigger: undefined });
       if (live.appId && !known.appId) throw new Error(`Record the application for ${Worker} before removal.`);
       const saved = await journal({ op: "read", worker: Worker });
+      if (!saved.deleting && known.appId && !live.appId) throw new Error(`The recorded application for ${Worker} is missing.`);
       if (!live.trigger && saved.deleting) return;
       if (requireComplete(Worker, live).trigger !== Trigger) throw new Error(`The trigger for ${Worker} changed.`);
       const builds = await idle(token, target, Worker, Tag);

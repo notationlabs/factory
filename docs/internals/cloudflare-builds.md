@@ -76,7 +76,7 @@ Before retrying, Factory verifies the serving Worker and its recorded resources 
 
 For a blocked repo removal, `RepoSync` records the error in the deploy log and retries up to 12 times. The wait starts at 30 seconds and doubles up to 15 minutes. Other repos can deploy during that wait. Before removal, the router checks the allow list and skips deletion if the hub can read and serve the repo again.
 
-Removing a container drops its build trigger, application, Worker, Artifacts repo and build records. Removing a repo runs Notation's destroy workflow. Hub teardown drains the index one repo per signed request, keeping the state Worker, deployment Container, vault and namespace available. A failed destroy keeps the repo indexed. The namespace must be empty before it can be removed.
+Removing a container drops its build trigger, application, Worker, Artifacts repo and build records. Removing a repo runs Notation's destroy workflow. Hub teardown drains the index one repo per signed request. A failed destroy keeps the repo indexed. Factory checks that the Artifacts namespace is empty before it releases the state Worker, deployment Container and vault. An untracked repo blocks teardown while those resources are still available for recovery.
 
 At runtime, `OutpostContainer` checks the runner status endpoint inside `onActivityExpired`, preventing idle sleep while active runs remain even after `sleepAfter` elapses.
 

@@ -1,5 +1,6 @@
 import { Container } from "@cloudflare/containers";
 import { type OutpostConfig, outpostKey } from "@notation/factory/router";
+import { waitForEmptyNamespace } from "../lib/deployment/artifacts.ts";
 import { sendDeployment } from "../lib/deployment/client.ts";
 import type { Deployment, JournalOperation } from "../lib/deployment/protocol.ts";
 import type { Lifecycle } from "../lib/outpost-workers.ts";
@@ -84,7 +85,12 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
         await this.#run({ action, repo: repair.repo, target, repair });
         return { done: true };
       }
-      return this.#index.step(action, target, this.#run, this.#seed);
+      const result = await this.#index.step(action, target, this.#run, this.#seed);
+      if (action === "destroy" && result.done) {
+        // The hub can remove the state store and deployer as soon as this step succeeds.
+        await waitForEmptyNamespace(await this.env.CLOUDFLARE_BUILDS_TOKEN.get(), target.accountId, target.namespace);
+      }
+      return result;
     });
   }
 

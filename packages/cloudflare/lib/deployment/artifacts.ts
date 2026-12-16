@@ -12,15 +12,17 @@ export const getNamespace = (token: string, accountId: string, namespace: string
   cloudflareOrNone(token, "GET", namespacePath(accountId, namespace));
 
 /** Artifacts deletes repos asynchronously. Only the repo resource can authorize a repo deletion. */
-export const deleteNamespace = async (token: string, accountId: string, namespace: string) => {
+export const waitForEmptyNamespace = async (
+  token: string, accountId: string, namespace: string, onEmpty?: (path: string) => Promise<unknown>,
+) => {
   const path = namespacePath(accountId, namespace);
   for (let attempt = 1; ; attempt++) {
     try {
       const repos = await cloudflareOrNone<Repo[]>(token, "GET", `${path}/repos?limit=1`);
-      if (!repos) return;
+      if (repos === undefined && await getNamespace(token, accountId, namespace) === undefined) return;
       if (!Array.isArray(repos)) throw new Error(`Invalid Artifacts repo list for ${namespace}.`);
       if (repos.length) throw new CloudflareApiError(409, `The Artifacts namespace ${namespace} still contains repositories.`);
-      await cloudflareOrNone(token, "DELETE", path);
+      await onEmpty?.(path);
       return;
     } catch (error) {
       if (!(error instanceof CloudflareApiError) || error.status !== 409 || attempt === 30) throw error;
@@ -28,6 +30,9 @@ export const deleteNamespace = async (token: string, accountId: string, namespac
     }
   }
 };
+
+export const deleteNamespace = (token: string, accountId: string, namespace: string) =>
+  waitForEmptyNamespace(token, accountId, namespace, (path) => cloudflareOrNone(token, "DELETE", path));
 
 export const getRepo = (token: string, accountId: string, namespace: string, name: string) =>
   cloudflareOrNone<Repo>(token, "GET", `${namespacePath(accountId, namespace)}/repos/${encodeURIComponent(name)}`);

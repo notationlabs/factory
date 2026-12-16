@@ -74,16 +74,59 @@ test("the Node entrypoint reports invalid state configuration without echoing pr
   assert.doesNotMatch(await response.text(), /test-state/);
 });
 
-test("the private builds.factory route forwards the Node journal operation to the hub's BuildWatch", async (t) => {
+const loadDeployer = async () => {
   const hooks = registerHooks({
     resolve(specifier, context, next) {
-      if (specifier === "@cloudflare/containers") return { shortCircuit: true, url: "data:text/javascript,export class Container {}" };
+      if (specifier === "@cloudflare/containers") return {
+        shortCircuit: true,
+        url: "data:text/javascript,export class Container { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }",
+      };
       if (specifier === "factory:dockerfile") return { shortCircuit: true, url: "data:text/javascript,export default ''" };
       return next(specifier, context);
     },
   });
-  t.after(() => hooks.deregister());
-  const { OutpostDeployment } = await import("../workers/outpost-deployment.ts");
+  return import("../workers/outpost-deployment.ts").finally(() => hooks.deregister());
+};
+
+test("an empty index cannot release the hub's deployer while Artifacts has untracked repos", async (t) => {
+  const { OutpostDeployment } = await loadDeployer();
+  const records = new Map<string, unknown>();
+  const storage = {
+    get: async (key: string) => records.get(key),
+    put: async (key: string, value: unknown) => records.set(key, value),
+    delete: async (key: string) => records.delete(key),
+    list: async () => new Map(),
+  };
+  const env = {
+    FACTORY_KV: {
+      get: async () => ({ ...job.target, router: "https://router.example", sleepAfter: "5m" }),
+      list: async () => ({ keys: [], list_complete: true }),
+    },
+    OUTPOST_STATE_URL: "https://state.example",
+    CLOUDFLARE_BUILDS_TOKEN: { get: async () => "test-token" },
+  };
+  const deployer = new OutpostDeployment({ storage } as never, env as never);
+  let result: unknown = [{ name: "untracked" }];
+  t.mock.method(globalThis, "setTimeout", (resume: () => void) => resume());
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(init.method, "GET");
+    assert.equal(new URL(url).pathname, "/client/v4/accounts/account/artifacts/namespaces/ns/repos");
+    return Response.json({ success: true, result });
+  });
+  const command = { action: "destroy", prefix: job.target.prefix, at: Date.now() } as const;
+  await assert.rejects(deployer.step(command), /still contains repositories/);
+  await assert.rejects(deployer.apply({ remove: true, repo: job.repo }), /removing its outposts/);
+  result = {};
+  await assert.rejects(deployer.step(command), /Invalid Artifacts repo list/);
+  result = [];
+  assert.deepEqual(await deployer.step(command), { done: true });
+  assert.ok(records.get("draining"));
+  await deployer.step({ ...command, action: "adopt" });
+  assert.ok(!records.has("draining"));
+});
+
+test("the private builds.factory route forwards the Node journal operation to the hub's BuildWatch", async (t) => {
+  const { OutpostDeployment } = await loadDeployer();
   const operation = { op: "read", worker: "example" } as const;
   const env = { BUILDS: {
     idFromName: (name: string) => name,

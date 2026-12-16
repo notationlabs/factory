@@ -1,6 +1,6 @@
 import { Container } from "@cloudflare/containers";
 import { type OutpostConfig, outpostKey } from "@notation/factory/router";
-import { waitForEmptyNamespace } from "../lib/deployment/artifacts.ts";
+import { checkEmptyNamespace } from "../lib/deployment/artifacts.ts";
 import { sendDeployment } from "../lib/deployment/client.ts";
 import type { Deployment, JournalOperation, WatchedBuild } from "../lib/deployment/protocol.ts";
 import type { Lifecycle } from "../lib/outpost-workers.ts";
@@ -80,7 +80,7 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
       const result = await this.#index.step(action, target, this.#run);
       if (action === "destroy" && result.done) {
         // The hub can remove the state store and deployer as soon as this step succeeds.
-        await waitForEmptyNamespace(await this.env.CLOUDFLARE_BUILDS_TOKEN.get(), target.accountId, target.namespace);
+        await checkEmptyNamespace(await this.env.CLOUDFLARE_BUILDS_TOKEN.get(), target.accountId, target.namespace);
       }
       return result;
     });

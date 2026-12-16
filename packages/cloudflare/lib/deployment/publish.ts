@@ -5,7 +5,7 @@ import { publicationSettings, startBuild, updateTrigger } from "./builds.ts";
 import { rejectedPost } from "./cloudflare-api.ts";
 import type { Services } from "./deploy.ts";
 import type { Unit } from "./graph.ts";
-import { applyPins, idle, inspect, type Observed, requireComplete } from "./ownership.ts";
+import { idle, inspect, type Observed, requireComplete } from "./ownership.ts";
 import { canRetry, publication, type Deployment, type Intent, type Source, type Target, type WatchedBuild } from "./protocol.ts";
 import { gitRemote } from "./source-commit.ts";
 
@@ -31,7 +31,7 @@ const checkHead = (live: Observed, intent: Intent, head: string | null) => {
   if (head !== intent.previous && head !== intent.commit) throw new Error(`Unexpected Artifacts main for ${intent.worker}.`);
 };
 
-export const stageSource = async (job: Job, services: Services, unit: Unit, source: Source | WatchedBuild) => {
+export const stageSource = async (job: Job, services: Services, unit: Unit, source: Source | WatchedBuild, live: Observed) => {
   const { token, journal } = services;
   const { repo, target } = job;
   const { worker, container, owner, trigger } = unit;
@@ -39,14 +39,10 @@ export const stageSource = async (job: Job, services: Services, unit: Unit, sour
   const receipt = await journal({ op: "read", worker });
   const pending = receipt.state === "staging" ? receipt.intent : undefined;
   const commit = publication(receipt)?.commit;
-  const verify = async () => {
-    const live = await inspect(token, target, repo, unit);
-    if (!live.artifact || !live.tag || live.reserved || live.trigger !== trigger || (trigger && !live.gated) ||
-      (unit.appId && !live.appId)) throw new Error(`The publication target for ${worker} changed.`);
-    return { ...live, artifact: live.artifact, tag: live.tag };
-  };
-  const live = await verify();
   const { artifact, tag } = live;
+  if (!artifact || !tag || live.trigger !== trigger || (unit.appId && !live.appId)) {
+    throw new Error(`The publication target for ${worker} changed.`);
+  }
   const remote = await remoteFor(services, target, artifact);
   const head = await remote.head();
   if (pending) {
@@ -74,12 +70,16 @@ export const stageSource = async (job: Job, services: Services, unit: Unit, sour
   };
   if (prepared.commit !== intent.commit) throw new Error(`Cannot reproduce the interrupted commit for ${worker}.`);
   if (!saved) await journal({ op: "reserve", intent });
-  await verify();
+  const current = await inspect(token, target, repo, unit);
+  if (!current.tag || current.reserved || current.trigger !== trigger || (trigger && !current.gated) ||
+      current.appId !== live.appId || current.namespaceId !== live.namespaceId) {
+    throw new Error(`The publication target for ${worker} changed.`);
+  }
   await prepared.push(head);
   return intent;
 };
 
-export const publish = async (job: Job, services: Services, unit: Unit, source: Source | WatchedBuild) => {
+export const publish = async (job: Job, services: Services, unit: Unit, source: Source | WatchedBuild, verified?: Observed) => {
   const { worker, owner, trigger } = unit;
   const { token, journal } = services;
   const { target, repo } = job;
@@ -87,7 +87,6 @@ export const publish = async (job: Job, services: Services, unit: Unit, source: 
   if (receipt.state === "deleting" || !trigger) throw new Error(`Missing active trigger for ${worker}.`);
   if (job.action === "retry") {
     const prior = job.build;
-    applyPins(unit, receipt.pins);
     if (!canRetry(receipt, prior)) return [];
     if (prior.repoId !== unit.repoId || prior.tag !== unit.tag || prior.trigger !== trigger || prior.owner !== owner || prior.retried) {
       throw new Error(`The retry target for ${worker} changed.`);
@@ -95,14 +94,15 @@ export const publish = async (job: Job, services: Services, unit: Unit, source: 
   } else if (receipt.state === "ready" && receipt.source?.hash === source.hash) {
     return [];
   }
-  const live = requireComplete(worker, await inspect(token, target, repo, unit));
+  const identity = { ...unit, ...receipt.pins };
+  const live = requireComplete(worker, verified ?? await inspect(token, target, repo, identity));
   if (!live.gated) {
     if (!("files" in source) || receipt.source?.kind !== "imported") throw new Error(`Unexpected trigger command for ${worker}.`);
     const builds = await idle(token, target, worker, live.tag);
     await journal({ op: "checkIdle", worker, builds });
     await updateTrigger(token, target.accountId, live.tag, publicationSettings(owner, source));
   }
-  const intent = await stageSource(job, services, unit, source);
+  const intent = await stageSource(job, services, identity, source, live);
   if (!intent) return [];
   const { nonce, timestamp, previous, ...attempt } = intent;
   const build = { ...attempt, trigger };

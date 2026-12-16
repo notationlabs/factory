@@ -5,7 +5,7 @@ import { createRepo, deleteRepo, getRepo } from "./artifacts.ts";
 import { createTrigger, publicationSettings } from "./builds.ts";
 import { cloudflareOrNone, rejectedPost } from "./cloudflare-api.ts";
 import { provider, readGraph, types, type Unit } from "./graph.ts";
-import { applyPins, checkName, checkedRepo, deleteWorker, getWorker, idle, inspect, newBindings, requireComplete, reserveWorker, uploadPlaceholder } from "./ownership.ts";
+import { type Observed, checkName, checkedRepo, deleteWorker, getWorker, idle, inspect, newBindings, requireComplete, reserveWorker, uploadPlaceholder } from "./ownership.ts";
 import { type Deployment, type Journal, sha256, type Target, type WatchedBuild } from "./protocol.ts";
 import { stageSource, publish, verifyHead } from "./publish.ts";
 import type { Repo } from "./artifacts.ts";
@@ -29,7 +29,6 @@ type BuildKey = WorkerKey & { Trigger: string };
 
 const key = { propertyType: "param", presence: "required", value: v.string(), secondaryKey: true, immutable: true } as const;
 const assigned = { propertyType: "computed", presence: "required", primaryKey: true, value: v.string() } as const;
-const observed = { propertyType: "computed", presence: "optional", value: v.string() } as const;
 const location = { AccountId: key, Namespace: key, Repo: key, Worker: key, Container: key, Owner: key };
 const missing = (worker: string): never => { throw new ResourceNotFoundError(`No resource for ${worker}.`); };
 
@@ -53,6 +52,7 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
     if (live.artifact || live.tag) throw new Error(`Missing deployment state for ${tracked.worker}. Restore the outpost store.`);
     if ((await journal({ op: "read", worker: tracked.worker })).state === "deleting") await journal({ op: "forget", worker: tracked.worker });
   }
+  const verified = new Map<string, Observed>();
   const wanted = new Set<string>();
   for (const { worker, container } of desired) {
     await checkName(target, repo, { worker, container });
@@ -66,7 +66,7 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
     const removing = !wanted.has(worker);
     const deleting = receipt.state === "deleting";
     if (!removing && deleting) throw new Error(`Finish removing ${worker} before redeploying it.`);
-    applyPins(unit, receipt.pins);
+    Object.assign(unit, receipt.pins);
     const importing = job.action === "adopt" && !receipt.source;
     // An older build has no version tag. Wait for it to stop before taking the ownership snapshot.
     if (importing) {
@@ -98,12 +98,15 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
       const saved = await journal({ op: "pin", worker, pins: bindings ?? {}, imported });
       Object.assign(unit, saved.pins);
     }
-    if (!removing) continue;
+    if (!removing) {
+      if (live.trigger && !unit.creating) verified.set(worker, live);
+      continue;
+    }
     if (receipt.state === "staging") await verifyHead(services, target, live, receipt.intent);
     const builds = live.tag ? await idle(token, target, worker, live.tag) : [];
     await journal({ op: "checkIdle", worker, builds });
   }
-  return desired;
+  return { desired, verified };
 };
 
 /** Source files and credentials stay in the closure. Notation persists even hidden params. */
@@ -119,11 +122,13 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     return publish(job, services, unit, job.build);
   }
   if (!["adopt", "deploy", "destroy"].includes(job.action)) throw new Error("Unknown outpost operation.");
-  const desired = await preflight(job, services, graph);
+  const { desired, verified } = await preflight(job, services, graph);
   const mutating = () => {
     if (job.action === "adopt") throw new Error("Adoption cannot create, change or delete outpost resources.");
   };
-  const observe = (worker: string) => inspect(token, target, repo, graph.get(worker)!);
+  // All three resources read the same verified snapshot. Writes always check the live target again.
+  const observe = (worker: string) => verified.get(worker) ?? inspect(token, target, repo, graph.get(worker)!);
+  const artifactFor = (worker: string) => verified.get(worker)?.artifact ?? getRepo(token, accountId, namespace, worker);
 
   const removing = new Set<string>();
   const beginRemoval = async (worker: string, tag?: string) => {
@@ -140,7 +145,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     ...location, RepoId: assigned,
   }).defineOperations({
     find: async ({ Worker, Owner }) => {
-      const artifact = await getRepo(token, accountId, namespace, Worker);
+      const artifact = await artifactFor(Worker);
       if (!artifact) return missing(Worker);
       const unit = graph.get(Worker)!;
       if (job.action !== "adopt" && !unit.repoId && artifact.description !== Owner) throw new Error(`Untracked repo ${Worker}.`);
@@ -154,10 +159,9 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
       });
     },
     read: async ({ Worker, RepoId }) => {
-      const artifact = await getRepo(token, accountId, namespace, Worker);
+      const artifact = await artifactFor(Worker);
       if (!artifact) throw new Error(`The recorded Artifacts repo ${Worker} is missing.`);
       checkedRepo(target, Worker, artifact, RepoId);
-      graph.get(Worker)!.repoId = RepoId;
       return {};
     },
     delete: async ({ Worker, RepoId }) => {
@@ -169,9 +173,9 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
   });
 
   const Worker = defineResource<{
-    Key: WorkerKey; CreateParams: ArtifactKey; UpdateParams: {}; ReadResult: { ApplicationId?: string; NamespaceId?: string };
+    Key: WorkerKey; CreateParams: ArtifactKey; UpdateParams: {}; ReadResult: {};
   }>({ type: types.outpost, provider }).defineSchema({
-    ...location, RepoId: key, Tag: assigned, ApplicationId: observed, NamespaceId: observed,
+    ...location, RepoId: key, Tag: assigned,
   }).defineOperations({
     find: async ({ Worker }) => {
       const live = await observe(Worker);
@@ -184,15 +188,10 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
       return create(async () => ({ Tag: await reserveWorker(token, target, Worker, Owner) }));
     },
     read: async ({ Worker, Tag }) => {
-      const unit = graph.get(Worker)!;
-      unit.tag = Tag;
       const live = await observe(Worker);
-      if (!live.tag) throw new Error(`The recorded Worker ${Worker} is missing.`);
-      if (live.appId !== unit.appId || live.namespaceId !== unit.namespaceId) throw new Error(`The bindings for ${Worker} changed during deployment.`);
-      return {
-        ...(unit.appId && { ApplicationId: unit.appId }),
-        ...(unit.namespaceId && { NamespaceId: unit.namespaceId }),
-      };
+      if (live.tag !== Tag) throw new Error(`The recorded Worker ${Worker} is missing or changed.`);
+      if (live.reserved) verified.set(Worker, live);
+      return {};
     },
     delete: async ({ Worker, Tag }) => {
       await beginRemoval(Worker, Tag);
@@ -213,20 +212,27 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     },
     create: async ({ Worker, Owner, Tag, RepoId }) => {
       if (job.action !== "deploy") throw new Error("Only deploy can configure a new build.");
-      const unit = graph.get(Worker)!;
+      verified.delete(Worker);
+      const unit = { ...graph.get(Worker)!, repoId: RepoId, tag: Tag };
       const source = job.sources.find(({ worker }) => worker === Worker)!;
-      if ((await observe(Worker)).reserved) await uploadPlaceholder(token, target, Tag);
-      await stageSource(job, services, unit, source);
+      const live = await inspect(token, target, repo, unit);
+      if (live.reserved) await uploadPlaceholder(token, target, Tag);
+      await stageSource(job, services, unit, source, live);
       return create(async () => {
         await createTrigger(token, target, Worker, Tag, RepoId, publicationSettings(Owner, source));
-        const live = requireComplete(Worker, await observe(Worker));
+        const live = requireComplete(Worker, await inspect(token, target, repo, unit));
         if (!live.gated) throw new Error(`Unverified trigger for ${Worker}.`);
+        verified.set(Worker, live);
         return { Trigger: live.trigger };
       });
     },
-    read: async ({ Worker, Trigger }) => {
-      graph.get(Worker)!.trigger = Trigger;
-      requireComplete(Worker, await observe(Worker));
+    read: async ({ Worker, RepoId, Tag, Trigger }) => {
+      const unit = graph.get(Worker)!;
+      const live = job.action === "adopt"
+        ? await inspect(token, target, repo, { ...unit, repoId: RepoId, tag: Tag, trigger: Trigger })
+        : await observe(Worker);
+      if (live.trigger !== Trigger) throw new Error(`The trigger for ${Worker} changed.`);
+      if (live.appId !== unit.appId || live.namespaceId !== unit.namespaceId) throw new Error(`The bindings for ${Worker} changed during deployment.`);
       return {};
     },
     delete: async ({ Worker, Tag, Trigger }) => {
@@ -263,7 +269,10 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
   }
   const builds: WatchedBuild[] = [];
   if (job.action === "deploy") {
-    for (const source of job.sources) builds.push(...await publish(job, services, graph.get(source.worker)!, source));
+    const recorded = await readGraph(runtime, target, repo);
+    for (const source of job.sources) {
+      builds.push(...await publish(job, services, recorded.get(source.worker)!, source, verified.get(source.worker)));
+    }
   }
   if (job.action === "destroy" && (await runtime.state.values()).length) throw new Error(`Incomplete cleanup of ${repo}.`);
   return builds;

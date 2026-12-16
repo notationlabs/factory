@@ -5,7 +5,7 @@ import { collectResourceGraph, defineResource } from "@notation/resource";
 import * as v from "valibot";
 import { importWorker } from "../workers/test/worker-import.ts";
 import { OutpostWorkers } from "../resources/outpost-workers.ts";
-import { deleteNamespace } from "./deployment/artifacts.ts";
+import { checkEmptyNamespace, deleteNamespace } from "./deployment/artifacts.ts";
 import { type LifecycleRequest, runLifecycle, signLifecycle, verifyLifecycle } from "./outpost-workers.ts";
 
 const url = "https://router.example";
@@ -34,7 +34,15 @@ test("the router rejects an unknown lifecycle action", async (t) => {
   assert.equal(calls[0]?.action, "adopt");
 });
 
-test("namespace cleanup waits for asynchronous repo deletion and never removes an untracked repo", async (t) => {
+test("the running hub rejects a nonempty namespace after one check", async (t) => {
+  const read = t.mock.method(globalThis, "fetch", async () => Response.json({ success: true, result: [{ name: "untracked" }] }));
+
+  await assert.rejects(checkEmptyNamespace("fake", "acc", "namespace"), /still contains repositories/);
+
+  assert.equal(read.mock.callCount(), 1);
+});
+
+test("the namespace resource waits for asynchronous repo deletion and never removes an untracked repo", async (t) => {
   const calls: string[] = [];
   let remaining = 2;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {

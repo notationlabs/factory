@@ -11,18 +11,22 @@ export const createNamespace = (token: string, accountId: string, namespace: str
 export const getNamespace = (token: string, accountId: string, namespace: string) =>
   cloudflareOrNone(token, "GET", namespacePath(accountId, namespace));
 
-/** Artifacts deletes repos asynchronously. Only the repo resource can authorize a repo deletion. */
-export const waitForEmptyNamespace = async (
-  token: string, accountId: string, namespace: string, onEmpty?: (path: string) => Promise<unknown>,
-) => {
+/** A live hub must keep its store and credentials while the namespace contains any repos. */
+export const checkEmptyNamespace = async (token: string, accountId: string, namespace: string) => {
   const path = namespacePath(accountId, namespace);
+  const repos = await cloudflareOrNone<Repo[]>(token, "GET", `${path}/repos?limit=1`);
+  if (repos === undefined && await getNamespace(token, accountId, namespace) === undefined) return;
+  if (!Array.isArray(repos)) throw new Error(`Invalid Artifacts repo list for ${namespace}.`);
+  if (repos.length) throw new CloudflareApiError(409, `The Artifacts namespace ${namespace} still contains repositories.`);
+  return path;
+};
+
+/** Artifacts deletes repos asynchronously. Only the namespace resource waits for propagation. */
+export const deleteNamespace = async (token: string, accountId: string, namespace: string) => {
   for (let attempt = 1; ; attempt++) {
     try {
-      const repos = await cloudflareOrNone<Repo[]>(token, "GET", `${path}/repos?limit=1`);
-      if (repos === undefined && await getNamespace(token, accountId, namespace) === undefined) return;
-      if (!Array.isArray(repos)) throw new Error(`Invalid Artifacts repo list for ${namespace}.`);
-      if (repos.length) throw new CloudflareApiError(409, `The Artifacts namespace ${namespace} still contains repositories.`);
-      await onEmpty?.(path);
+      const path = await checkEmptyNamespace(token, accountId, namespace);
+      if (path) await cloudflareOrNone(token, "DELETE", path);
       return;
     } catch (error) {
       if (!(error instanceof CloudflareApiError) || error.status !== 409 || attempt === 30) throw error;
@@ -30,9 +34,6 @@ export const waitForEmptyNamespace = async (
     }
   }
 };
-
-export const deleteNamespace = (token: string, accountId: string, namespace: string) =>
-  waitForEmptyNamespace(token, accountId, namespace, (path) => cloudflareOrNone(token, "DELETE", path));
 
 export const getRepo = (token: string, accountId: string, namespace: string, name: string) =>
   cloudflareOrNone<Repo>(token, "GET", `${namespacePath(accountId, namespace)}/repos/${encodeURIComponent(name)}`);

@@ -18,10 +18,8 @@ export const readGraph = async (runtime: NodeDurableRuntime, target: Target, rep
     if (record.provider !== provider || params.AccountId !== target.accountId || params.Namespace !== target.namespace ||
       params.Repo !== repo.toLowerCase() || typeof worker !== "string" || typeof container !== "string" ||
       typeof owner !== "string" || !/^factory-[0-9a-f]{32}$/.test(owner) || !kind || id !== `${kind}:${worker}` ||
-      record.kind || record.retired?.length) throw new Error(`Unexpected outpost state at ${id}.`);
-    const parents = kind === "artifact" ? [] : [`artifact:${worker}`];
-    if (kind === "build") parents.push(`outpost:${worker}`);
-    if (parents.length !== record.dependsOn?.length || parents.some((parent) => !ids.has(parent) || !record.dependsOn?.includes(parent))) {
+      record.retired?.length) throw new Error(`Unexpected outpost state at ${id}.`);
+    if ((kind !== "artifact" && !ids.has(`artifact:${worker}`)) || (kind === "build" && !ids.has(`outpost:${worker}`))) {
       throw new Error(`Incomplete outpost graph at ${id}. Restore the outpost store.`);
     }
     const unit: Unit = graph.get(worker) ?? { worker, container, owner };
@@ -40,5 +38,5 @@ export const readGraph = async (runtime: NodeDurableRuntime, target: Target, rep
 };
 
 const fields: Record<string, keyof Identity> = {
-  RepoId: "repoId", Tag: "tag", Trigger: "trigger", ApplicationId: "appId", NamespaceId: "namespaceId",
+  RepoId: "repoId", Tag: "tag", Trigger: "trigger",
 };

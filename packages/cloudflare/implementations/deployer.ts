@@ -15,6 +15,7 @@ import { kvJson } from "@notation/cloudflare/kv";
 import {
   $durableObject,
   addBindings,
+  isWorkerGroup,
   json,
   type Worker,
   worker,
@@ -290,9 +291,11 @@ export class Deployer
     outposts.dependOn(settings.value);
     outposts.dependOn(this.namespace);
     router.sync.dependOn(outposts);
-    // worker() declares its Container application after the bindings have been evaluated.
+    // Notation creates the Worker group after evaluating its bindings.
     onEvaluationEnd(() => {
-      const application = getActiveResourceCollection()?.graph.resources.find((r) => r.id === `container:${deploymentId}`);
+      const groups = getActiveResourceCollection()?.graph.resourceGroups ?? [];
+      const application = groups.filter(isWorkerGroup).flatMap((group) => group.containers)
+        .find((container) => container.namespaceId === deploymentId)?.application;
       if (!application) throw new Error(`Missing deployment Container for ${id}.`);
       outposts.dependOn(application);
     });

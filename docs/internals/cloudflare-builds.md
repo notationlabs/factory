@@ -54,15 +54,23 @@ Repository Dockerfiles only need project toolchains because `factoryLayers` appe
 
 The Artifact resource owns the named Git repo. The Worker resource can upload a 503 placeholder once, while the first build is pending. The Build resource links the verified repo and Worker to a Workers Builds trigger for `main`. Only Workers Builds runs `npx wrangler deploy` to publish the live Worker and application.
 
+The private Container reads fresh credentials for each request and runs the deployment in a Node worker thread. After four minutes the server stops the thread before admitting another deployment. The caller retries a busy response with backoff. A timeout can follow a successful write, so the next sync checks what Cloudflare accepted.
+
 Before a force push, Node records its commit, timestamp, nonce, prior head and target in `BuildWatch` through the private `builds.factory` outbound handler. If a response is lost, the next sync checks `refs/heads/main`. It can reproduce an unpushed commit or finish the handoff for a commit already on the server. A different remote head stops the operation.
 
 The first push precedes trigger creation, so the deployer starts its build explicitly. It records the time and prior build IDs before the request. After a lost response it looks for one new matching build. It stops if it cannot identify one safely. Later pushes start builds automatically.
 
 `BuildWatch` commits the watch, current hash and alarm together. It polls every 30 seconds for up to two hours and signs progress and terminal reports to `/builds`. The watch follows an explicit build UUID or the pushed commit. After a failure or termination it waits two minutes and retries once if the same source is still current. Terminal failure clears only that attempt's hash. A new attempt gets a fresh commit even for identical files.
 
+The router uses a separate `RepoSync` object for each container to write the build log and code host check in order. The router acknowledges the Artifacts commit only after it records the build. If a container finishes while the deployer is still starting another container, the router keeps the result instead of posting `queued` again.
+
 ## Cleanup and idle sleep
 
-The deployer verifies the account, deterministic name, Artifacts identity, Worker tag and bindings, trigger and Container application before deletion. A built Worker's exact application must point at its `OUTPOSTS` Durable Object namespace. A pending first build must still have Factory's placeholder and no application. Conflicting evidence or an active build stops cleanup.
+The deployer records the Artifacts repo ID, the reserved Worker tag before uploading the placeholder, and the trigger UUID before requesting a build. Wrangler can publish the Worker before creating its application. Factory records the `OUTPOSTS` namespace and the application ID as each becomes visible. Removal never claims a newly discovered application. It checks the saved IDs, the serving Worker's bindings and the linked trigger before deleting anything.
+
+An unresolved retry blocks new pushes and deletion even after the normal watch timeout. If Cloudflare's history leaves the outcome unclear, [confirm the operation from the hub](../core/cloudflare.md#recovering-an-interrupted-build).
+
+For a blocked repo removal, `RepoSync` records the error in the deploy log and retries up to 12 times. The wait starts at 30 seconds and doubles up to 15 minutes. Other repos can deploy during that wait. Before removal, the router checks the allow list and skips deletion if the hub can read and serve the repo again.
 
 Removing a container drops its build trigger, application, Worker, Artifacts repo and build records. Removing a repo runs Notation's destroy workflow. Hub teardown drains the index one repo per signed request, keeping the state Worker, deployment Container, vault and namespace available. A failed destroy keeps the repo indexed. The namespace must be empty before it can be removed.
 

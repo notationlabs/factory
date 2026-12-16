@@ -1,15 +1,44 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { createResourceRegistry, NodeDurableRuntime, runHoldingDeployment } from "@notation/core";
 import { collectResourceGraph, defineResource } from "@notation/resource";
 import * as v from "valibot";
 import { OutpostWorkers } from "../resources/outpost-workers.ts";
 import { deleteNamespace } from "./deployment/artifacts.ts";
-import { runLifecycle, signLifecycle, verifyLifecycle } from "./outpost-workers.ts";
+import { type LifecycleRequest, repairOutpost, runLifecycle, signLifecycle, verifyLifecycle } from "./outpost-workers.ts";
 
 const url = "https://router.example";
 const key = "test-sync-key";
 const prefix = "hub--dev--outpost";
+
+test("the router only forwards a signed repair for the exact repo and resource IDs", async (t) => {
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier !== "cloudflare:workers") return next(specifier, context);
+      return { shortCircuit: true, url: "data:text/javascript,export class DurableObject {} export class WorkerEntrypoint {}" };
+    },
+  });
+  const { default: router } = await import("../workers/router.ts").finally(() => hooks.deregister());
+  const calls: LifecycleRequest[] = [];
+  const env = {
+    FACTORY_SYNC_KEY: { get: async () => key },
+    FACTORY_DEPLOYER: { outpostLifecycle: async (request: LifecycleRequest) => {
+      calls.push(request);
+      return { done: true };
+    } },
+  } as unknown as Parameters<typeof router.fetch>[1];
+  const send = (request: Request) => router.fetch(request, env, { waitUntil() {} });
+  t.mock.method(globalThis, "fetch", async (endpoint: URL, init: RequestInit) => {
+    const changed = JSON.parse(String(init.body));
+    changed.repair.repoId = "replacement";
+    assert.equal((await send(new Request(endpoint, { ...init, body: JSON.stringify(changed) }))).status, 403);
+    return send(new Request(endpoint, init));
+  });
+  await repairOutpost(url, key, prefix, { kind: "repo", repo: "owner/repo", worker: "worker", container: "dev", repoId: "original" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.action, "repair");
+});
 
 test("namespace cleanup waits for asynchronous repo deletion and never removes an untracked repo", async (t) => {
   const calls: string[] = [];

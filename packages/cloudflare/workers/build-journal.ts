@@ -51,16 +51,74 @@ export class BuildJournal {
 
   async failed(build: WatchedBuild) {
     if (!await this.current(build)) return;
-    await this.storage.put(key(build.worker), { hash: "", commit: build.commit });
+    const { queued: _, ...receipt } = await this.read(build.worker) ?? { hash: "" };
+    await this.storage.put(key(build.worker), { ...receipt, hash: "", commit: build.commit });
     await this.kv.delete(sourceKey(build.worker));
+  }
+
+  async complete(build: Stored) {
+    await this.handle({ op: "reported", worker: build.worker, commit: build.commit });
+  }
+
+  async beginRetry(build: Stored) {
+    if (!await this.current(build) || !await this.storage.get(watchKey(build))) return false;
+    const pins = (await this.read(build.worker))?.pins;
+    if (pins && (pins.repoId !== build.repoId || pins.tag !== build.tag || pins.trigger !== build.trigger)) {
+      throw new Error(`The retry target for ${build.worker} changed.`);
+    }
+    await this.storage.put(watchKey(build), build);
+    return true;
   }
 
   async handle(operation: JournalOperation): Promise<Receipt> {
     const worker = "worker" in operation ? operation.worker :
       operation.op === "reserve" ? operation.intent.worker : operation.build.worker;
     const record = key(worker);
-    const receipt = await this.read(worker) ?? { hash: "" };
+    const existing = await this.read(worker);
+    const receipt = existing ?? { hash: "" };
+    if (["reserve", "deleting", "forget"].includes(operation.op)) {
+      const watches = await this.storage.list({ prefix: `${worker}/` });
+      if ([...watches.values()].some((watch) => (watch as Stored).starting)) {
+        throw new Error(`A retry for ${worker} has not finished starting.`);
+      }
+    }
     switch (operation.op) {
+      case "pin": {
+        const pins = { ...receipt.pins };
+        for (const [name, value] of Object.entries(operation.pins)) {
+          if (value === undefined) continue;
+          const old = pins[name as keyof typeof pins];
+          if (!value || (old && old !== value)) throw new Error(`Conflicting ${name} for ${worker}.`);
+          Object.assign(pins, { [name]: value });
+        }
+        const next = { ...receipt, pins, creating: operation.creating };
+        if (operation.imported !== undefined && receipt.imported === undefined) {
+          next.imported = operation.imported;
+          if (!existing) next.hash = operation.imported;
+        }
+        await this.storage.put(record, next);
+        return next;
+      }
+      case "cancelRetry": {
+        const name = `${worker}/${operation.commit}`;
+        const watch = await this.storage.get(name) as Stored | undefined;
+        if (!watch?.starting || watch.trigger !== operation.trigger || watch.repoId !== operation.repoId ||
+          watch.tag !== operation.tag || Date.now() - watch.starting.since < 300_000 ||
+          operation.builds.some((id) => !watch.starting!.before.includes(id))) {
+          throw new Error(`Cannot rule out a retry for ${worker}.`);
+        }
+        // The next poll reports the original failure without issuing another POST.
+        const { starting, retryAt, ...rest } = watch;
+        await this.storage.put(name, { ...rest, retried: true });
+        return receipt;
+      }
+      case "cancel": {
+        if (receipt.pending?.commit !== operation.commit) throw new Error(`Unexpected start for ${worker}.`);
+        const { pending, queued, ...rest } = receipt;
+        const next = { ...rest, hash: "", commit: pending.commit };
+        await this.storage.put(record, next);
+        return next;
+      }
       case "read":
         return receipt;
       case "reserve": {
@@ -75,7 +133,9 @@ export class BuildJournal {
         if (receipt.deleting || receipt.pending?.commit !== build.commit || receipt.pending.hash !== build.hash) {
           throw new Error(`Unexpected build receipt for ${worker}.`);
         }
-        const next = { hash: build.hash, commit: build.commit, queued: build };
+        if (receipt.pins?.trigger && receipt.pins.trigger !== build.trigger) throw new Error(`Unexpected trigger for ${worker}.`);
+        const { pending: _, ...rest } = receipt;
+        const next = { ...rest, hash: build.hash, commit: build.commit, queued: build };
         const alarm = await this.storage.getAlarm();
         // The watch, source and alarm must commit in the same storage transaction.
         await Promise.all([

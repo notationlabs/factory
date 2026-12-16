@@ -9,10 +9,18 @@ export type Target = {
 
 export type Outpost = { worker: string; container: string };
 export type Source = Outpost & { hash: string; files: Record<string, string>; executables: string[] };
+export type Pins = { repoId?: string; tag?: string; trigger?: string; appId?: string; namespaceId?: string };
+export type Repair = Outpost & { repo: string; repoId: string } & (
+  | { kind: "repo" }
+  | { kind: "trigger" | "not-started" | "retry-not-started"; tag: string; trigger: string; commit: string }
+  | { kind: "started"; tag: string; trigger: string; commit: string; build: string }
+  | { kind: "application"; tag: string; trigger: string; appId: string; namespaceId: string }
+);
 
 export type Deployment = { repo: string; target: Target; tracked?: Outpost[] } & (
   | { action: "adopt"; inventory: (Outpost & { hash: string })[] }
   | { action: "deploy"; sources: Source[]; ref: string }
+  | { action: "repair"; repair: Repair }
   | { action: "destroy" }
 );
 
@@ -39,6 +47,9 @@ export type Intent = WatchedBuild & {
 
 export type Receipt = {
   hash: string;
+  pins?: Pins;
+  creating?: "repo" | "worker" | "trigger";
+  imported?: string;
   commit?: string;
   pending?: Intent;
   queued?: WatchedBuild;
@@ -46,6 +57,9 @@ export type Receipt = {
 };
 
 export type JournalOperation =
+  | { op: "pin"; worker: string; pins: Pins; creating?: Receipt["creating"]; imported?: string }
+  | { op: "cancel"; worker: string; commit: string }
+  | { op: "cancelRetry"; worker: string; commit: string; tag: string; trigger: string; repoId: string; builds: string[] }
   | { op: "read" | "forget" | "deleting"; worker: string }
   | { op: "reserve"; intent: Intent }
   | { op: "accept"; build: WatchedBuild }

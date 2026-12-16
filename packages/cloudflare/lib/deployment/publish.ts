@@ -1,4 +1,5 @@
 import { buildsFor, createTrigger, recoverStart, startBuild } from "./builds.ts";
+import { CloudflareApiError } from "./cloudflare-api.ts";
 import type { Intent, Journal, Source, Target, WatchedBuild } from "./protocol.ts";
 import type { GitRemote } from "./source-commit.ts";
 
@@ -28,7 +29,9 @@ export const publish = async (params: Publish) => {
   const finish = async (intent: Intent) => {
     if (!trigger) {
       if (!intent.manual || intent.starting) throw new Error(`The trigger for ${worker} disappeared.`);
+      await journal({ op: "pin", worker, pins: {}, creating: "trigger" });
       trigger = await createTrigger(token, target, worker, tag, repoId);
+      await journal({ op: "pin", worker, pins: { trigger } });
     }
     const build: WatchedBuild = {
       worker, container, tag, repoId, trigger, repo: intent.repo, ref: intent.ref, commit: intent.commit, hash: intent.hash,
@@ -39,9 +42,16 @@ export const publish = async (params: Publish) => {
         build.build = recoverStart(await list(), intent.starting, trigger, intent.commit);
       } else {
         const starting = { before: (await list()).map((b) => b.build_uuid), since: Date.now() };
-        await journal({ op: "reserve", intent: { ...intent, starting } });
-        build.build = await startBuild(token, target.accountId, trigger, intent.commit) ??
-          recoverStart(await list(), starting, trigger, intent.commit);
+        await journal({ op: "reserve", intent: { ...intent, trigger, starting } });
+        try {
+          build.build = await startBuild(token, target.accountId, trigger, intent.commit);
+        } catch (error) {
+          if (error instanceof CloudflareApiError && [400, 401, 403, 404, 422].includes(error.status)) {
+            await journal({ op: "reserve", intent: { ...intent, trigger } });
+          }
+          throw error;
+        }
+        build.build ??= recoverStart(await list(), starting, trigger, intent.commit);
       }
     }
     await journal({ op: "accept", build });
@@ -55,7 +65,9 @@ export const publish = async (params: Publish) => {
       pending.repo.toLowerCase() !== repo.toLowerCase() || (pending.trigger && pending.trigger !== trigger)) {
       throw new Error(`The interrupted build for ${worker} belongs to a different deployment.`);
     }
-    if (head === pending.commit) {
+    if (head === pending.commit && pending.manual && !pending.starting && pending.hash !== hash) {
+      await journal({ op: "cancel", worker, commit: pending.commit });
+    } else if (head === pending.commit) {
       const id = await finish(pending);
       if (pending.hash === hash) return id;
     } else if (pending.starting || head !== pending.previous) {

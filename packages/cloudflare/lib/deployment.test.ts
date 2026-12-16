@@ -1,16 +1,21 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { NodeDurableRuntime } from "@notation/core";
 import { isNameSafe } from "@notation/core/config";
 import { type BuildReport, signBuildReport } from "@notation/factory/router";
+import { sources } from "@notation/std/stateless";
+import { rolldown } from "rolldown";
 import { BuildJournal, type Stored } from "../workers/build-journal.ts";
 import { BuildReports } from "../workers/build-reports.ts";
 import type { KVNamespace } from "../workers/types.ts";
 import { deploymentScope, reconcile } from "./deployment/deploy.ts";
-import { type Deployment, type Journal, outpostWorkerName, type Source, sourceHash } from "./deployment/protocol.ts";
+import { type Deployment, type Journal, outpostWorkerName, type Repair, type Source, sourceHash } from "./deployment/protocol.ts";
 import { commitSource, type GitRemote } from "./deployment/source-commit.ts";
 import type { Build } from "./deployment/builds.ts";
 
@@ -31,7 +36,7 @@ const source = async (container = "dev", text = "confidential-source-text") => {
   return { worker, container, files, executables: [], hash: await sourceHash(files, []) };
 };
 
-const fixture = async (t: TestContext) => {
+const fixture = async (t: TestContext, state?: { url: string; token: InstanceType<typeof sources.Env>["credentials"]["value"] }) => {
   const directory = mkdtempSync(join(tmpdir(), "factory-test-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const databasePath = join(directory, "state.db");
@@ -121,7 +126,7 @@ const fixture = async (t: TestContext) => {
     if (path === `/workers/scripts/${worker}/deployments`) {
       return ok({ deployments: [{ versions: [{ version_id: "serving", percentage: live.split ? 50 : 100 }] }] });
     }
-    if (path === `/workers/scripts/${worker}/versions/serving`) return ok({ resources: { bindings: live.built ? bindings : [] } });
+    if (path === `/workers/scripts/${worker}/versions/serving`) return ok({ resources: live.built ? { bindings } : {} });
     if (path === `/workers/scripts/${worker}`) {
       if (method === "GET") return new Response('export default { fetch: () => new Response("building", { status: 503 }) };');
       if (method === "DELETE") live.worker = false;
@@ -130,11 +135,13 @@ const fixture = async (t: TestContext) => {
         assert.equal(await ((init.body as FormData).get("placeholder.js") as Blob).text(),
           'export default { fetch: () => new Response("building", { status: 503 }) };');
         live.worker = true;
+        interrupt("after placeholder");
       }
       return ok({ tag: live.tag });
     }
     if (path === "/artifacts/namespaces/hub-namespace/repos" && method === "POST") {
       live.repo = true;
+      interrupt("after repo");
       return ok(artifact);
     }
     if (path === `/artifacts/namespaces/hub-namespace/repos/${worker}`) {
@@ -149,6 +156,11 @@ const fixture = async (t: TestContext) => {
     if (path === "/builds/workers/tag/triggers") return ok(live.trigger ? [trigger] : []);
     if (path === "/builds/workers/tag/builds") return ok(builds);
     if (path === "/builds/triggers/trigger/builds" && method === "POST") {
+      interrupt("before start");
+      if (live.interrupt === "reject") {
+        live.interrupt = "";
+        return Response.json({ success: false }, { status: 403 });
+      }
       const build: Build = {
         build_uuid: `build-${builds.length}`, created_on: new Date().toISOString(),
         status: "stopped", build_outcome: "success",
@@ -166,7 +178,8 @@ const fixture = async (t: TestContext) => {
   });
   const run = async (job: Deployment) => {
     const deployment = await deploymentScope(target, job.repo);
-    const runtime = new NodeDurableRuntime({ databasePath, deployment });
+    const runtime = state ? await NodeDurableRuntime.open({ deployment: { ...deployment, state } }) :
+      new NodeDurableRuntime({ databasePath, deployment });
     const call: Journal = async (op) => {
       if (op.op === "accept") interrupt("before watch");
       const result = await journal.handle(op);
@@ -187,8 +200,63 @@ const fixture = async (t: TestContext) => {
     await journal.adopt(worker, hash);
     return result;
   };
-  return { events, live, existing, adopt, deploy, destroy, run, journal, values, unit, databasePath, alarm: () => alarm, reports, poller };
+  const repair = (kind: Repair["kind"], commit = live.head!, repoId = artifact.id) => {
+    const unit = { repo, repoId, worker, container: "dev" };
+    const linked = { ...unit, tag: live.tag, trigger: trigger.trigger_uuid };
+    const repair: Repair = kind === "repo" ? { kind, ...unit } :
+      kind === "application" ? { kind, ...linked, appId: app.id, namespaceId: "do" } :
+      kind === "started" ? { kind, ...linked, commit, build: "build-0" } : { kind, ...linked, commit };
+    return run({ action: "repair", repo, target, repair });
+  };
+  return { events, live, existing, adopt, deploy, destroy, run, repair, journal, values, unit, databasePath, alarm: () => alarm, reports, poller };
 };
+
+test("fresh Node runtimes share an authenticated outpost deployment on local workerd", { timeout: 30_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "factory-state-"));
+  const ca = getCACertificates();
+  t.after(() => {
+    setDefaultCACertificates(ca);
+    rmSync(directory, { recursive: true, force: true });
+  });
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
+    "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "key.pem", "-out", "cert.pem"], { cwd: directory, stdio: "ignore" });
+  const httpsCert = readFileSync(join(directory, "cert.pem"), "utf8");
+  setDefaultCACertificates([...ca, httpsCert]);
+  const bundle = await rolldown({
+    input: join(import.meta.dirname, "../workers/outpost-state.ts"), platform: "neutral", tsconfig: false,
+    external: [/^cloudflare:/, /^node:/], resolve: { conditionNames: ["workerd", "worker", "import", "default"] },
+  });
+  const { output } = await bundle.generate({ format: "esm", codeSplitting: false });
+  await bundle.close();
+  const { Miniflare, convertV4MiniflareOptions } = createRequire(import.meta.resolve("wrangler"))("miniflare");
+  const token = crypto.randomUUID();
+  const store = new Miniflare(convertV4MiniflareOptions({
+    name: "state", host: "127.0.0.1", port: 0, cf: false, https: true, httpsCert,
+    httpsKey: readFileSync(join(directory, "key.pem"), "utf8"), modulesRoot: directory,
+    modules: [
+      { type: "ESModule", path: join(directory, "entry.mjs"), contents: `import state, {OutpostState} from './state.mjs';
+        export {OutpostState}; export default {fetch(request, env) {
+          return state.fetch(request, {STATE_DO:env.STATE_DO, STATE_TOKEN:{get:async()=>env.TEST_TOKEN}});
+        }}` },
+      { type: "ESModule", path: join(directory, "state.mjs"), contents: output[0].code },
+    ],
+    compatibilityDate: target.compatibilityDate, compatibilityFlags: ["nodejs_compat"], bindings: { TEST_TOKEN: token },
+    durableObjects: { STATE_DO: { className: "OutpostState", useSQLite: true } },
+  }));
+  t.after(() => store.dispose());
+  const url = (await store.ready).origin;
+  assert.equal((await fetch(url, { headers: { Authorization: "Bearer wrong" } })).status, 401);
+  const key = `FACTORY_TEST_${crypto.randomUUID().replaceAll("-", "")}`;
+  process.env[key] = token;
+  t.after(() => { delete process.env[key]; });
+  const f = await fixture(t, { url, token: new sources.Env("state-token", { config: { key } }).credentials.value });
+  f.existing();
+  assert.equal((await f.adopt()).state.length, 3);
+  assert.deepEqual((await f.deploy()).started, []);
+  assert.deepEqual(f.events, []);
+  assert.deepEqual((await f.destroy()).state, []);
+  assert.equal(f.live.repo, false);
+});
 
 test("the deployment scope is name-safe, case-insensitive and isolated by hub and repo", async () => {
   const scope = await deploymentScope(target, repo);
@@ -235,13 +303,17 @@ test("first-sync removal imports without source and deletes only the verified gr
   ]);
 });
 
-for (const where of ["before push", "after push", "after trigger", "after start", "before watch", "after watch"]) {
+for (const where of ["after placeholder", "before push", "after push", "after trigger", "reject", "after start", "before watch", "after watch"]) {
   test(`the next deployment recovers an interruption ${where} without a second publication`, async (t) => {
     const f = await fixture(t);
     f.live.interrupt = where;
     await assert.rejects(f.deploy());
     const before = await f.journal.read(f.unit.worker);
     if (where !== "after watch") assert.equal(before?.hash, "");
+    if (where === "after trigger") {
+      await assert.rejects(f.deploy(), /Untracked/);
+      await f.repair("trigger");
+    }
     const { started } = await f.deploy();
     assert.equal(started.length, 1);
     assert.equal(started[0]!.commit, f.live.head);
@@ -302,6 +374,9 @@ test("a placeholder with a pending legacy watch is adopted without pushing or re
   assert.deepEqual(f.values.get(key), pending);
   assert.deepEqual(f.events, []);
   f.live.built = f.live.app = true;
+  await assert.rejects(f.deploy([]), /record its application/);
+  assert.deepEqual(f.events, []);
+  await f.deploy();
   await f.deploy([]);
   assert.equal(f.events[1], "DELETE /containers/applications/app");
   assert.equal(f.values.size, 0);
@@ -408,4 +483,171 @@ test("ambiguous manual start results do not cause a duplicate start or a false a
   await assert.rejects(f.deploy());
   assert.equal(f.events.filter((e) => e === "POST /builds/triggers/trigger/builds").length, 1);
   assert.equal((await f.journal.read(f.unit.worker))?.hash, "");
+  await assert.rejects(f.repair("not-started"), /Cannot rule out/);
+  await f.repair("started");
+  assert.equal((await f.deploy()).started[0]?.build, "build-0");
 });
+
+for (const where of ["after start", "before watch", "after watch"]) {
+  test(`a replacement trigger ${where} cannot be imported or deleted`, async (t) => {
+    const f = await fixture(t);
+    f.live.interrupt = where;
+    await assert.rejects(f.deploy());
+    f.live.triggerRecord.trigger_uuid = "replacement";
+    const count = f.events.length;
+    await assert.rejects(f.deploy(), /trigger ID differs/);
+    await assert.rejects(f.destroy(), /trigger ID differs/);
+    assert.equal(f.events.length, count);
+  });
+}
+
+for (const adopted of [true, false]) {
+  test(`a ${adopted ? "legacy" : "new"} placeholder retains its first application ID across source changes`, async (t) => {
+    const f = await fixture(t);
+    if (adopted) {
+      f.existing();
+      f.live.app = f.live.built = false;
+      await f.adopt();
+    } else await f.deploy();
+    f.live.app = f.live.built = true;
+    await f.deploy();
+    await f.deploy([await source("dev", "changed")]);
+    f.live.appRecord.id = "replacement";
+    await assert.rejects(f.destroy(), /ambiguous/);
+    f.live.app = false;
+    await assert.rejects(f.deploy(), /missing/);
+    assert.ok(!f.events.some((event) => event.startsWith("DELETE")));
+  });
+}
+
+test("a failed first image can be corrected or removed without an application", async (t) => {
+  const f = await fixture(t);
+  const first = (await f.deploy()).started[0]!;
+  f.live.built = true;
+  await f.journal.failed(first);
+  const next = (await f.deploy([await source("dev", "fix")])).started[0]!;
+  assert.notEqual(next.commit, first.commit);
+  assert.equal((await f.journal.read(first.worker))?.pins?.namespaceId, "do");
+  assert.deepEqual((await f.destroy()).state, []);
+});
+
+test("a partial legacy build survives re-import after its source hash disappears", async (t) => {
+  const f = await fixture(t);
+  f.existing();
+  f.live.app = false;
+  await f.adopt();
+  await f.adopt("");
+  assert.deepEqual(f.events, []);
+  assert.deepEqual((await f.destroy()).state, []);
+});
+
+test("an interrupted empty repo needs explicit confirmation of its exact ID", async (t) => {
+  const f = await fixture(t);
+  f.live.interrupt = "after repo";
+  await assert.rejects(f.deploy());
+  await assert.rejects(f.deploy(), /Untracked/);
+  await assert.rejects(f.repair("repo", "", "different"), /repo ID/);
+  await f.repair("repo");
+  await assert.rejects(f.repair("repo"));
+  assert.equal((await f.deploy()).started.length, 1);
+  assert.equal(f.events.filter((event) => event.endsWith("/repos")).length, 1);
+});
+
+test("a superseded push never starts a manual build or watch for the old commit", async (t) => {
+  const f = await fixture(t);
+  f.live.interrupt = "after push";
+  await assert.rejects(f.deploy());
+  const old = f.live.head;
+  const next = (await f.deploy([await source("dev", "fix")])).started[0]!;
+  assert.notEqual(next.commit, old);
+  assert.equal(f.values.has(`${next.worker}/${old}`), false);
+  assert.equal(f.live.builds.length, 1);
+});
+
+test("only a verified, unstarted commit can be released for another deployment", async (t) => {
+  const f = await fixture(t);
+  f.live.interrupt = "before start";
+  await assert.rejects(f.deploy());
+  await assert.rejects(f.deploy(), /unique/);
+  await assert.rejects(f.destroy(), /unique/);
+  await assert.rejects(f.repair("not-started", "other"));
+  await f.repair("not-started");
+  await assert.rejects(f.repair("not-started"));
+  const old = f.live.head;
+  assert.notEqual((await f.deploy()).started[0]!.commit, old);
+});
+
+test("a delayed start with no response blocks both cleanup and a new push", async (t) => {
+  const f = await fixture(t);
+  const build = (await f.deploy()).started[0]!;
+  f.live.builds[0]!.build_outcome = "fail";
+  await f.poller.alarm();
+  let now = Date.now() + 120_001;
+  t.mock.method(Date, "now", () => now);
+  f.live.interrupt = "before start";
+  await f.poller.alarm();
+  await assert.rejects(f.destroy(), /retry/);
+  await assert.rejects(f.deploy([await source("dev", "fix")]), /retry/);
+  assert.equal(f.live.head, build.commit);
+  assert.ok(!f.events.some((event) => event.startsWith("DELETE")));
+  await assert.rejects(f.repair("retry-not-started"));
+  now += 300_001;
+  await f.repair("retry-not-started");
+  await f.poller.alarm();
+  assert.equal(f.reports.at(-1)?.report.state, "failure");
+  assert.deepEqual((await f.destroy()).state, []);
+});
+
+test("success before the deployment reply prevents a stale queued acknowledgement", async (t) => {
+  const f = await fixture(t);
+  await f.deploy();
+  f.live.built = f.live.app = true;
+  await f.poller.alarm();
+  assert.equal(f.reports.at(-1)?.report.state, "success");
+  assert.equal((await f.journal.read(f.unit.worker))?.pins?.appId, "app");
+  assert.deepEqual((await f.deploy()).started, []);
+});
+
+test("an operator can verify a first application when removal precedes the build report", async (t) => {
+  const f = await fixture(t);
+  await f.deploy();
+  f.live.built = f.live.app = true;
+  await assert.rejects(f.destroy(), /record its application/);
+  await f.repair("application");
+  await assert.rejects(f.repair("application"));
+  assert.deepEqual((await f.destroy()).state, []);
+});
+
+test("a second container failing during creation preserves the first container's unacknowledged build", async (t) => {
+  const f = await fixture(t);
+  const second = await source("other");
+  const first = (await f.deploy()).started[0]!;
+  const request = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url.endsWith(second.worker)) return Response.json({ success: false }, { status: 404 });
+    if (init.method === "POST" && url.endsWith("/repos")) throw new Error("Second repo unavailable");
+    return request(url, init);
+  });
+  await assert.rejects(f.deploy([f.unit, second]), /Second repo unavailable/);
+  assert.deepEqual((await f.deploy()).started, [first]);
+  assert.equal(f.live.builds.length, 1);
+});
+
+for (const point of ["after repo", "after placeholder", "after push", "reject", "after start", "after watch"]) {
+  test(`removal resumes directly ${point} without publishing`, async (t) => {
+    const f = await fixture(t);
+    f.live.interrupt = point;
+    await assert.rejects(f.deploy());
+    const { worker, container } = f.unit;
+    const remove = () => f.run({ action: "destroy", repo, target, tracked: [{ worker, container }] });
+    if (point === "after repo") {
+      await assert.rejects(remove(), /Untracked/);
+      await f.repair("repo");
+    }
+    const count = f.events.length;
+    assert.deepEqual((await remove()).state, []);
+    assert.ok(f.events.slice(count).every((event) => event.startsWith("DELETE")));
+    assert.equal(f.live.worker || f.live.repo || f.live.trigger, false);
+    assert.equal(f.values.size, 0);
+  });
+}

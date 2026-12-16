@@ -53,6 +53,43 @@ When upgrading an existing hub, keep the app, stage and hub state intact. Use `s
 
 If a check fails, keep the hub, vault and state store intact. Compare the recorded IDs with the live repo, trigger, Worker bindings and application. Restore the original bindings or permissions and rerun the interrupted operation. For a lost build response, check the Worker build history and Artifacts `main` before syncing again. If the running deployer or its token is unavailable, repair the hub with its original state before attempting teardown. A hub from before this upgrade needs a successful upgrade before `factory infra down`.
 
+### Recovering an interrupted build
+
+Retry the sync first. Factory can usually recover a lost response from the Artifacts commit and Workers Builds history. If Wrangler published the Worker but failed to create its Container application, push the corrected source. Factory checks the Worker bindings and reuses its Durable Object namespace. If a previously recorded application has disappeared, Factory stops instead.
+
+**Only confirm an operation you can verify independently.** For example, if Cloudflare created a build but Factory found several possible matches, check the Worker tag, linked trigger, Artifacts repo ID and `main` commit against Cloudflare's activity and build history. Use the build UUID from the matching run. A matching Worker name alone does not establish ownership.
+
+Run this from a trusted hub administration script. Supply the router URL, the hub's sync key and the outpost prefix from the same stage. The sync key authorises teardown, so keep it out of repo code and logs.
+
+```ts
+import { repairOutpost } from "@notation/factory-cloudflare";
+
+await repairOutpost(routerUrl, syncKey, prefix, {
+  kind: "started",
+  repo: "acme/api",
+  container: "dev",
+  worker: workerName,
+  repoId: artifactsRepoId,
+  tag: workerTag,
+  trigger: triggerUuid,
+  commit: artifactsCommit,
+  build: buildUuid,
+});
+```
+
+Every repair requires `repo`, `container`, `worker` and `repoId`. Choose the operation that matches the interruption, then rerun the sync or removal.
+
+| `kind` | Additional fields | What to verify |
+| --- | --- | --- |
+| `repo` | None | Factory created this Artifacts repo. It has no `main` commit or Worker yet. |
+| `trigger` | `tag`, `trigger`, `commit` | Factory created this trigger but lost the response before starting the build. |
+| `started` | `tag`, `trigger`, `commit`, `build` | Workers Builds accepted the initial request with this UUID. Factory watches it without starting another build. |
+| `not-started` | `tag`, `trigger`, `commit` | Cloudflare never accepted the initial start. Allow for delayed visibility before confirming. |
+| `retry-not-started` | `tag`, `trigger`, `commit` | Cloudflare never accepted the delayed retry. Wait at least five minutes. Factory reports the original failure. |
+| `application` | `tag`, `trigger`, `appId`, `namespaceId` | The first build created this application before Factory could record its ID. The namespace matches the serving Worker's `OUTPOSTS` binding. |
+
+If you cannot verify the operation, leave it blocked. A repair cannot replace an ID that Factory has already recorded.
+
 ## Authentication and tokens
 
 Deploying and tearing down a Cloudflare hub uses two API tokens alongside your Cloudflare account login.

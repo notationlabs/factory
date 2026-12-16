@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { JournalOperation } from "../lib/deployment/protocol.ts";
 import { BuildJournal } from "./build-journal.ts";
-import { BuildReports } from "./build-reports.ts";
+import { BuildReports, journalQueue } from "./build-reports.ts";
 import { type OutpostsEnv, settingsOf } from "./outposts.ts";
 
 /**
@@ -10,13 +10,14 @@ import { type OutpostsEnv, settingsOf } from "./outposts.ts";
  */
 export class BuildWatch extends DurableObject<OutpostsEnv> {
   #journal = new BuildJournal(this.ctx.storage, this.env.FACTORY_KV);
+  #serialize = journalQueue();
 
   journal(operation: JournalOperation) {
-    return this.#journal.handle(operation);
+    return this.#serialize(() => this.#journal.handle(operation));
   }
 
   adopt(worker: string, hash: string) {
-    return this.#journal.adopt(worker, hash);
+    return this.#serialize(() => this.#journal.adopt(worker, hash));
   }
 
   async alarm() {
@@ -25,6 +26,6 @@ export class BuildWatch extends DurableObject<OutpostsEnv> {
       this.env.CLOUDFLARE_BUILDS_TOKEN.get(),
       this.env.FACTORY_ROOT_KEY.get(),
     ]);
-    await new BuildReports(this.#journal, settings, token, key).alarm();
+    await new BuildReports(this.#journal, settings, token, key, this.#serialize).alarm();
   }
 }

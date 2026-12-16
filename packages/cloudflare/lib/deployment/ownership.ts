@@ -1,9 +1,9 @@
 import { getRepo, type Repo } from "./artifacts.ts";
 import { buildsFor, triggerFor } from "./builds.ts";
 import { cloudflare, cloudflareOrNone } from "./cloudflare-api.ts";
-import { type Outpost, outpostWorkerName, type Target } from "./protocol.ts";
+import { type Journal, type Outpost, outpostWorkerName, type Pins, type Target } from "./protocol.ts";
 
-export type Identity = Outpost & { repoId?: string; tag?: string; trigger?: string; appId?: string; namespaceId?: string };
+export type Identity = Outpost & Pins;
 type Application = { id: string; name: string; durable_objects?: { namespace_id: string } };
 type Binding = {
   name: string;
@@ -57,11 +57,13 @@ const checkPlaceholder = async (token: string, target: Target, worker: string) =
   refuse(worker, "The Worker has no Factory bindings and differs from the placeholder.");
 };
 
-export const createPlaceholder = async (token: string, target: Target, worker: string) => {
+export const createPlaceholder = async (token: string, target: Target, worker: string, journal: Journal) => {
   if (await service(token, target, worker)) refuse(worker, "A Worker already exists.");
   // A script PUT overwrites a namesake. Reserve the name with the create-only API first.
+  await journal({ op: "pin", worker, pins: {}, creating: "worker" });
   const reserved = await cloudflare<{ name: string; id: string }>(token, "POST", `${account(target)}/workers/workers`, { name: worker });
   if (reserved.name !== worker || !reserved.id) refuse(worker, "Cloudflare did not reserve the Worker name.");
+  await journal({ op: "pin", worker, pins: { tag: reserved.id } });
   const form = new FormData();
   form.append("metadata", new Blob([JSON.stringify({
     main_module: "placeholder.js", compatibility_date: target.compatibilityDate,
@@ -108,6 +110,8 @@ const servingBindings = async (token: string, target: Target, worker: string) =>
   const { resources } = await cloudflare<{ resources: { bindings: Binding[] } }>(
     token, "GET", `${path}/versions/${encodeURIComponent(version.version_id)}`,
   );
+  if (resources.bindings === undefined) return [];
+  if (!Array.isArray(resources.bindings)) return refuse(worker, "Invalid Worker bindings.");
   return resources.bindings;
 };
 
@@ -156,8 +160,8 @@ export const inspect = async (token: string, target: Target, repo: string, ident
 export type Observed = Awaited<ReturnType<typeof inspect>>;
 
 export const requireComplete = (worker: string, observed: Observed) => {
-  if (!observed.artifact || !observed.tag || !observed.trigger || (observed.namespaceId && !observed.appId)) {
-    return refuse(worker, "The linked Worker, app, repo or trigger is missing.");
+  if (!observed.artifact || !observed.tag || !observed.trigger) {
+    return refuse(worker, "The linked Worker, repo or trigger is missing.");
   }
   return { ...observed, artifact: observed.artifact, tag: observed.tag, trigger: observed.trigger };
 };
@@ -174,6 +178,7 @@ export const deleteWorker = async (token: string, target: Target, repo: string, 
   if (live.trigger) refuse(identity.worker, "A trigger is still attached.");
   await idle(token, target, identity.worker, live.tag);
   if (live.appId) {
+    if (identity.appId !== live.appId) refuse(identity.worker, "The application ID was never recorded.");
     await cloudflareOrNone(token, "DELETE", `${account(target)}/containers/applications/${encodeURIComponent(live.appId)}`);
   }
   await cloudflareOrNone(token, "DELETE", `${scripts(target, identity.worker)}?force=true`);

@@ -100,8 +100,8 @@ export const recoverStart = (builds: Build[], start: Start, trigger: string, com
     if (start.before.includes(build.build_uuid)) return false;
     if (build.trigger && build.trigger.trigger_uuid !== trigger) return false;
     const meta = build.build_trigger_metadata;
-    if (meta?.commit_hash) return meta.commit_hash === commit;
     if (meta?.branch && meta.branch !== "main") return false;
+    if (meta?.commit_hash) return meta.commit_hash === commit;
     return Date.parse(build.created_on) >= start.since - 1000;
   });
   if (candidates.length !== 1 || !candidates[0]?.build_uuid) {

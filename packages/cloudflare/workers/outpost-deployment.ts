@@ -1,6 +1,7 @@
 import { Container } from "@cloudflare/containers";
 import { type OutpostConfig, outpostKey } from "@notation/factory/router";
-import type { Deployment, JournalOperation, WatchedBuild } from "../lib/deployment/protocol.ts";
+import { sendDeployment } from "../lib/deployment/client.ts";
+import type { Deployment, JournalOperation } from "../lib/deployment/protocol.ts";
 import type { Lifecycle } from "../lib/outpost-workers.ts";
 import type { BuildWatch } from "./build-watch.ts";
 import { filesKey, OutpostIndex } from "./outpost-index.ts";
@@ -58,23 +59,13 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
 
   #run = async (job: Deployment) => {
     await this.startAndWaitForPorts({
-      startOptions: {
-        envVars: {
-          FACTORY_OUTPOST_STATE_URL: this.env.OUTPOST_STATE_URL,
-          FACTORY_OUTPOST_STATE_TOKEN: await this.env.OUTPOST_STATE_TOKEN.get(),
-          CLOUDFLARE_BUILDS_TOKEN: await this.env.CLOUDFLARE_BUILDS_TOKEN.get(),
-        },
-      },
       cancellationOptions: { instanceGetTimeoutMS: 90_000, portReadyTimeoutMS: 90_000 },
     });
-    const response = await this.containerFetch("http://deployer/deployment", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(job),
-    });
-    const body = await response.text();
-    if (!response.ok) throw new Error(`Outpost ${job.action} failed for ${job.repo}. ${body.slice(0, 1500)}`);
-    return JSON.parse(body) as WatchedBuild[];
+    return sendDeployment(job, async () => ({
+      url: this.env.OUTPOST_STATE_URL,
+      stateToken: await this.env.OUTPOST_STATE_TOKEN.get(),
+      buildsToken: await this.env.CLOUDFLARE_BUILDS_TOKEN.get(),
+    }), (request) => this.containerFetch(request));
   };
 
   #seed = (worker: string, hash: string) => watch(this.env).adopt(worker, hash);
@@ -83,9 +74,16 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
     return this.#index.repos();
   }
 
-  step({ action, prefix }: Lifecycle) {
+  step(command: Lifecycle) {
     return this.#serialize(async (target) => {
+      const { action, prefix } = command;
       if (target.prefix !== prefix) throw new Error("The outpost prefix differs from the hub.");
+      if (action === "repair") {
+        const { repair } = command;
+        if (!(await this.#index.repos()).includes(repair.repo.toLowerCase())) throw new Error("Unknown outpost repo.");
+        await this.#run({ action, repo: repair.repo, target, repair });
+        return { done: true };
+      }
       return this.#index.step(action, target, this.#run, this.#seed);
     });
   }
@@ -104,8 +102,7 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
       const builds = await this.#index.deploy({ action: "deploy", repo, target, ref, sources }, this.#run);
       await this.env.FACTORY_KV.put(filesKey(repo), JSON.stringify(files));
       await this.env.FACTORY_KV.put(outpostKey(repo), JSON.stringify(outpost));
-      for (const { worker, commit } of builds) await watch(this.env).journal({ op: "reported", worker, commit });
-      return builds.map((build) => build.container);
+      return builds;
     });
   }
 }

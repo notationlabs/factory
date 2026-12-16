@@ -5,7 +5,7 @@ import { createRepo, deleteRepo, getRepo, repoToken, type Repo } from "./artifac
 import { cloudflareOrNone } from "./cloudflare-api.ts";
 import { buildsFor, recoverStart } from "./builds.ts";
 import {
-  checkName, checkedRepo, createPlaceholder, deleteWorker, type Identity, idle, inspect, requireComplete,
+  checkName, checkedRepo, createPlaceholder, deleteWorker, type Identity, idle, inspect, requireComplete, uploadPlaceholder,
 } from "./ownership.ts";
 import { type Deployment, type Journal, sha256, type Target, type WatchedBuild } from "./protocol.ts";
 import { publish } from "./publish.ts";
@@ -90,7 +90,12 @@ const preflight = async (job: Deployment, services: Services, runtime: NodeDurab
       if (known && known !== value) throw new Error(`Conflicting ${field} for ${worker}.`);
       Object.assign(unit, { [field]: value });
     }
-    const live = await inspect(services.token, target, repo, receipt.deleting ? { ...unit, trigger: undefined } : unit);
+    const reserving = receipt.creating === "worker";
+    const live = await inspect(services.token, target, repo, receipt.deleting ? { ...unit, trigger: undefined } : unit, reserving);
+    if (reserving && live.tag && !live.reserved) {
+      if (live.namespaceId || live.trigger || unit.tag !== live.tag) throw new Error(`Unexpected publication for ${worker}.`);
+      await services.journal({ op: "pin", worker, pins: { tag: live.tag } });
+    }
     const removing = !wanted.has(worker);
     if (live.trigger && unit.trigger && live.trigger !== unit.trigger) throw new Error(`Changed trigger for ${worker}.`);
     if (job.action !== "adopt" && ((live.artifact && !unit.repoId) || (live.tag && !unit.tag) || (live.trigger && !unit.trigger))) {
@@ -140,7 +145,7 @@ const preflight = async (job: Deployment, services: Services, runtime: NodeDurab
             await inspect(services.token, target, repo, unit);
             await cloudflareOrNone(services.token, "DELETE", `/accounts/${target.accountId}/builds/triggers/${encodeURIComponent(live.trigger)}`);
           }
-          if (!saved?.tag && live.tag) await deleteWorker(services.token, target, repo, { ...unit, trigger: undefined });
+          if (!saved?.tag && live.tag) await deleteWorker(services.token, target, repo, { ...unit, trigger: undefined }, reserving);
           if (!saved?.repoId) {
             const remaining = await inspect(services.token, target, repo, { ...unit, trigger: undefined });
             if (remaining.tag) throw new Error(`A Worker still uses ${worker}.`);
@@ -172,7 +177,7 @@ const repair = async (job: Extract<Deployment, { action: "repair" }>, services: 
   const { worker, repoId } = request;
   const { journal, token } = services;
   const saved = await journal({ op: "read", worker });
-  const live = await inspect(token, target, repo, request);
+  const live = await inspect(token, target, repo, request, request.kind === "worker");
   if (saved.deleting || !live.artifact || !repoId || repo !== request.repo) throw new Error(`Invalid repair for ${worker}.`);
   if (request.kind === "application") {
     const { appId, namespaceId, trigger, tag } = request;
@@ -187,6 +192,12 @@ const repair = async (job: Extract<Deployment, { action: "repair" }>, services: 
   if (request.kind === "repo") {
     if (saved.creating !== "repo" || live.tag || head !== null) throw new Error(`Cannot confirm empty repo ${worker}.`);
     await journal({ op: "pin", worker, pins: { repoId } });
+    return;
+  }
+  if (request.kind === "worker") {
+    if (saved.creating !== "worker" || saved.pins?.repoId !== repoId || saved.pins.tag ||
+      !live.reserved || live.tag !== request.tag || head !== null) throw new Error(`Cannot confirm empty Worker ${worker}.`);
+    await journal({ op: "pin", worker, pins: { tag: request.tag }, creating: "worker" });
     return;
   }
   const { tag, trigger, commit } = request;
@@ -277,10 +288,16 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     ...location, RepoId: key, Tag: assigned, ApplicationId: observed, NamespaceId: observed,
   }).defineOperations({
     find: async (params) => {
-      const live = await observe(params);
+      const unit = previous.get(params.Worker)!;
+      const reserving = (await journal({ op: "read", worker: params.Worker })).creating === "worker";
+      const live = await inspect(token, target, repo, unit, reserving);
       if (!live.tag) return missing(params.Worker);
-      if (job.action !== "adopt" && previous.get(params.Worker)?.tag !== live.tag) {
+      if (unit.tag !== live.tag) {
         throw new Error(`Refusing an untracked Worker ${params.Worker}.`);
+      }
+      if (live.reserved) {
+        if (job.action !== "deploy") throw new Error("Only deploy can finish reserving a Worker.");
+        return { Tag: await uploadPlaceholder(token, target, params.Worker, live.tag, journal) };
       }
       return { Tag: live.tag };
     },

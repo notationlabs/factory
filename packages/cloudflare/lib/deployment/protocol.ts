@@ -12,6 +12,7 @@ export type Source = Outpost & { hash: string; files: Record<string, string>; ex
 export type Pins = { repoId?: string; tag?: string; trigger?: string; appId?: string; namespaceId?: string };
 export type Repair = Outpost & { repo: string; repoId: string } & (
   | { kind: "repo" }
+  | { kind: "worker"; tag: string }
   | { kind: "trigger" | "not-started" | "retry-not-started"; tag: string; trigger: string; commit: string }
   | { kind: "started"; tag: string; trigger: string; commit: string; build: string }
   | { kind: "application"; tag: string; trigger: string; appId: string; namespaceId: string }

@@ -66,7 +66,9 @@ The router uses a separate `RepoSync` object for each container to write the bui
 
 ## Cleanup and idle sleep
 
-The deployer records the Artifacts repo ID, the reserved Worker tag before uploading the placeholder, and the trigger UUID before requesting a build. Wrangler can publish the Worker before creating its application. Factory records the `OUTPOSTS` namespace and the application ID as each becomes visible. Removal never claims a newly discovered application. It checks the saved IDs, the serving Worker's bindings and the linked trigger before deleting anything.
+The deployer records the Artifacts repo ID, the reserved Worker tag before uploading the placeholder, and the trigger UUID before requesting a build. If deployment stops between reservation and upload, the next sync verifies the Worker ID and checks that the reservation still has no versions, trigger or application. Removal can delete that reservation by ID without uploading code. If Factory lost the reservation ID, an operator must confirm it first.
+
+Wrangler can publish the Worker before creating its application. Factory records the `OUTPOSTS` namespace and the application ID as each becomes visible. Removal never claims a newly discovered application. It checks the saved IDs, the serving Worker's bindings and the linked trigger before deleting anything.
 
 An unresolved retry blocks new pushes and deletion even after the normal watch timeout. If Cloudflare's history leaves the outcome unclear, [confirm the operation from the hub](../core/cloudflare.md#recovering-an-interrupted-build).
 

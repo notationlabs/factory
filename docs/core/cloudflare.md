@@ -82,6 +82,7 @@ Every repair requires `repo`, `container`, `worker` and `repoId`. Choose the ope
 | `kind` | Additional fields | What to verify |
 | --- | --- | --- |
 | `repo` | None | Factory created this Artifacts repo. It has no `main` commit or Worker yet. |
+| `worker` | `tag` | Factory reserved this exact Worker ID and lost the response. The Worker has no versions, trigger or application, and the repo has no `main` commit. |
 | `trigger` | `tag`, `trigger`, `commit` | Factory created this trigger but lost the response before starting the build. |
 | `started` | `tag`, `trigger`, `commit`, `build` | Workers Builds accepted the initial request with this UUID. Factory watches it without starting another build. |
 | `not-started` | `tag`, `trigger`, `commit` | Cloudflare never accepted the initial start. Allow for delayed visibility before confirming. |

@@ -66,7 +66,7 @@ const fixture = async (t: TestContext, state?: { url: string; token: InstanceTyp
   const builds: Build[] = [];
   const live = {
     repo: false, worker: false, built: false, trigger: false, app: false, tag: "tag", bindings, artifact, appRecord: app, triggerRecord: trigger,
-    head: null as string | null, interrupt: "", builds, split: false, conflict: false,
+    head: null as string | null, interrupt: "", builds, split: false, conflict: false, reserved: false,
   };
   const existing = () => Object.assign(live, { repo: true, worker: true, built: true, trigger: true, app: true, head: "legacy" });
   const values = new Map<string, unknown>();
@@ -120,8 +120,18 @@ const fixture = async (t: TestContext, state?: { url: string; token: InstanceTyp
       return live.worker ? ok({ default_environment: { script: { tag: live.tag } } }) : absent();
     }
     if (path === "/workers/workers" && method === "POST") {
-      if (live.conflict) return Response.json({ success: false }, { status: 409 });
+      if (live.conflict || live.reserved) return Response.json({ success: false }, { status: 409 });
+      live.reserved = true;
+      interrupt("after reservation");
       return ok({ name: worker, id: live.tag });
+    }
+    if (path === `/workers/workers/${worker}`) {
+      return live.reserved || live.worker ? ok({ name: worker, id: live.tag }) : absent();
+    }
+    if (path === "/workers/workers/tag/versions") return ok(live.worker ? [{ id: "serving" }] : []);
+    if (path === "/workers/workers/tag" && method === "DELETE") {
+      live.worker = live.reserved = false;
+      return ok({});
     }
     if (path === `/workers/scripts/${worker}/deployments`) {
       return ok({ deployments: [{ versions: [{ version_id: "serving", percentage: live.split ? 50 : 100 }] }] });
@@ -129,8 +139,9 @@ const fixture = async (t: TestContext, state?: { url: string; token: InstanceTyp
     if (path === `/workers/scripts/${worker}/versions/serving`) return ok({ resources: live.built ? { bindings } : {} });
     if (path === `/workers/scripts/${worker}`) {
       if (method === "GET") return new Response('export default { fetch: () => new Response("building", { status: 503 }) };');
-      if (method === "DELETE") live.worker = false;
       if (method === "PUT") {
+        interrupt("before placeholder");
+        assert.ok(live.reserved);
         assert.equal(live.worker, false, "a live Worker must never be overwritten");
         assert.equal(await ((init.body as FormData).get("placeholder.js") as Blob).text(),
           'export default { fetch: () => new Response("building", { status: 503 }) };');
@@ -203,7 +214,7 @@ const fixture = async (t: TestContext, state?: { url: string; token: InstanceTyp
   const repair = (kind: Repair["kind"], commit = live.head!, repoId = artifact.id) => {
     const unit = { repo, repoId, worker, container: "dev" };
     const linked = { ...unit, tag: live.tag, trigger: trigger.trigger_uuid };
-    const repair: Repair = kind === "repo" ? { kind, ...unit } :
+    const repair: Repair = kind === "repo" ? { kind, ...unit } : kind === "worker" ? { kind, ...unit, tag: live.tag } :
       kind === "application" ? { kind, ...linked, appId: app.id, namespaceId: "do" } :
       kind === "started" ? { kind, ...linked, commit, build: "build-0" } : { kind, ...linked, commit };
     return run({ action: "repair", repo, target, repair });
@@ -299,11 +310,11 @@ test("first-sync removal imports without source and deletes only the verified gr
   assert.deepEqual((await f.destroy()).state, []);
   assert.deepEqual(f.events, [
     "DELETE /builds/triggers/trigger", "DELETE /containers/applications/app",
-    `DELETE /workers/scripts/${f.unit.worker}`, `DELETE /artifacts/namespaces/hub-namespace/repos/${f.unit.worker}`,
+    "DELETE /workers/workers/tag", `DELETE /artifacts/namespaces/hub-namespace/repos/${f.unit.worker}`,
   ]);
 });
 
-for (const where of ["after placeholder", "before push", "after push", "after trigger", "reject", "after start", "before watch", "after watch"]) {
+for (const where of ["before placeholder", "after placeholder", "before push", "after push", "after trigger", "reject", "after start", "before watch", "after watch"]) {
   test(`the next deployment recovers an interruption ${where} without a second publication`, async (t) => {
     const f = await fixture(t);
     f.live.interrupt = where;
@@ -332,6 +343,33 @@ test("a name claimed between lookup and create prevents any Worker upload", asyn
   assert.ok(f.events.includes("POST /workers/workers"));
   assert.ok(!f.events.some((event) => event.startsWith("PUT") || event === "push"));
 });
+
+for (const action of ["deploy", "remove"]) {
+  test(`a lost reservation response needs confirmation of an empty Worker before ${action}`, async (t) => {
+    const f = await fixture(t);
+    f.live.interrupt = "after reservation";
+    await assert.rejects(f.deploy());
+    const resume = () => action === "deploy" ? f.deploy() : f.destroy();
+    await assert.rejects(resume(), /reserved Worker ID/);
+    await assert.rejects(f.repair("worker", "", "wrong"));
+    f.live.head = "other";
+    await assert.rejects(f.repair("worker"), /empty Worker/);
+    f.live.head = null;
+    f.live.worker = true;
+    await assert.rejects(f.repair("worker"), /empty Worker/);
+    f.live.worker = false;
+    await f.repair("worker");
+    await assert.rejects(f.repair("worker"));
+    f.live.tag = "replacement";
+    await assert.rejects(resume(), /reserved Worker ID/);
+    assert.ok(f.events.every((event) => event.startsWith("POST")));
+    f.live.tag = "tag";
+    await resume();
+    assert.equal(f.events.filter((event) => event === "POST /workers/workers").length, 1);
+    assert.equal(f.events.filter((event) => event.startsWith("PUT")).length, action === "deploy" ? 1 : 0);
+    assert.equal(f.live.reserved, action === "deploy");
+  });
+}
 
 test("an empty replacement store cannot acknowledge removal of a tracked live outpost", async (t) => {
   const f = await fixture(t);

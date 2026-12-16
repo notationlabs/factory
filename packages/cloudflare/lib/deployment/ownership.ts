@@ -19,6 +19,7 @@ type Binding = {
 const placeholder = 'export default { fetch: () => new Response("building", { status: 503 }) };';
 const account = (target: Target) => `/accounts/${target.accountId}`;
 const scripts = (target: Target, worker: string) => `${account(target)}/workers/scripts/${worker}`;
+const workers = (target: Target, id: string) => `${account(target)}/workers/workers/${encodeURIComponent(id)}`;
 const service = (token: string, target: Target, worker: string) =>
   cloudflareOrNone<{ default_environment: { script: { tag: string } } }>(
     token, "GET", `${account(target)}/workers/services/${worker}`,
@@ -63,14 +64,19 @@ export const createPlaceholder = async (token: string, target: Target, worker: s
   await journal({ op: "pin", worker, pins: {}, creating: "worker" });
   const reserved = await cloudflare<{ name: string; id: string }>(token, "POST", `${account(target)}/workers/workers`, { name: worker });
   if (reserved.name !== worker || !reserved.id) refuse(worker, "Cloudflare did not reserve the Worker name.");
-  await journal({ op: "pin", worker, pins: { tag: reserved.id } });
+  await journal({ op: "pin", worker, pins: { tag: reserved.id }, creating: "worker" });
+  return uploadPlaceholder(token, target, worker, reserved.id, journal);
+};
+
+export const uploadPlaceholder = async (token: string, target: Target, worker: string, tag: string, journal: Journal) => {
   const form = new FormData();
   form.append("metadata", new Blob([JSON.stringify({
     main_module: "placeholder.js", compatibility_date: target.compatibilityDate,
   })], { type: "application/json" }));
   form.append("placeholder.js", new Blob([placeholder], { type: "application/javascript+module" }), "placeholder.js");
   const result = await cloudflare<{ tag: string }>(token, "PUT", scripts(target, worker), form);
-  if (!result.tag || result.tag !== reserved.id) refuse(worker, "The placeholder tag differs from the reserved Worker.");
+  if (!result.tag || result.tag !== tag) refuse(worker, "The placeholder tag differs from the reserved Worker.");
+  await journal({ op: "pin", worker, pins: { tag } });
   return result.tag;
 };
 
@@ -116,7 +122,7 @@ const servingBindings = async (token: string, target: Target, worker: string) =>
 };
 
 /** Reads the live version even on delete. A build can replace the placeholder between reconciliations. */
-export const inspect = async (token: string, target: Target, repo: string, identity: Identity) => {
+export const inspect = async (token: string, target: Target, repo: string, identity: Identity, reserving = false) => {
   await checkName(target, repo, identity);
   const { worker } = identity;
   const name = worker.replace(/-{2,}/g, "-");
@@ -130,6 +136,25 @@ export const inspect = async (token: string, target: Target, repo: string, ident
   const app = matching[0];
   if (matching.length > 1 || (app && (!app.id || (identity.appId && identity.appId !== app.id)))) {
     refuse(worker, "The Container application is ambiguous.");
+  }
+  // A create-only reservation can exist before the legacy service has a script or a serving deployment.
+  if (reserving) {
+    const reservation = await cloudflareOrNone<{ name: string; id: string }>(token, "GET", workers(target, worker));
+    if (reservation) {
+      const { id } = reservation;
+      const script = found?.default_environment?.script;
+      if (!id || reservation.name !== worker || !identity.tag || identity.tag !== id || !identity.repoId ||
+        !artifact || app || identity.trigger || identity.namespaceId || (script?.tag && script.tag !== id)) {
+        return refuse(worker, "Verify the reserved Worker ID and empty repo before repair.");
+      }
+      const versions = await cloudflare<unknown[]>(token, "GET", `${workers(target, id)}/versions`);
+      if (!Array.isArray(versions)) return refuse(worker, "Invalid Worker version list.");
+      if (!versions.length) {
+        if (await triggerFor(token, target, worker, id, artifact.id)) return refuse(worker, "The reservation has a trigger.");
+        return { artifact, tag: id, reserved: true };
+      }
+      if (!script?.tag) return refuse(worker, "The reservation has versions but no serving script.");
+    } else if (found) return refuse(worker, "The Worker reservation is missing.");
   }
   if (!found) {
     if (app) refuse(worker, "An application exists without its Worker.");
@@ -172,14 +197,15 @@ export const idle = async (token: string, target: Target, worker: string, tag: s
   }
 };
 
-export const deleteWorker = async (token: string, target: Target, repo: string, identity: Identity) => {
-  const live = await inspect(token, target, repo, identity);
+export const deleteWorker = async (token: string, target: Target, repo: string, identity: Identity, reserving = false) => {
+  const live = await inspect(token, target, repo, identity, reserving);
   if (!live.tag) return;
+  if (live.tag !== identity.tag) refuse(identity.worker, "The Worker ID was never recorded.");
   if (live.trigger) refuse(identity.worker, "A trigger is still attached.");
   await idle(token, target, identity.worker, live.tag);
   if (live.appId) {
     if (identity.appId !== live.appId) refuse(identity.worker, "The application ID was never recorded.");
     await cloudflareOrNone(token, "DELETE", `${account(target)}/containers/applications/${encodeURIComponent(live.appId)}`);
   }
-  await cloudflareOrNone(token, "DELETE", `${scripts(target, identity.worker)}?force=true`);
+  await cloudflareOrNone(token, "DELETE", workers(target, live.tag));
 };

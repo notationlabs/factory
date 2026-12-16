@@ -346,6 +346,24 @@ test("a name claimed between lookup and create prevents any Worker upload", asyn
   assert.ok(!f.events.some((event) => event.startsWith("PUT") || event === "push"));
 });
 
+for (const replacement of ["id", "script", "trigger"]) {
+  test(`a changed ${replacement} while recording the reservation blocks the placeholder upload`, async (t) => {
+    const f = await fixture(t);
+    const handle = f.journal.handle.bind(f.journal);
+    t.mock.method(f.journal, "handle", async (op: Parameters<Journal>[0]) => {
+      const saved = await handle(op);
+      if (op.op === "pin" && op.creating === "worker" && op.pins.tag) {
+        if (replacement === "id") f.live.tag = "other";
+        if (replacement === "script") f.live.worker = true;
+        if (replacement === "trigger") f.live.trigger = true;
+      }
+      return saved;
+    });
+    await assert.rejects(f.deploy(), /Cannot verify ownership/);
+    assert.ok(!f.events.some((event) => event.startsWith("PUT") || event === "push"));
+  });
+}
+
 for (const action of ["deploy", "remove"]) {
   test(`a lost reservation response needs confirmation of an empty Worker before ${action}`, async (t) => {
     const f = await fixture(t);

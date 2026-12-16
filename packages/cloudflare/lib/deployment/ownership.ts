@@ -58,13 +58,16 @@ const checkPlaceholder = async (token: string, target: Target, worker: string) =
   refuse(worker, "The Worker has no Factory bindings and differs from the placeholder.");
 };
 
-export const createPlaceholder = async (token: string, target: Target, worker: string, journal: Journal) => {
+export const createPlaceholder = async (token: string, target: Target, repo: string, identity: Identity, journal: Journal) => {
+  const { worker } = identity;
   if (await service(token, target, worker)) refuse(worker, "A Worker already exists.");
   // A script PUT overwrites a namesake. Reserve the name with the create-only API first.
   await journal({ op: "pin", worker, pins: {}, creating: "worker" });
   const reserved = await cloudflare<{ name: string; id: string }>(token, "POST", `${account(target)}/workers/workers`, { name: worker });
   if (reserved.name !== worker || !reserved.id) refuse(worker, "Cloudflare did not reserve the Worker name.");
   await journal({ op: "pin", worker, pins: { tag: reserved.id }, creating: "worker" });
+  const live = await inspect(token, target, repo, { ...identity, tag: reserved.id }, true);
+  if (!live.reserved) refuse(worker, "The Worker reservation is no longer empty.");
   return uploadPlaceholder(token, target, worker, reserved.id, journal);
 };
 

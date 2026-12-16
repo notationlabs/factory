@@ -328,9 +328,9 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
       }
       return { Tag: live.tag };
     },
-    create: async ({ Worker }) => {
+    create: async (params) => {
       mutating();
-      return { Tag: await createPlaceholder(token, target, Worker, journal) };
+      return { Tag: await createPlaceholder(token, target, repo, identity(params), journal) };
     },
     read: async (params) => {
       const live = await observe(params);

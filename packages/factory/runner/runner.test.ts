@@ -1116,7 +1116,7 @@ test("during a long run, the runner refreshes the tokens that gh and git read", 
 test("before a run starts, the runner asks the router for new tokens and a new clone token", async () => {
   freshToken = "start-token";
   tokenRequests.length = 0;
-  const id = "github:acme/api#66";
+  const id = "github:acme/api#68";
   await post(run({ id, message: say(id, "hello") }));
   assert.equal((await nextReply()).text, "done");
   assert.equal(tokenRequests[0]!.clone, true);

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { importWorker } from "../workers/test/worker-import.ts";
 import { buildWatch, listen } from "../workers/test/workerd.ts";
 import { sendDeployment } from "./deployment/client.ts";
 import { type Deployment, journal } from "./deployment/protocol.ts";
@@ -16,14 +16,7 @@ const job: Deployment = {
 test("a warm deployment server terminates a stalled upstream call before retrying with rotated credentials", { timeout: 10_000 }, async (t) => {
   const upstream = createServer();
   const url = await listen(t, upstream);
-  const entry = new URL(`data:text/javascript,${encodeURIComponent(`
-    import { workerData, parentPort } from "node:worker_threads";
-    if (workerData.repo === "stalled") await fetch(process.env.FACTORY_OUTPOST_STATE_URL);
-    const version = workerData.repo;
-    const ok = process.env.CLOUDFLARE_BUILDS_TOKEN === "build-" + version &&
-      process.env.FACTORY_OUTPOST_STATE_TOKEN === "state-" + version && !("stateToken" in workerData);
-    parentPort.postMessage(ok ? { builds: [] } : { error: "stale credentials" });
-  `)}`);
+  const entry = new URL("../workers/test/deployment-job.mjs", import.meta.url);
   const server = await listen(t, deploymentServer(1000, entry));
   let version = "before";
   const credentials = async () => ({ url, stateToken: `state-${version}`, buildsToken: `build-${version}` });
@@ -66,19 +59,7 @@ test("the Node entrypoint reports invalid state configuration without echoing pr
   assert.doesNotMatch(await response.text(), /test-state/);
 });
 
-const loadDeployer = async () => {
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      if (specifier === "@cloudflare/containers") return {
-        shortCircuit: true,
-        url: "data:text/javascript,export class Container { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }",
-      };
-      if (specifier === "factory:dockerfile") return { shortCircuit: true, url: "data:text/javascript,export default ''" };
-      return next(specifier, context);
-    },
-  });
-  return import("../workers/outpost-deployment.ts").finally(() => hooks.deregister());
-};
+const loadDeployer = () => importWorker(() => import("../workers/outpost-deployment.ts"));
 
 test("an empty index cannot release the hub's deployer while Artifacts has untracked repos", async (t) => {
   const { OutpostDeployment } = await loadDeployer();

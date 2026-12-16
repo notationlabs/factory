@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { type RouterEnv, routerStore } from "./router-store.ts";
+import { importWorker } from "./test/worker-import.ts";
 import type { KVNamespace } from "./types.ts";
 
 const memoryKv = (): KVNamespace & { keys(): string[]; ttls: Map<string, number | undefined> } => {
@@ -27,14 +27,7 @@ const memoryKv = (): KVNamespace & { keys(): string[]; ttls: Map<string, number 
 const deploys = async (kv: KVNamespace) => (await routerStore({ FACTORY_KV: kv } as unknown as RouterEnv)).deploys!;
 
 const syncObject = async () => {
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      if (specifier !== "cloudflare:workers") return next(specifier, context);
-      const stub = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env } }";
-      return { shortCircuit: true, url: `data:text/javascript,${stub}` };
-    },
-  });
-  const { RepoSync } = await import("./repo-sync.ts").finally(() => hooks.deregister());
+  const { RepoSync } = await importWorker(() => import("./repo-sync.ts"));
   const kv = memoryKv();
   await kv.put("config", JSON.stringify({
     connections: { "fake/main": { channel: "CHANNEL" } },

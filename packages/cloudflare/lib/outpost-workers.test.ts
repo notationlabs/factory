@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { createResourceRegistry, NodeDurableRuntime, runHoldingDeployment } from "@notation/core";
 import { collectResourceGraph, defineResource } from "@notation/resource";
 import * as v from "valibot";
+import { importWorker } from "../workers/test/worker-import.ts";
 import { OutpostWorkers } from "../resources/outpost-workers.ts";
 import { deleteNamespace } from "./deployment/artifacts.ts";
 import { type LifecycleRequest, repairOutpost, runLifecycle, signLifecycle, verifyLifecycle } from "./outpost-workers.ts";
@@ -13,13 +13,7 @@ const key = "test-sync-key";
 const prefix = "hub--dev--outpost";
 
 test("the router only forwards a signed repair for the exact repo and resource IDs", async (t) => {
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      if (specifier !== "cloudflare:workers") return next(specifier, context);
-      return { shortCircuit: true, url: "data:text/javascript,export class DurableObject {} export class WorkerEntrypoint {}" };
-    },
-  });
-  const { default: router } = await import("../workers/router.ts").finally(() => hooks.deregister());
+  const { default: router } = await importWorker(() => import("../workers/router.ts"));
   const calls: LifecycleRequest[] = [];
   const env = {
     FACTORY_SYNC_KEY: { get: async () => key },
@@ -66,26 +60,51 @@ test("a malformed inventory response cannot authorize namespace deletion", async
   await assert.rejects(deleteNamespace("fake", "acc", "namespace"), /Invalid Cloudflare response/);
 });
 
-test("the hub signs each teardown step for this router, prefix, action and time", async (t) => {
-  const seen: unknown[] = [];
+test("each teardown step is signed for this router, prefix, action and time", async (t) => {
+  const commands: LifecycleRequest[] = [];
   t.mock.method(globalThis, "fetch", async (endpoint: URL, init: RequestInit) => {
     assert.equal(endpoint.href, `${url}/_factory/outposts`);
     assert.equal(init.method, "POST");
-    const command = JSON.parse(String(init.body));
+    commands.push(JSON.parse(String(init.body)));
+    return Response.json(commands.length === 1 ? { done: false, repo: "acme/api" } : { done: true });
+  });
+
+  await runLifecycle(url, key, prefix, "destroy");
+
+  assert.equal(commands.length, 2);
+  for (const command of commands) {
+    assert.equal(command.action, "destroy");
     assert.equal(await verifyLifecycle(key, url, command), true);
     assert.equal(await verifyLifecycle(key, "https://another-router.example", command), false);
     assert.equal(await verifyLifecycle(key, url, { ...command, action: "adopt" }), false);
     assert.equal(await verifyLifecycle(key, url, { ...command, prefix: "other" }), false);
     const stale = { ...command, at: Date.now() - 600_000 };
     assert.equal(await verifyLifecycle(key, url, { ...stale, signature: await signLifecycle(key, url, stale) }), false);
-    seen.push(command);
-    return Response.json(seen.length === 2 ? { done: true } : { done: false, repo: "acme/api" });
-  });
-  await runLifecycle(url, key, prefix, "destroy");
-  assert.equal(seen.length, 2);
+  }
 });
 
-test("upgrading an existing hub updates its cleanup record in place and leaves it on failed teardown", async (t) => {
+test("an upgrade adopts outposts by updating the existing cleanup record in place", async (t) => {
+  const hub = await previousHub(t);
+
+  await hub.upgrade();
+
+  assert.deepEqual(hub.actions, ["adopt"]);
+  assert.equal((await hub.record())?.lastOperation, "update");
+});
+
+test("a failed teardown keeps the cleanup record so the next attempt can finish", async (t) => {
+  const hub = await previousHub(t);
+  await hub.upgrade();
+
+  await assert.rejects(hub.destroy(409), /ambiguous owner/);
+  assert.ok(await hub.record());
+
+  await hub.destroy(200);
+  assert.deepEqual(hub.actions, ["adopt", "destroy", "destroy"]);
+  assert.deepEqual(await hub.runtime.state.values(), []);
+});
+
+async function previousHub(t: TestContext) {
   const old = { AccountId: "acc", Prefix: prefix, Deployer: "deployer" };
   const Previous = defineResource<{
     Key: Omit<typeof old, "Deployer">; CreateParams: typeof old; UpdateParams: { Deployer: string }; ReadResult: {};
@@ -98,11 +117,11 @@ test("upgrading an existing hub updates its cleanup record in place and leaves i
     delete: async () => assert.fail("the old prefix sweep must never run"),
   });
   const actions: string[] = [];
-  let fail = false;
+  let status = 200;
   t.mock.method(globalThis, "fetch", async (endpoint: URL, init: RequestInit) => {
     assert.equal(endpoint.href, `${url}/_factory/outposts`);
     actions.push(JSON.parse(String(init.body)).action);
-    return fail ? new Response("ambiguous owner", { status: 409 }) : Response.json({ done: true });
+    return status === 409 ? new Response("ambiguous owner", { status }) : Response.json({ done: true });
   });
   const runtime = new NodeDurableRuntime({ deployment: { app: "hub", stage: "dev" }, databasePath: ":memory:" });
   t.after(() => runtime.close());
@@ -118,17 +137,16 @@ test("upgrading an existing hub updates its cleanup record in place and leaves i
     });
   };
   await run("previous");
-  await run("upgrade");
-  assert.deepEqual(actions, ["adopt"]);
-  assert.equal((await runtime.state.get(id))?.lastOperation, "update");
-  fail = true;
-  await assert.rejects(run("destroy"));
-  assert.ok(await runtime.state.get(id));
-  fail = false;
-  await run("destroy");
-  assert.deepEqual(actions, ["adopt", "destroy", "destroy"]);
-  assert.deepEqual(await runtime.state.values(), []);
-});
+  return {
+    actions, runtime,
+    record: () => runtime.state.get(id),
+    upgrade: () => run("upgrade"),
+    destroy(response: number) {
+      status = response;
+      return run("destroy");
+    },
+  };
+}
 
 test("the hub keeps the private deployer and the outpost store available until cleanup finishes", async (t) => {
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;

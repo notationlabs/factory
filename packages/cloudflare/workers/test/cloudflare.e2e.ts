@@ -4,7 +4,7 @@ import { deleteWorker, uploadPlaceholder } from "../../lib/deployment/ownership.
 import { checkBuildsAccess, legacyOutpost } from "./builds.ts";
 import { credentials, redact, waitFor, workerFixture } from "./cloudflare.ts";
 import { startDeployer } from "./container.ts";
-import { artifactsRepo, cloudflareTests } from "./stage.ts";
+import { artifactsRepo, cloudflareTests, loseRepoReply } from "./stage.ts";
 
 if (import.meta.main) {
   const { values } = parseArgs({
@@ -39,7 +39,7 @@ if (import.meta.main) {
       const nonce = crypto.randomUUID();
       const timestamp = Math.floor(Date.now() / 1000);
       const original = await repo.prepare(files, nonce, timestamp);
-      await original.push();
+      await original.push(await repo.head());
 
       const replay = await repo.prepare(files, nonce, timestamp);
       assert.equal(replay.commit, original.commit);
@@ -55,10 +55,7 @@ if (import.meta.main) {
     cleanup.defer(reserved.remove);
     assert.deepEqual(await reserved.versions(), []);
     await reserved.verify();
-    await uploadPlaceholder(account.token, target, worker, reserved.id, async (operation) => {
-      assert.deepEqual(operation, { op: "pin", worker, pins: { tag: reserved.id } });
-      return { hash: "" };
-    });
+    await uploadPlaceholder(account.token, target, reserved.id);
     const versions = await reserved.versions();
     assert.equal(versions.length, 1);
 
@@ -67,6 +64,19 @@ if (import.meta.main) {
 
     await reserved.verify();
     assert.deepEqual(await reserved.versions(), versions);
+  });
+
+  test("a lost repo response leaves a matching marker in remote state and no credentials", async (stage) => {
+    const original = await loseRepoReply(stage);
+
+    const records = await stage.records();
+
+    assert.equal(records.length, 1);
+    assert.equal(records[0]?.lastOperation, "creating");
+    assert.match(original.description!, /^factory-[a-f0-9]{32}$/);
+    assert.equal(records[0]?.params.Owner, original.description);
+    assert.ok(!JSON.stringify(records).includes(account.token));
+    assert.ok(!JSON.stringify(records).includes(stage.state.token));
   });
 
   if (values.container) {
@@ -87,49 +97,22 @@ if (import.meta.main) {
 
     test("an interrupted deployment cannot delete a Worker that someone else reserved", async (stage) => {
       const hub = await startDeployer(stage);
-      await hub.interrupt("before-worker");
-      await assert.rejects(hub.deploy(), /BuildWatch refused pin with status 503/);
-      const saved = await hub.receipt();
+      const original = await loseRepoReply(stage);
       const records = await stage.records();
-      assert.ok(saved.pins?.repoId);
 
       const stranger = await workerFixture(account, stage.worker);
       stage.cleanup.defer(stranger.remove);
-      await assert.rejects(hub.remove(), /Verify the reserved Worker ID/);
+      await assert.rejects(hub.clearContainers(), /reservation/);
 
       await stranger.verify();
       assert.deepEqual(await stranger.versions(), []);
-      assert.equal((await stage.readRepo())?.id, saved.pins.repoId);
-      assert.deepEqual(await hub.receipt(), saved);
-      assert.deepEqual(await stage.records(), records);
-    });
-
-    test("retrying a lost response reuses the Artifacts repo and keeps credentials out of state", async (stage) => {
-      const hub = await startDeployer(stage);
-      assert.equal(await stage.readRepo(), undefined);
-      assert.deepEqual(await stage.records(), []);
-
-      await hub.interrupt("before-worker");
-      await assert.rejects(hub.deploy(), /BuildWatch refused pin with status 503/);
-      const original = await stage.readRepo();
-      assert.ok(original);
-      await assert.rejects(hub.deploy(), /BuildWatch refused pin with status 503/);
-
-      const saved = await hub.receipt();
-      const records = await stage.records();
-      assert.equal(saved.creating, "worker");
-      assert.equal(saved.pins?.repoId, original.id);
       assert.equal((await stage.readRepo())?.id, original.id);
-      assert.equal(records.find((r) => r.id === `artifact:${stage.worker}`)?.output.RepoId, original.id);
-      assert.ok(!JSON.stringify(records).includes(account.token));
-      assert.ok(!JSON.stringify(records).includes(stage.state.token));
+      assert.deepEqual(await stage.records(), records);
     });
 
     test("removing the interrupted container clears its resources but keeps the repo managed", async (stage) => {
       const hub = await startDeployer(stage);
-      await hub.interrupt("before-worker");
-      await assert.rejects(hub.deploy(), /BuildWatch refused pin with status 503/);
-      assert.ok(await stage.readRepo());
+      await loseRepoReply(stage);
 
       assert.deepEqual(await hub.clearContainers(), []);
 
@@ -152,7 +135,7 @@ if (import.meta.main) {
 
       await existing.adopt();
 
-      assert.equal((await existing.deployer.receipt()).pins?.trigger, existing.trigger);
+      assert.equal((await stage.records()).find((item) => item.id === `build:${stage.worker}`)?.output.Trigger, existing.trigger);
       assert.equal(await existing.readTrigger(), existing.trigger);
       assert.equal(await existing.head(), existing.commit);
       assert.deepEqual(await existing.versions(), versions);
@@ -167,7 +150,8 @@ if (import.meta.main) {
       await hub.interrupt("after-push");
       await assert.rejects(hub.deploy(), /BuildWatch refused accept with status 503/);
       const { pending } = await hub.receipt();
-      assert.ok(pending && !pending.manual);
+      assert.equal(pending?.trigger, existing.trigger);
+      assert.ok(pending);
       assert.equal(pending.previous, existing.commit);
       assert.equal(await existing.head(), pending.commit);
 

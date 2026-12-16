@@ -29,12 +29,42 @@ test("an empty Git remote accepts the first root commit and a replacement from a
       files: { Dockerfile: attempt, "bin/run": "#!/bin/sh\n" }, executables: ["bin/run"],
     };
     const prepared = await remote().prepare(source, attempt, 1_800_000_000);
-    await prepared.push();
+    await prepared.push(await remote().head());
     assert.equal(await remote().head(), prepared.commit);
     assert.equal(command("-C", "outpost.git", "show", "main:Dockerfile"), attempt);
     assert.equal(command("-C", "outpost.git", "rev-list", "--count", "main"), "1");
     assert.match(command("-C", "outpost.git", "ls-tree", "main", "bin/run"), /^100755 /);
   }
+});
+
+test("a stale push cannot overwrite a newer head even if both clients observed an empty repo", async (t) => {
+  const { url, pushes } = await gitServer(t);
+  const remote = gitRemote(url, "local-test");
+  const source = { worker: "outpost", files: { Dockerfile: "FROM scratch" }, executables: [] };
+  const first = await remote.prepare(source, "first", 1_800_000_000);
+  const stale = await remote.prepare(source, "second", 1_800_000_000);
+
+  await first.push(null);
+  await assert.rejects(stale.push(null));
+
+  assert.equal(await remote.head(), first.commit);
+  assert.equal(pushes(), 1);
+});
+
+test("a retry pushes the previous tree under a fresh commit without checking out any files", async (t) => {
+  const { url, command } = await gitServer(t);
+  const remote = gitRemote(url, "local-test");
+  const source = { worker: "outpost", files: { "bin/setup": "exit 1" }, executables: ["bin/setup"] };
+  const first = await remote.prepare(source, "initial", 1_800_000_000);
+  await first.push(null);
+
+  const retry = await remote.prepare({ worker: source.worker, commit: first.commit }, "retry", 1_800_000_001);
+  await retry.push(first.commit);
+
+  assert.notEqual(retry.commit, first.commit);
+  assert.equal(await remote.head(), retry.commit);
+  assert.equal(command("-C", "outpost.git", "rev-parse", "main^"), first.commit);
+  assert.equal(command("-C", "outpost.git", "diff", "main^", "main"), "");
 });
 
 test("the commit keeps the files at executables executable, and the rest not", async () => {

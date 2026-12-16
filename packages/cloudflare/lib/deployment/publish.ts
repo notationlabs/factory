@@ -1,107 +1,110 @@
-import { buildsFor, createTrigger, recoverStart, startBuild, startRejected } from "./builds.ts";
-import type { Intent, Journal, Source, Target, WatchedBuild } from "./protocol.ts";
-import type { GitRemote } from "./source-commit.ts";
+import { readFileSync } from "node:fs";
+import { recordSecretValue } from "@notation/core";
+import { repoToken, type Repo } from "./artifacts.ts";
+import { publicationSettings, startBuild, updateTrigger } from "./builds.ts";
+import type { Services } from "./deploy.ts";
+import type { Unit } from "./graph.ts";
+import { idle, inspect, type Observed, requireComplete } from "./ownership.ts";
+import type { Deployment, Intent, Source, Target, WatchedBuild } from "./protocol.ts";
+import { gitRemote } from "./source-commit.ts";
 
-type Publish = {
-  source: Source;
-  repo: string;
-  ref: string;
-  tag: string;
-  repoId: string;
-  trigger?: string;
-  remote: GitRemote;
-  verify: (trigger?: string) => Promise<unknown>;
-  journal: Journal;
-  target: Target;
-  token: string;
+const script = readFileSync(new URL("./factory-deploy.mjs", import.meta.url), "utf8");
+type Job = Extract<Deployment, { action: "deploy" | "retry" }>;
+
+const remoteFor = async (services: Services, target: Target, artifact: Repo) => {
+  if (services.remote) return services.remote(artifact);
+  const write = await repoToken(services.token, target.accountId, target.namespace, artifact.name);
+  recordSecretValue(write);
+  return gitRemote(artifact.remote, write);
 };
 
-/** Only a first push needs a manual start. All subsequent pushes start a build by themselves. */
-export const publish = async (params: Publish) => {
-  const { source, repo, ref, tag, repoId, remote, journal, target, token } = params;
-  const { worker, container, hash } = source;
-  let { trigger } = params;
-  const receipt = await journal({ op: "read", worker });
-  if (receipt.deleting) throw new Error(`Deletion of ${worker} is unfinished.`);
-  if (!receipt.pending && receipt.hash === hash && trigger) return trigger;
+export const verifyHead = async (services: Services, target: Target, live: Observed, intent: Intent) => {
+  if (!live.artifact) throw new Error(`Missing Artifacts repo for ${intent.worker}.`);
+  const remote = await remoteFor(services, target, live.artifact);
+  checkHead(live, intent, await remote.head());
+};
+
+const checkHead = (live: Observed, intent: Intent, head: string | null) => {
+  if (!live.artifact || live.artifact.id !== intent.repoId || live.tag !== intent.tag ||
+    (intent.trigger && live.trigger !== intent.trigger)) throw new Error(`The interrupted build for ${intent.worker} belongs to a different deployment.`);
+  if (head !== intent.previous && head !== intent.commit) throw new Error(`Unexpected Artifacts main for ${intent.worker}.`);
+};
+
+export const stageSource = async (job: Job, services: Services, unit: Unit, source: Source | WatchedBuild) => {
+  const { token, journal } = services;
+  const { repo, target } = job;
+  const { worker, container, owner, trigger } = unit;
+  const { hash } = source;
+  const { pending, commit } = await journal({ op: "read", worker });
+  const verify = async () => {
+    const live = await inspect(token, target, repo, unit);
+    if (!live.artifact || !live.tag || live.reserved || live.trigger !== trigger || (trigger && !live.gated) ||
+      (unit.appId && !live.appId)) throw new Error(`The publication target for ${worker} changed.`);
+    return { ...live, artifact: live.artifact, tag: live.tag };
+  };
+  const live = await verify();
+  const { artifact, tag } = live;
+  const remote = await remoteFor(services, target, artifact);
   const head = await remote.head();
-
-  const finish = async (intent: Intent) => {
-    if (!trigger) {
-      if (!intent.manual || intent.starting) throw new Error(`The trigger for ${worker} disappeared.`);
-      await params.verify();
-      await journal({ op: "pin", worker, pins: {}, creating: "trigger" });
-      trigger = await createTrigger(token, target, worker, tag, repoId);
-      await journal({ op: "pin", worker, pins: { trigger } });
-    }
-    const build: WatchedBuild = {
-      worker, container, tag, repoId, trigger, repo: intent.repo, ref: intent.ref, commit: intent.commit, hash: intent.hash,
-    };
-    if (intent.manual) {
-      const list = () => buildsFor(token, target.accountId, tag);
-      if (intent.starting) {
-        build.build = recoverStart(await list(), intent.starting, trigger, intent.commit);
-      } else {
-        const before = (await list()).map((b) => b.build_uuid);
-        await params.verify(trigger);
-        const starting = { before, since: Date.now() };
-        await journal({ op: "reserve", intent: { ...intent, trigger, starting } });
-        try {
-          build.build = await startBuild(token, target.accountId, trigger, intent.commit);
-        } catch (error) {
-          if (startRejected(error)) {
-            await journal({ op: "reserve", intent: { ...intent, trigger } });
-          }
-          throw error;
-        }
-        build.build ??= recoverStart(await list(), starting, trigger, intent.commit);
-      }
-    }
-    await journal({ op: "accept", build });
-    return trigger;
-  };
-
-  const push = async (intent: Intent, prepared: Awaited<ReturnType<GitRemote["prepare"]>>) => {
-    if (prepared.commit !== intent.commit) throw new Error(`Cannot reproduce the interrupted commit for ${worker}.`);
-    await params.verify(trigger);
-    const current = await remote.head();
-    if (current === intent.previous) await prepared.push();
-    else if (current !== intent.commit) throw new Error(`Artifacts main for ${worker} changed before the push.`);
-    return finish(intent);
-  };
-
-  // A previous request may have ended anywhere between a push and its durable watch.
-  const pending = receipt.pending;
   if (pending) {
-    if (pending.tag !== tag || pending.repoId !== repoId || pending.container !== container ||
-      pending.repo.toLowerCase() !== repo.toLowerCase() || (pending.trigger && pending.trigger !== trigger)) {
-      throw new Error(`The interrupted build for ${worker} belongs to a different deployment.`);
-    }
-    if (head === pending.commit && pending.manual && !pending.starting && pending.hash !== hash) {
-      await journal({ op: "cancel", worker, commit: pending.commit, head });
-    } else if (head === pending.commit) {
-      const id = await finish(pending);
-      if (pending.hash === hash) return id;
-    } else if (pending.starting || head !== pending.previous) {
-      throw new Error(`Artifacts main for ${worker} changed during an interrupted build.`);
-    } else if (pending.hash === hash) {
-      const prepared = await remote.prepare(source, pending.nonce, pending.timestamp);
-      return push(pending, prepared);
-    } else {
+    checkHead(live, pending, head);
+    if (pending.owner !== owner) throw new Error(`The owner of ${worker} changed.`);
+    if (pending.hash !== hash) {
       const restored = await journal({ op: "cancel", worker, commit: pending.commit, head });
-      if (trigger && restored.hash === hash) return trigger;
-    }
-  } else if (receipt.commit && head !== receipt.commit) {
+      if (trigger && restored.hash === hash) return;
+    } else if (head === pending.commit) return pending;
+  } else if ((commit && head !== commit) || (!trigger && head)) {
     throw new Error(`Artifacts main for ${worker} no longer matches the last Factory push.`);
   }
 
-  const nonce = crypto.randomUUID();
-  const timestamp = Math.floor(Date.now() / 1000);
-  const prepared = await remote.prepare(source, nonce, timestamp);
-  const intent: Intent = {
-    worker, container, tag, repoId, repo, ref, hash, nonce, timestamp,
-    ...(trigger && { trigger }), commit: prepared.commit, previous: head, manual: !trigger,
+  const saved = pending?.hash === hash ? pending : undefined;
+  const nonce = saved?.nonce ?? crypto.randomUUID();
+  const timestamp = saved?.timestamp ?? Math.floor(Date.now() / 1000);
+  const contents = saved?.retried && saved.previous ? { worker, commit: saved.previous } : "files" in source
+    ? { worker, files: { ...source.files, "factory-deploy.mjs": script }, executables: source.executables }
+    : { worker, commit: source.commit };
+  const prepared = await remote.prepare(contents, nonce, timestamp);
+  const intent = saved ?? {
+    worker, container, owner, tag, trigger, repoId: artifact.id, repo, hash, nonce, timestamp,
+    ref: job.action === "deploy" ? job.ref : job.build.ref,
+    commit: prepared.commit, previous: head, retried: job.action === "retry",
   };
-  await journal({ op: "reserve", intent });
-  return push(intent, prepared);
+  if (prepared.commit !== intent.commit) throw new Error(`Cannot reproduce the interrupted commit for ${worker}.`);
+  if (!saved) await journal({ op: "reserve", intent });
+  await verify();
+  await prepared.push(head);
+  return intent;
+};
+
+export const publish = async (job: Job, services: Services, unit: Unit, source: Source | WatchedBuild) => {
+  const { worker, owner, trigger } = unit;
+  const { token, journal } = services;
+  const { target, repo } = job;
+  const receipt = await journal({ op: "read", worker });
+  if (receipt.deleting || !trigger) throw new Error(`Missing active trigger for ${worker}.`);
+  if (job.action === "retry") {
+    const prior = job.build;
+    if (receipt.commit !== prior.commit || receipt.hash !== prior.hash || (receipt.pending && !receipt.pending.retried)) return [];
+    if (prior.repoId !== unit.repoId || prior.tag !== unit.tag || prior.trigger !== trigger || prior.owner !== owner || prior.retried) {
+      throw new Error(`The retry target for ${worker} changed.`);
+    }
+  } else if (!receipt.pending && receipt.hash === source.hash) {
+    return receipt.queued ? [receipt.queued] : [];
+  }
+  const live = requireComplete(worker, await inspect(token, target, repo, unit));
+  if (!live.gated) {
+    if (!("files" in source) || receipt.imported === undefined || receipt.commit) throw new Error(`Unexpected trigger command for ${worker}.`);
+    const builds = await idle(token, target, worker, live.tag);
+    await journal({ op: "checkIdle", worker, builds });
+    recordSecretValue(source.publishKey);
+    await updateTrigger(token, target.accountId, live.tag, publicationSettings(owner, source));
+  }
+  const intent = await stageSource(job, services, unit, source);
+  if (!intent) return receipt.queued ? [receipt.queued] : [];
+  const { nonce, timestamp, previous, ...attempt } = intent;
+  const build = { ...attempt, trigger };
+  await journal({ op: "accept", build });
+  // Only the first push preceded its trigger. Never repeat an uncertain start. The watch can close an unclaimed attempt.
+  if (!attempt.trigger) await startBuild(token, target.accountId, trigger, attempt.commit);
+  return [build];
 };

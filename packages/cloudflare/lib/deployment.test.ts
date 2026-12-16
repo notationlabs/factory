@@ -35,7 +35,7 @@ test("a changed source only publishes on the sync after adoption", async (t) => 
   assert.deepEqual(writes, []);
 
   await deploy();
-  assert.deepEqual(writes, ["push"]);
+  assert.deepEqual(writes, ["PATCH /builds/workers/tag", "push"]);
 });
 
 test("a new outpost gets one placeholder, push and build even if the sync repeats", async (t) => {
@@ -45,9 +45,9 @@ test("a new outpost gets one placeholder, push and build even if the sync repeat
   const writes = [...outpost.writes];
   await outpost.deploy();
 
-  assert.equal(started[0]?.build, "build-0");
+  assert.equal(started[0]?.commit, outpost.cloudflare.head);
   assert.ok(await outpost.journal.storage.getAlarm());
-  assert.deepEqual(outpost.writes.filter((write) => write.startsWith("PUT")), [`PUT /workers/scripts/${outpost.worker}`]);
+  assert.deepEqual(outpost.writes.filter((write) => write.endsWith("/versions")), ["POST /workers/workers/tag/versions"]);
   assert.equal(outpost.pushes, 1);
   assert.equal(outpost.starts, 1);
   assert.deepEqual(outpost.writes, writes);
@@ -59,7 +59,7 @@ test("neither the Notation records nor the workflow journal contain source or to
   const { state } = await deploy();
 
   const recorded = readFileSync(databasePath);
-  for (const value of [secret, ...Object.values(source.files)]) {
+  for (const value of [secret, source.publishKey, ...Object.values(source.files)]) {
     assert.equal(recorded.includes(value), false);
     assert.equal(JSON.stringify(state).includes(value), false);
   }
@@ -93,17 +93,8 @@ test("a placeholder with a pending legacy watch is adopted without pushing or re
   assert.deepEqual(outpost.values.get(key), pending);
   assert.deepEqual(outpost.writes, []);
   outpost.cloudflare.built = outpost.cloudflare.app = true;
-  await assert.rejects(outpost.deploy([]), /record its application/);
+  await assert.rejects(outpost.deploy([]), /serving version cannot prove/);
   assert.deepEqual(outpost.writes, []);
-  await outpost.deploy();
-  await assert.rejects(outpost.deploy([]), /Waiting for the build/);
-  outpost.cloudflare.builds.push({
-    build_uuid: "previous", build_trigger_metadata: { commit_hash: "legacy" },
-    status: "stopped", build_outcome: "success", created_on: new Date().toISOString(),
-  });
-  await outpost.deploy([]);
-  assert.equal(outpost.writes[1], "DELETE /containers/applications/app");
-  assert.equal(outpost.values.size, 0);
 });
 
 test("a partial legacy build survives re-import after its source hash disappears", async (t) => {

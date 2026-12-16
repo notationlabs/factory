@@ -1,5 +1,5 @@
-import { cloudflare, CloudflareApiError, cloudflareList } from "./cloudflare-api.ts";
-import type { Start, Target, WatchedBuild } from "./protocol.ts";
+import { cloudflare, cloudflareList } from "./cloudflare-api.ts";
+import type { Source, Target, WatchedBuild } from "./protocol.ts";
 
 export type Build = {
   build_uuid: string;
@@ -27,7 +27,15 @@ type Trigger = {
 };
 
 const base = (accountId: string) => `/accounts/${accountId}/builds`;
-const command = "npx wrangler deploy";
+const command = (owner: string) => `node factory-deploy.mjs ${owner}`;
+export const publicationSettings = (owner: string, source: Source) => ({
+  deploy_command: command(owner),
+  environment_variables: {
+    FACTORY_PUBLISH_KEY: { value: source.publishKey, is_secret: true },
+    FACTORY_ROUTER: { value: source.router, is_secret: false },
+    FACTORY_WORKER: { value: source.worker, is_secret: false },
+  },
+});
 
 export const buildsFor = async (token: string, accountId: string, tag: string) => {
   const builds = await cloudflareList<Build>(token, `${base(accountId)}/workers/${encodeURIComponent(tag)}/builds`, 200);
@@ -39,7 +47,7 @@ export const buildsFor = async (token: string, accountId: string, tag: string) =
 
 export type BuildEvidence = Pick<Build, "build_uuid" | "status" | "build_trigger_metadata" | "trigger">;
 
-export const matchesBuild = (build: BuildEvidence, watched: WatchedBuild) => {
+export const matchesBuild = (build: BuildEvidence, watched: WatchedBuild & { build?: string }) => {
   if (watched.trigger && build.trigger && build.trigger.trigger_uuid !== watched.trigger) return false;
   const metadata = build.build_trigger_metadata;
   if (metadata?.branch && metadata.branch !== "main") return false;
@@ -47,7 +55,7 @@ export const matchesBuild = (build: BuildEvidence, watched: WatchedBuild) => {
   return watched.build ? build.build_uuid === watched.build : metadata?.commit_hash === watched.commit;
 };
 
-export const triggerFor = async (token: string, target: Target, worker: string, tag: string, repoId: string) => {
+export const triggerFor = async (token: string, target: Target, worker: string, tag: string, repoId: string, owner?: string) => {
   const triggers = await cloudflareList<Trigger>(token, `${base(target.accountId)}/workers/${encodeURIComponent(tag)}/triggers`);
   if (!triggers.length) return;
   const trigger = triggers[0]!;
@@ -55,11 +63,12 @@ export const triggerFor = async (token: string, target: Target, worker: string, 
   if (
     triggers.length !== 1 || !trigger.trigger_uuid || trigger.external_script_id !== tag ||
     trigger.branch_includes?.length !== 1 || trigger.branch_includes[0] !== "main" || trigger.branch_excludes?.length ||
-    trigger.deploy_command !== command || trigger.build_command !== "" || trigger.root_directory !== "/" ||
+    (trigger.deploy_command !== "npx wrangler deploy" && (!owner || trigger.deploy_command !== command(owner))) ||
+    trigger.build_command !== "" || trigger.root_directory !== "/" ||
     connection?.provider_type !== "cloudflare_artifacts" || connection.provider_account_id !== target.namespace ||
     connection.repo_id !== repoId || connection.repo_name !== worker
   ) throw new Error(`Cannot verify the Workers Builds trigger for ${worker}.`);
-  return trigger.trigger_uuid;
+  return trigger;
 };
 
 const buildToken = async (token: string, accountId: string) => {
@@ -76,10 +85,13 @@ const buildToken = async (token: string, accountId: string) => {
   return created.build_token_uuid;
 };
 
-export const createTrigger = async (token: string, target: Target, worker: string, tag: string, repoId: string) => {
+export const createTrigger = async (
+  token: string, target: Target, worker: string, tag: string, repoId: string,
+  settings: { deploy_command: string; environment_variables?: ReturnType<typeof publicationSettings>["environment_variables"] },
+) => {
   const build = {
+    ...settings,
     build_command: "",
-    deploy_command: command,
     build_token_uuid: await buildToken(token, target.accountId),
     root_directory: "/",
   };
@@ -97,34 +109,12 @@ export const createTrigger = async (token: string, target: Target, worker: strin
       branch: "main",
     },
   });
-  const id = await triggerFor(token, target, worker, tag, repoId);
-  if (!id) throw new Error(`Workers Builds has no trigger for ${worker}.`);
-  return id;
 };
 
-export const startBuild = async (token: string, accountId: string, trigger: string, commit: string) => {
-  const result = await cloudflare<{ build_uuid?: string } | null>(
-    token, "POST", `${base(accountId)}/triggers/${encodeURIComponent(trigger)}/builds`, { branch: "main", commit_hash: commit },
-  );
-  return result?.build_uuid;
-};
+export const updateTrigger = (token: string, accountId: string, tag: string, settings: ReturnType<typeof publicationSettings>) =>
+  cloudflare(token, "PATCH", `${base(accountId)}/workers/${encodeURIComponent(tag)}`, { production_settings: settings });
 
-/** A timeout or server error can arrive after Cloudflare accepted the build. */
-export const startRejected = (error: unknown) =>
-  error instanceof CloudflareApiError && [400, 401, 403, 404, 422, 429].includes(error.status);
-
-/** A lost POST response can leave only a new, timestamped UUID. Never guess between candidates. */
-export const recoverStart = (builds: Build[], start: Start, trigger: string, commit: string) => {
-  const candidates = builds.filter((build) => {
-    if (start.before.includes(build.build_uuid)) return false;
-    if (build.trigger && build.trigger.trigger_uuid !== trigger) return false;
-    const meta = build.build_trigger_metadata;
-    if (meta?.branch && meta.branch !== "main") return false;
-    if (meta?.commit_hash) return meta.commit_hash === commit;
-    return Date.parse(build.created_on) >= start.since - 1000;
+export const startBuild = (token: string, accountId: string, trigger: string, commit: string) =>
+  cloudflare(token, "POST", `${base(accountId)}/triggers/${encodeURIComponent(trigger)}/builds`, {
+    branch: "main", commit_hash: commit,
   });
-  if (candidates.length !== 1 || !candidates[0]?.build_uuid) {
-    throw new Error(`Cannot confirm a unique Workers Build for commit ${commit}. Check the build history before retrying.`);
-  }
-  return candidates[0].build_uuid;
-};

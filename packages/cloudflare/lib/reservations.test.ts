@@ -1,71 +1,81 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { localOutpost } from "../workers/test/outpost.ts";
+import { legacyOutpost, localOutpost } from "../workers/test/outpost.ts";
 
 test("a name claimed between lookup and create prevents any Worker upload", async (t) => {
   const outpost = await localOutpost(t);
   outpost.cloudflare.conflict = true;
   await assert.rejects(outpost.deploy(), /status 409/);
   assert.ok(outpost.writes.includes("POST /workers/workers"));
-  assert.ok(!outpost.writes.some((event) => event.startsWith("PUT") || event === "push"));
+  assert.ok(!outpost.writes.some((event) => event.endsWith("/versions") || event === "push"));
 });
 
-for (const [field, change] of [
-  ["ID", { tag: "other" }], ["script", { worker: true }], ["trigger", { trigger: true }],
-] as const) {
-  test(`a changed ${field} while recording the reservation blocks the placeholder upload`, async (t) => {
+for (const point of ["after repo", "after reservation", "after trigger"]) {
+  test(`a lost response ${point} creation recovers the original resource`, async (t) => {
     const outpost = await localOutpost(t);
-    outpost.afterJournal((op) => {
-      if (op.op === "pin" && op.creating === "worker" && op.pins.tag) Object.assign(outpost.cloudflare, change);
-    });
+    await outpost.interruptDeployment(point);
 
-    await assert.rejects(outpost.deploy(), /Cannot verify ownership/);
-    assert.ok(!outpost.writes.some((event) => event.startsWith("PUT") || event === "push"));
+    const { started } = await outpost.deploy();
+
+    assert.equal(started.length, 1);
+    assert.equal(outpost.pushes, 1);
+    assert.equal(outpost.starts, 1);
+    assert.equal(outpost.writes.filter((event) => event.startsWith("POST")).length, 5);
+  });
+
+  test(`losing the ownership marker ${point} creation blocks both sync and cleanup`, async (t) => {
+    const { interruptDeployment, cloudflare, writes, destroy, deploy } = await localOutpost(t);
+    await interruptDeployment(point);
+    if (point === "after repo") cloudflare.artifact.description = "other";
+    if (point === "after reservation") cloudflare.tags = ["other"];
+    if (point === "after trigger") cloudflare.triggerRecord.deploy_command = "node factory-deploy.mjs other";
+    const before = [...writes];
+
+    await assert.rejects(deploy(), /Untracked|reservation|trigger/);
+    await assert.rejects(destroy(), /Untracked|reservation|trigger/);
+    assert.deepEqual(writes, before);
   });
 }
 
-test("an operator can only confirm a reservation with the original empty repo and Worker", async (t) => {
-  const { interruptDeployment, cloudflare, repair } = await localOutpost(t);
-  await interruptDeployment("after reservation");
-
-  await assert.rejects(repair("worker", "", "wrong"), /repo ID/);
-  cloudflare.head = "other";
-  await assert.rejects(repair("worker"), /empty Worker/);
-  cloudflare.head = null;
-  cloudflare.worker = true;
-  await assert.rejects(repair("worker"), /empty Worker/);
-
-  cloudflare.worker = false;
-  await repair("worker");
-  await assert.rejects(repair("worker"), /empty Worker/);
-});
-
-for (const action of ["deploy", "destroy"] as const) {
-  test(`after losing the reservation response, ${action} requires the confirmed Worker ID`, async (t) => {
-    const outpost = await localOutpost(t);
-    await outpost.interruptDeployment("after reservation");
-    const resume = outpost[action];
-    await assert.rejects(resume(), /reserved Worker ID/);
-
-    await outpost.repair("worker");
-    outpost.cloudflare.tag = "replacement";
-    await assert.rejects(resume(), /reserved Worker ID/);
-    assert.ok(outpost.writes.every((event) => event.startsWith("POST")));
-    outpost.cloudflare.tag = "tag";
-    await resume();
-    assert.equal(outpost.writes.filter((event) => event === "POST /workers/workers").length, 1);
-    assert.equal(outpost.writes.filter((event) => event.startsWith("PUT")).length, action === "deploy" ? 1 : 0);
-    assert.equal(outpost.cloudflare.reserved, action === "deploy");
-  });
-}
-
-test("an interrupted empty repo needs explicit confirmation of its exact ID", async (t) => {
+test("a different Worker ID blocks the placeholder upload even with the original marker", async (t) => {
   const outpost = await localOutpost(t);
-  await outpost.interruptDeployment("after repo");
-  await assert.rejects(outpost.deploy(), /Untracked/);
-  await assert.rejects(outpost.repair("repo", "", "different"), /repo ID/);
-  await outpost.repair("repo");
-  await assert.rejects(outpost.repair("repo"), /empty repo/);
-  assert.equal((await outpost.deploy()).started.length, 1);
-  assert.equal(outpost.writes.filter((event) => event.endsWith("/repos")).length, 1);
+  await outpost.interruptDeployment("before placeholder");
+  outpost.cloudflare.tag = "replacement";
+
+  await assert.rejects(outpost.deploy(), /reserved Worker ID/);
+  await assert.rejects(outpost.destroy(), /reserved Worker ID/);
+  assert.ok(!outpost.writes.some((event) => event.startsWith("DELETE")));
+});
+
+test("a timed out reservation is found by marker without reserving the name twice", async (t) => {
+  const outpost = await localOutpost(t);
+  outpost.cloudflare.interrupt = "reservation timeout";
+
+  await outpost.deploy();
+
+  assert.equal(outpost.writes.filter((request) => request === "POST /workers/workers").length, 1);
+  assert.equal(outpost.starts, 1);
+});
+
+test("a rate limit after connecting the trigger leaves its creation marker recoverable", async (t) => {
+  const outpost = await localOutpost(t);
+  outpost.cloudflare.interrupt = "trigger readback";
+  await assert.rejects(outpost.deploy(), /429/);
+
+  await outpost.deploy();
+
+  assert.equal(outpost.writes.filter((request) => request === "POST /builds/workers").length, 1);
+  assert.equal(outpost.starts, 1);
+});
+
+test("an application that appeared during adoption cannot slip into the Worker record", async (t) => {
+  const outpost = await legacyOutpost(t);
+  outpost.cloudflare.app = outpost.cloudflare.built = false;
+  outpost.afterJournal((op) => {
+    if (op.op === "pin") outpost.cloudflare.app = outpost.cloudflare.built = true;
+  });
+
+  await assert.rejects(outpost.adopt(), /bindings .* changed/);
+  await assert.rejects(outpost.destroy(), /serving version|Untracked/);
+  assert.deepEqual(outpost.writes, []);
 });

@@ -10,10 +10,12 @@ type Envelope<T> = {
 /** An error from the Cloudflare API, with the response's status. */
 export class CloudflareApiError extends Error {
   readonly status: number;
+  readonly method?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, method?: string) {
     super(message);
     this.status = status;
+    this.method = method;
   }
 }
 
@@ -44,7 +46,7 @@ const request = async <T>(
   } catch {}
   if (!response.ok || envelope?.success === false) {
     const errors = envelope?.errors?.map((e) => `${e.code} ${e.message}`).join("; ") || response.statusText;
-    throw new CloudflareApiError(response.status, `${method} ${path} failed with status ${response.status}: ${errors}`);
+    throw new CloudflareApiError(response.status, `${method} ${path} failed with status ${response.status}: ${errors}`, method);
   }
   if (method === "GET" && (envelope?.success !== true || envelope.result == null)) {
     throw new CloudflareApiError(response.status, `Invalid Cloudflare response for ${path}.`);

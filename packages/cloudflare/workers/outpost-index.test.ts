@@ -71,7 +71,7 @@ test("the index survives interrupted adoption, deployment and destroy, with no r
   assert.deepEqual(await open().repos(), [repo, "acme/new"]);
   const next = { worker: await outpostWorkerName(target, repo, "ci"), container: "ci" };
   await assert.rejects(open().deploy({
-    action: "deploy", repo, target, ref: "commit", sources: [{ ...next, hash: "h", files: { secret: "private" }, executables: [] }],
+    action: "deploy", repo, target, ref: "commit", sources: [{ ...next, hash: "h", files: { secret: "private" }, executables: [], router: "https://router.example", publishKey: "test" }],
   }, fail), /interrupted/);
   await assert.rejects(open().remove(target, repo, fail), /interrupted/);
   assert.ok(kv.has(workersKey(repo)));
@@ -122,7 +122,7 @@ test("a conflicting late inventory cannot replace ownership after an interrupted
   await open().adopt(target, repo, run, seed);
   await assert.rejects(open().deploy({
     action: "deploy", repo, target, ref: "commit",
-    sources: [{ worker, container: "dev", hash: "h", files: {}, executables: [] }],
+    sources: [{ worker, container: "dev", hash: "h", files: {}, executables: [], router: "https://router.example", publishKey: "test" }],
   }, async () => { throw new Error("interrupted"); }), /interrupted/);
   kv.set(workersKey(repo), { ci: await outpostWorkerName(target, repo, "ci") });
   await assert.rejects(open().remove(target, repo, run), /Adopt/);
@@ -142,7 +142,7 @@ test("a failed first attempt must import a matching legacy inventory before retr
   const worker = await outpostWorkerName(target, repo, "dev");
   const unit = { worker, container: "dev", hash: "a".repeat(64) };
   const job: Extract<Deployment, { action: "deploy" }> = {
-    action: "deploy", repo, target, ref: "ref", sources: [{ ...unit, files: {}, executables: [] }],
+    action: "deploy", repo, target, ref: "ref", sources: [{ ...unit, files: {}, executables: [], router: "https://router.example", publishKey: "test" }],
   };
   await open().adopt(target, repo, run, seed);
   await assert.rejects(open().deploy(job, async () => { throw new Error("Untracked"); }));

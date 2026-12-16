@@ -1,3 +1,4 @@
+import { approveBuild } from "../approve-build.ts";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { verifyBuildReport } from "../../../factory/router/run.ts";
 
@@ -6,6 +7,7 @@ export class ServiceGateway extends WorkerEntrypoint {}
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
+    if (path === "/_factory/publish" && request.method === "POST") return approveBuild(request, env.DEPLOYER);
     if (path === "/builds" && request.method === "POST") {
       const { report, signature } = await request.json();
       if (report?.repo !== env.REPO || !signature || !await verifyBuildReport(env.ROOT, report, signature)) {

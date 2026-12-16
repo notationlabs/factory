@@ -5,12 +5,13 @@ import { collectResourceGraph } from "@notation/resource";
 import { sources } from "@notation/std/stateless";
 import { COMPATIBILITY_DATE } from "../../implementations/code.ts";
 import { createRepo, deleteRepo, getNamespace, getRepo, repoToken } from "../../lib/deployment/artifacts.ts";
-import { deploymentScope } from "../../lib/deployment/deploy.ts";
+import { deploymentScope, reconcile } from "../../lib/deployment/deploy.ts";
 import { checkedRepo } from "../../lib/deployment/ownership.ts";
 import { outpostWorkerName, sourceHash } from "../../lib/deployment/protocol.ts";
 import { gitRemote } from "../../lib/deployment/source-commit.ts";
 import { ArtifactsNamespace } from "../../resources/artifacts.ts";
 import { type Account, durableObject, live, redact, secret, testName, waitFor, waitForAuth, workerFixture } from "./cloudflare.ts";
+import { memoryJournal } from "./journal.ts";
 import { deployerImage } from "./image.ts";
 import { stateModules } from "./workerd.ts";
 
@@ -90,7 +91,7 @@ async function stage(t: TestContext, account: Account, cleanup: AsyncDisposableS
     }
   };
   return {
-    account, target, state, worker, container, repo, cleanup, records, image,
+    account, target, state, worker, container, repo, cleanup, records, image, mock: t.mock,
     created, namespace: read, redeploy: () => apply("deploy"),
     readRepo: () => getRepo(token, accountId, namespace, worker),
   };
@@ -115,12 +116,51 @@ export function cloudflareTests(account: Account) {
   });
 }
 
+// Let Cloudflare commit the POST, then drop the connection until this Node runtime closes.
+export async function loseRepoReply(stage: Stage) {
+  const { target, repo, worker, account, state } = stage;
+  const { journal } = memoryJournal();
+  const scope = await deploymentScope(target, repo);
+  const services = { token: account.token, journal: journal.handle.bind(journal) };
+  const runtime = await state.open(scope);
+  const send = globalThis.fetch;
+  let created = false;
+  const connection = stage.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(input).startsWith("https://api.cloudflare.com/")) return send(input, init);
+    if (created) throw new Error("Lost repo response");
+    const reply = await send(input, init);
+    if (init?.method === "POST" && String(input).endsWith("/repos") && reply.ok) {
+      created = true;
+      throw new Error("Lost repo response");
+    }
+    return reply;
+  });
+  try {
+    const source = { worker, container, files: {}, executables: [], hash: await sourceHash({}, []), router: "", publishKey: "" };
+    await assert.rejects(reconcile({ action: "deploy", repo, target, sources: [source], ref: "test" }, services, runtime), /Lost repo response/);
+  } finally {
+    connection.mock.restore();
+    runtime.close();
+  }
+  stage.cleanup.defer(async () => {
+    const cleanup = await state.open(scope);
+    try {
+      await reconcile({ action: "destroy", repo, target, tracked: [{ worker, container }] }, services, cleanup);
+    } finally {
+      cleanup.close();
+    }
+  });
+  const original = await stage.readRepo();
+  assert.ok(original);
+  return original;
+}
+
 export async function artifactsRepo(stage: Stage, token = stage.account.token) {
   const { target, worker } = stage;
   const { accountId, namespace } = target;
   const read = () => getRepo(token, accountId, namespace, worker);
   assert.equal(await read(), undefined);
-  const artifact = checkedRepo(target, worker, await createRepo(token, accountId, namespace, worker));
+  const artifact = checkedRepo(target, worker, await createRepo(token, accountId, namespace, worker, "Factory test"));
   const remote = async () => {
     const write = await repoToken(token, accountId, namespace, worker);
     recordSecretValue(write);
@@ -130,8 +170,7 @@ export async function artifactsRepo(stage: Stage, token = stage.account.token) {
     id: artifact.id,
     head: async () => (await remote()).head(),
     async prepare(files: Record<string, string>, nonce: string, timestamp: number) {
-      const hash = await sourceHash(files, []);
-      return (await remote()).prepare({ worker, container, hash, files, executables: [] }, nonce, timestamp);
+      return (await remote()).prepare({ worker, files, executables: [] }, nonce, timestamp);
     },
     async remove() {
       const current = await read();

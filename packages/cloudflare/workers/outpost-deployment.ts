@@ -2,7 +2,7 @@ import { Container } from "@cloudflare/containers";
 import { type OutpostConfig, outpostKey } from "@notation/factory/router";
 import { waitForEmptyNamespace } from "../lib/deployment/artifacts.ts";
 import { sendDeployment } from "../lib/deployment/client.ts";
-import type { Deployment, JournalOperation } from "../lib/deployment/protocol.ts";
+import type { Deployment, JournalOperation, WatchedBuild } from "../lib/deployment/protocol.ts";
 import type { Lifecycle } from "../lib/outpost-workers.ts";
 import type { BuildWatch } from "./build-watch.ts";
 import { filesKey, OutpostIndex } from "./outpost-index.ts";
@@ -79,18 +79,19 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
     return this.#serialize(async (target) => {
       const { action, prefix } = command;
       if (target.prefix !== prefix) throw new Error("The outpost prefix differs from the hub.");
-      if (action === "repair") {
-        const { repair } = command;
-        if (!(await this.#index.repos()).includes(repair.repo.toLowerCase())) throw new Error("Unknown outpost repo.");
-        await this.#run({ action, repo: repair.repo, target, repair });
-        return { done: true };
-      }
       const result = await this.#index.step(action, target, this.#run, this.#seed);
       if (action === "destroy" && result.done) {
         // The hub can remove the state store and deployer as soon as this step succeeds.
         await waitForEmptyNamespace(await this.env.CLOUDFLARE_BUILDS_TOKEN.get(), target.accountId, target.namespace);
       }
       return result;
+    });
+  }
+
+  retry(build: WatchedBuild) {
+    return this.#serialize(async (target) => {
+      if (await this.ctx.storage.get("draining")) return;
+      await this.#run({ action: "retry", target, repo: build.repo, build });
     });
   }
 

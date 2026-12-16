@@ -1,9 +1,16 @@
 import { getRepo, type Repo } from "./artifacts.ts";
 import { buildsFor, triggerFor } from "./builds.ts";
 import { cloudflare, cloudflareList, cloudflareOrNone } from "./cloudflare-api.ts";
-import { type Journal, type Outpost, outpostWorkerName, type Pins, type Target } from "./protocol.ts";
+import { type Outpost, outpostWorkerName, type Receipt, type Target } from "./protocol.ts";
 
-export type Identity = Outpost & Pins;
+export type Identity = Outpost & {
+  repoId?: string;
+  tag?: string;
+  trigger?: string;
+  appId?: string;
+  namespaceId?: string;
+  owner?: string;
+};
 type Application = { id: string; name: string; durable_objects?: { namespace_id: string } };
 type Binding = {
   name: string;
@@ -58,30 +65,21 @@ const checkPlaceholder = async (token: string, target: Target, worker: string) =
   refuse(worker, "The Worker has no Factory bindings and differs from the placeholder.");
 };
 
-export const createPlaceholder = async (token: string, target: Target, repo: string, identity: Identity, journal: Journal) => {
-  const { worker } = identity;
-  if (await service(token, target, worker)) refuse(worker, "A Worker already exists.");
-  // A script PUT overwrites a namesake. Reserve the name with the create-only API first.
-  await journal({ op: "pin", worker, pins: {}, creating: "worker" });
-  const reserved = await cloudflare<{ name: string; id: string }>(token, "POST", `${account(target)}/workers/workers`, { name: worker });
+// Record the reserved ID in Notation before uploading any code.
+export const reserveWorker = async (token: string, target: Target, worker: string, owner: string) => {
+  const reserved = await cloudflare<{ name: string; id: string }>(
+    token, "POST", `${account(target)}/workers/workers`, { name: worker, tags: [owner] },
+  );
   if (reserved.name !== worker || !reserved.id) refuse(worker, "Cloudflare did not reserve the Worker name.");
-  await journal({ op: "pin", worker, pins: { tag: reserved.id }, creating: "worker" });
-  const live = await inspect(token, target, repo, { ...identity, tag: reserved.id }, true);
-  if (!live.reserved) refuse(worker, "The Worker reservation is no longer empty.");
-  return uploadPlaceholder(token, target, worker, reserved.id, journal);
+  return reserved.id;
 };
 
-export const uploadPlaceholder = async (token: string, target: Target, worker: string, tag: string, journal: Journal) => {
-  const form = new FormData();
-  form.append("metadata", new Blob([JSON.stringify({
-    main_module: "placeholder.js", compatibility_date: target.compatibilityDate,
-  })], { type: "application/json" }));
-  form.append("placeholder.js", new Blob([placeholder], { type: "application/javascript+module" }), "placeholder.js");
-  const result = await cloudflare<{ tag: string }>(token, "PUT", scripts(target, worker), form);
-  if (!result.tag || result.tag !== tag) refuse(worker, "The placeholder tag differs from the reserved Worker.");
-  await journal({ op: "pin", worker, pins: { tag } });
-  return result.tag;
-};
+export const uploadPlaceholder = (token: string, target: Target, tag: string) =>
+  cloudflare(token, "POST", `${workers(target, tag)}/versions?deploy=true`, {
+    compatibility_date: target.compatibilityDate,
+    main_module: "placeholder.js",
+    modules: [{ name: "placeholder.js", content_type: "application/javascript+module", content_base64: btoa(placeholder) }],
+  });
 
 const verifyBindings = (bindings: Binding[], target: Target, repo: string, identity: Identity) => {
   const { worker, container } = identity;
@@ -106,7 +104,7 @@ const verifyBindings = (bindings: Binding[], target: Target, repo: string, ident
 };
 
 /** Wrangler reads the namespace ID from the bindings of the version serving traffic. */
-const servingBindings = async (token: string, target: Target, worker: string) => {
+const servingVersion = async (token: string, target: Target, worker: string) => {
   const path = scripts(target, worker);
   const { deployments } = await cloudflare<{
     deployments: { versions: { version_id: string; percentage: number }[] }[];
@@ -116,16 +114,16 @@ const servingBindings = async (token: string, target: Target, worker: string) =>
   if (versions?.length !== 1 || !version?.version_id || version.percentage !== 100) {
     return refuse(worker, "There is no single serving Worker version.");
   }
-  const { resources } = await cloudflare<{ resources: { bindings: Binding[] } }>(
-    token, "GET", `${path}/versions/${encodeURIComponent(version.version_id)}`,
-  );
-  if (resources.bindings === undefined) return [];
-  if (!Array.isArray(resources.bindings)) return refuse(worker, "Invalid Worker bindings.");
-  return resources.bindings;
+  const { resources, annotations } = await cloudflare<{
+    resources: { bindings?: Binding[] }; annotations?: { "workers/tag"?: string };
+  }>(token, "GET", `${path}/versions/${encodeURIComponent(version.version_id)}`);
+  const { bindings = [] } = resources;
+  if (!Array.isArray(bindings)) return refuse(worker, "Invalid Worker bindings.");
+  return { bindings, version: annotations?.["workers/tag"] };
 };
 
 /** Reads the live version even on delete. A build can replace the placeholder between reconciliations. */
-export const inspect = async (token: string, target: Target, repo: string, identity: Identity, reserving = false) => {
+export const inspect = async (token: string, target: Target, repo: string, identity: Identity) => {
   await checkName(target, repo, identity);
   const { worker } = identity;
   const name = worker.replace(/-{2,}/g, "-");
@@ -141,21 +139,22 @@ export const inspect = async (token: string, target: Target, repo: string, ident
     refuse(worker, "The Container application is ambiguous.");
   }
   // A create-only reservation can exist before the legacy service has a script or a serving deployment.
-  if (reserving) {
-    const reservation = await cloudflareOrNone<{ name: string; id: string }>(token, "GET", workers(target, worker));
+  if (!found?.default_environment?.script?.tag || (!identity.trigger && identity.tag && !identity.namespaceId && !app)) {
+    const reservation = await cloudflareOrNone<{ name: string; id: string; tags?: string[] }>(token, "GET", workers(target, worker));
     if (reservation) {
       const { id } = reservation;
-      const script = found?.default_environment?.script;
-      if (!id || reservation.name !== worker || !identity.tag || identity.tag !== id || !identity.repoId ||
-        !artifact || app || identity.trigger || identity.namespaceId || (script?.tag && script.tag !== id)) {
-        return refuse(worker, "Verify the reserved Worker ID and empty repo before repair.");
+      if (!id || reservation.name !== worker || (identity.tag && identity.tag !== id)) {
+        return refuse(worker, "The reserved Worker ID differs.");
       }
       const versions = await cloudflareList<unknown>(token, `${workers(target, id)}/versions`);
       if (!versions.length) {
-        if (await triggerFor(token, target, worker, id, artifact.id)) return refuse(worker, "The reservation has a trigger.");
+        if (!artifact || app || identity.trigger || identity.namespaceId || !identity.owner ||
+          !reservation.tags?.includes(identity.owner) || await triggerFor(token, target, worker, id, artifact.id)) {
+          return refuse(worker, "The Worker reservation is not empty or belongs to someone else.");
+        }
         return { artifact, tag: id, reserved: true };
       }
-      if (!script?.tag) return refuse(worker, "The reservation has versions but no serving script.");
+      if (!found?.default_environment?.script?.tag) return refuse(worker, "There is no serving script.");
     } else if (found) return refuse(worker, "The Worker reservation is missing.");
   }
   if (!found) {
@@ -166,10 +165,11 @@ export const inspect = async (token: string, target: Target, repo: string, ident
   if (!tag || (identity.tag && identity.tag !== tag) || !artifact) {
     return refuse(worker, "The Worker tag or linked Artifacts repo differs.");
   }
-  const [bindings, trigger] = await Promise.all([
-    servingBindings(token, target, worker),
-    triggerFor(token, target, worker, tag, artifact.id),
+  const [{ bindings, version }, build] = await Promise.all([
+    servingVersion(token, target, worker),
+    triggerFor(token, target, worker, tag, artifact.id, identity.owner),
   ]);
+  const trigger = build?.trigger_uuid;
   if (identity.trigger && trigger !== identity.trigger) refuse(worker, "The trigger ID differs.");
   let namespaceId: string | undefined;
   if (bindings.length) {
@@ -181,10 +181,20 @@ export const inspect = async (token: string, target: Target, repo: string, ident
     if (app || identity.namespaceId) refuse(worker, "A placeholder cannot own a Container application.");
     await checkPlaceholder(token, target, worker);
   }
-  return { artifact, tag, namespaceId, appId: app?.id, trigger };
+  return { artifact, tag, namespaceId, appId: app?.id, trigger, version, gated: build?.deploy_command.startsWith("node ") };
 };
 
 export type Observed = Awaited<ReturnType<typeof inspect>>;
+
+// Wrangler can create the namespace before the image or application. Only the approved version may introduce either ID.
+export const newBindings = (worker: string, live: Observed, receipt: Receipt, adopting = false) => {
+  const { appId, namespaceId } = live;
+  if ((!appId || receipt.pins?.appId) && (!namespaceId || receipt.pins?.namespaceId)) return;
+  if (!adopting && (!receipt.version || live.version !== receipt.version)) {
+    refuse(worker, "The serving version cannot prove who created the application or namespace.");
+  }
+  return { appId, namespaceId };
+};
 
 export const requireComplete = (worker: string, observed: Observed) => {
   if (!observed.artifact || !observed.tag || !observed.trigger) {
@@ -205,8 +215,8 @@ export const idle = async (token: string, target: Target, worker: string, tag: s
   }));
 };
 
-export const deleteWorker = async (token: string, target: Target, repo: string, identity: Identity, reserving = false) => {
-  const live = await inspect(token, target, repo, identity, reserving);
+export const deleteWorker = async (token: string, target: Target, repo: string, identity: Identity) => {
+  const live = await inspect(token, target, repo, identity);
   if (!live.tag) return;
   if (live.tag !== identity.tag) refuse(identity.worker, "The Worker ID was never recorded.");
   if (live.trigger) refuse(identity.worker, "A trigger is still attached.");

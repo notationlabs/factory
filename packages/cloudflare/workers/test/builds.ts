@@ -63,6 +63,11 @@ export const legacyOutpost = async (stage: Stage, token: string) => {
   let adopted = false;
   let reserved: Awaited<ReturnType<typeof workerFixture>> | undefined;
   let trigger: string | undefined;
+  const owner = async () => {
+    const value = (await stage.records()).find((r) => r.id === `build:${worker}`)?.params.Owner;
+    return typeof value === "string" ? value : undefined;
+  };
+  const linked = async (tag: string) => (await triggerFor(token, target, worker, tag, repoId, await owner()))?.trigger_uuid;
 
   // Until adoption finishes, the test owns the setup. Always stop before deleting a dependency of a live resource.
   cleanup.defer(async () => {
@@ -71,11 +76,10 @@ export const legacyOutpost = async (stage: Stage, token: string) => {
       await reserved.verify();
       await waitFor("Workers Builds to stop", async () =>
         (await buildsFor(token, accountId, tag)).every((build) => build.status === "stopped"), buildTimeout);
-      const linked = () => triggerFor(token, target, worker, tag, repoId);
-      assert.equal(await linked(), trigger);
+      assert.equal(await linked(tag), trigger);
       if (adopted) {
         const { pins } = await deployer.receipt();
-        const live = await inspect(token, target, repo, { ...pins, worker, container, repoId, tag, trigger });
+        const live = await inspect(token, target, repo, { ...pins, worker, container, repoId, tag, trigger, owner: await owner() });
         if (live.appId) {
           const path = `${root}/containers/applications/${encodeURIComponent(live.appId)}`;
           const app = await cloudflare<{ configuration: { image: string } }>(token, "GET", path);
@@ -91,7 +95,7 @@ export const legacyOutpost = async (stage: Stage, token: string) => {
       } else {
         if (trigger) {
           await cloudflare(token, "DELETE", `${root}/builds/triggers/${encodeURIComponent(trigger)}`);
-          await waitFor("trigger deletion", async () => !await linked());
+          await waitFor("trigger deletion", async () => !await linked(tag));
         }
         await reserved.remove();
       }
@@ -103,19 +107,21 @@ export const legacyOutpost = async (stage: Stage, token: string) => {
   });
 
   const initial = await artifact.prepare(files, crypto.randomUUID(), Math.floor(Date.now() / 1000));
-  await initial.push();
+  await initial.push(null);
 
   reserved = await workerFixture(account, worker);
   const tag = reserved.id;
   const history = () => buildsFor(token, accountId, tag);
   await reserved.verify();
-  await uploadPlaceholder(token, target, worker, tag, async () => ({ hash }));
-  trigger = await createTrigger(token, target, worker, tag, repoId);
-  const readTrigger = () => triggerFor(token, target, worker, tag, repoId);
+  await uploadPlaceholder(token, target, tag);
+  await createTrigger(token, target, worker, tag, repoId, { deploy_command: "npx wrangler deploy" });
+  const readTrigger = () => linked(tag);
+  trigger = await readTrigger();
+  assert.ok(trigger);
   await deployer.request("/seed");
   return {
     deployer, trigger, readTrigger, history, versions: reserved.versions, head: artifact.head, commit: initial.commit,
-    inspect: () => inspect(token, target, repo, { worker, container, repoId, tag, trigger }),
+    inspect: async () => inspect(token, target, repo, { worker, container, repoId, tag, trigger, owner: await owner() }),
     async adopt() {
       await waitFor("legacy adoption", async () => {
         await deployer.request("/adopt");

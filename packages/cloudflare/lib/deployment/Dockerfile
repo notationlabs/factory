@@ -2,7 +2,7 @@ FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4f
 WORKDIR /app
 COPY package.json npm-shrinkwrap.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-COPY *.ts ./
+COPY *.ts factory-deploy.mjs ./
 USER node
 EXPOSE 8080
 CMD ["node", "server.ts"]

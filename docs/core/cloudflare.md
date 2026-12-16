@@ -45,52 +45,21 @@ You supply the hub's [state store](./infra.md#hub-configuration-files) in `notat
 
 The deployer runs Notation 0.36.0 in Node 24 in a private hub Container. **Docker must be running on the machine that runs `factory infra up` whenever Notation builds the deployer image.** This includes the first deployment, the first upgrade from the Worker-only deployer, a changed image, or a missing registry image. The builder must support `linux/amd64`. Dry runs and teardown need no Docker daemon. Cloudflare Workers Builds handles repository image builds.
 
-Before upgrading, back up the hub state and let pending builds finish. Keep the same app, stage and store. Changing `state` does not move the hub's deployment history.
+Before upgrading, back up the hub state, pause writes from the old deployer and let pending builds finish. Keep the same app, stage and store. Changing `state` does not move the hub's deployment history.
 
 1. The hub registers each repo in the legacy Worker inventory, including repos due for removal. It verifies ownership against Cloudflare and records the live resources and previous source hash. This pass never pushes a commit, uploads a Worker or starts a build.
 2. The router queues the normal sync. A changed source, including a changed Factory Worker bundle, or a previous terminal failure can start a build in this pass. An unchanged source keeps the current Worker, container and worktrees.
 3. Removing a repo destroys its tracked deployment. Hub teardown uses the same path, one repo per signed request. It stops on conflicting ownership, an active build or an incomplete handoff. It never deletes by name prefix.
 
-If a check fails, keep the hub, vault and state store intact. Compare the recorded IDs with the live repo, trigger, Worker bindings and application. Restore the original bindings or permissions and rerun the interrupted operation. For a lost build response, check the Worker build history and Artifacts `main` before syncing again. If the running deployer or its token is unavailable, repair the hub with its original state before attempting teardown. A hub from before this upgrade needs a successful upgrade before `factory infra down`.
+If a check fails, keep the hub, vault and state store intact. Restore the original bindings or permissions and rerun the interrupted operation. If the running deployer or its token is unavailable, restore the hub with its original state before attempting teardown. A hub from before this upgrade needs a successful upgrade before `factory infra down`.
 
 ### Recovering an interrupted build
 
-Retry the sync first. Factory can usually recover a lost response from the Artifacts commit and Workers Builds history. If Wrangler published the Worker but failed to create its Container application, push the corrected source. Factory checks the Worker bindings and reuses its Durable Object namespace. If a previously recorded application has disappeared, Factory stops instead.
+Retry the sync. Factory checks Artifacts `main` and resumes the saved commit. Before Wrangler can publish, the build needs permission from your router at `POST /_factory/publish`. Keep that route reachable from Workers Builds. Only one build can get permission for a commit.
 
-**Only confirm an operation you can verify independently.** For example, if Cloudflare created a build but Factory found several possible matches, check the Worker tag, linked trigger, Artifacts repo ID and `main` commit against Cloudflare's activity and build history. Use the build UUID from the matching run. A matching Worker name alone does not establish ownership.
+If no build gets permission within two hours, Factory closes the attempt. After two minutes it retries once with the same files. If Factory already gave permission, it waits for Cloudflare to confirm that the exact build stopped. Keep the outpost state and build history intact while Factory waits.
 
-Run this from a trusted hub administration script. Supply the router URL, the hub's sync key and the outpost prefix from the same stage. The sync key authorises teardown, so keep it out of repo code and logs.
-
-```ts
-import { repairOutpost } from "@notation/factory-cloudflare";
-
-await repairOutpost(routerUrl, syncKey, prefix, {
-  kind: "started",
-  repo: "acme/api",
-  container: "dev",
-  worker: workerName,
-  repoId: artifactsRepoId,
-  tag: workerTag,
-  trigger: triggerUuid,
-  commit: artifactsCommit,
-  build: buildUuid,
-});
-```
-
-Every repair requires `repo`, `container`, `worker` and `repoId`. Choose the operation that matches the interruption, then rerun the sync or removal.
-
-| `kind` | Additional fields | What to verify |
-| --- | --- | --- |
-| `repo` | None | Factory created this Artifacts repo. It has no `main` commit or Worker yet. |
-| `worker` | `tag` | Factory reserved this exact Worker ID and lost the response. The Worker has no versions, trigger or application, and the repo has no `main` commit. |
-| `trigger` | `tag`, `trigger`, `commit` | Factory created this trigger but lost the response before starting the build. |
-| `started` | `tag`, `trigger`, `commit`, `build` | Workers Builds accepted the initial request with this UUID. Factory watches it without starting another build. |
-| `not-started` | `tag`, `trigger`, `commit` | Cloudflare never accepted the initial start. Allow for delayed visibility before confirming. |
-| `retry-started` | `tag`, `trigger`, `commit`, `build` | Cloudflare accepted the delayed retry. Confirm the retry's UUID after checking its trigger, branch, commit and start time. The original build UUID is invalid here. |
-| `retry-not-started` | `tag`, `trigger`, `commit` | Cloudflare never accepted the delayed retry. Wait at least five minutes. Factory reports the original failure. |
-| `application` | `tag`, `trigger`, `appId`, `namespaceId` | The first build created this application before Factory could record its ID. The namespace matches the serving Worker's `OUTPOSTS` binding. |
-
-If you cannot verify the operation, leave it blocked. A repair cannot replace an ID that Factory has already recorded.
+If Wrangler published the Worker but failed to create its Container application, push the corrected source. Factory checks the serving version tag and Worker bindings before reusing the Durable Object namespace. If a previously recorded application has disappeared, Factory stops.
 
 ## Authentication and tokens
 

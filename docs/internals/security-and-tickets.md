@@ -12,6 +12,7 @@ Notation Factory derives every internal signing secret from a single hub `Random
 | `router:message` | `ReplyMessage` IDs bound to a specific ticket signature |
 | `router:tokens` | `TokenTicket` payloads for `/tokens` refresh requests |
 | `router:builds` | `BuildReport` payloads from `BuildWatch` to `/builds` |
+| `publish:<worker>` | Build-only credential for `POST /_factory/publish` |
 | `router:restart` | Restart links for lost runs |
 | `operator:session` | Signed CLI bearer tokens returned by `/admin/session` |
 | `outpost:<worker>` | Outpost `POST /runs` requests from deployer to outpost Worker |
@@ -47,6 +48,8 @@ When posting a run to an outpost Worker, the deployer signs `${timestamp}.${body
 The outpost Worker rejects payloads older than 5 minutes (`RUN_MAX_AGE_MS`) and delegates verification to `DEPLOYER.verifyRun` over RPC so it never holds `FACTORY_ROOT_KEY`.
 
 The deployer's other requests to an outpost Worker, `POST /instances`, `POST /shell` and `POST /release`, are signed with the `outpost-access:<worker>` key over `${timestamp}.${path}.${body}`. The outpost Worker checks them with `DEPLOYER.verifyRequest`.
+
+Workers Builds gets a secret scoped to one Worker. The deploy command sends it with the current Git commit and build UUID to `POST /_factory/publish`. The deployer verifies the credential and `BuildWatch` grants a version tag to one UUID for the current commit. The command discards the secret before starting Wrangler. The credential cannot sign build reports or authorize cleanup.
 
 `BuildWatch` uses the same pattern for `POST /builds`, attaching a 5-minute `BuildReport` expiry signed with `router:builds`.
 

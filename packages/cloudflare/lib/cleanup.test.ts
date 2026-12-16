@@ -69,7 +69,6 @@ for (const parent of ["artifact", "outpost"]) {
       token: secret, journal: (op) => outpost.journal.handle(op),
     }, runtime), /Incomplete outpost graph/);
     assert.deepEqual(outpost.writes, []);
-    assert.equal((await outpost.receipt())?.pins?.repoId, "repo-id");
   });
 }
 
@@ -108,6 +107,7 @@ test("a destroy resumes after losing the response to a trigger delete", async (t
 test("a build accepted before it appears in history blocks removal until the exact build stops", async (t) => {
   const outpost = await localOutpost(t);
   const first = (await outpost.deploy()).started[0]!;
+  await outpost.approve();
   const accepted = outpost.cloudflare.builds.pop()!;
   await assert.rejects(outpost.destroy(), /Waiting for the build/);
   outpost.cloudflare.builds.push({ ...accepted, build_uuid: "different", build_trigger_metadata: { commit_hash: first.commit } });
@@ -119,16 +119,12 @@ test("a build accepted before it appears in history blocks removal until the exa
   assert.deepEqual((await outpost.destroy()).state, []);
 });
 
-for (const point of ["after repo", "after placeholder", "after push", "reject", "after start", "after watch"]) {
+for (const point of ["after repo", "after reservation", "after placeholder", "after trigger", "after push", "reject", "after start", "after watch"]) {
   test(`removal resumes directly ${point} without publishing`, async (t) => {
     const outpost = await localOutpost(t);
     await outpost.interruptDeployment(point);
     const { worker, container } = outpost.source;
     const remove = () => outpost.destroy([{ worker, container }]);
-    if (point === "after repo") {
-      await assert.rejects(remove(), /Untracked/);
-      await outpost.repair("repo");
-    }
     const count = outpost.writes.length;
     assert.deepEqual((await remove()).state, []);
     assert.ok(outpost.writes.length > count);
@@ -137,3 +133,19 @@ for (const point of ["after repo", "after placeholder", "after push", "reject", 
     assert.equal(outpost.values.size, 0);
   });
 }
+
+test("a build that starts after preflight blocks removal without locking an untouched outpost", async (t) => {
+  const outpost = await legacyOutpost(t);
+  await outpost.adopt();
+  outpost.afterJournal((op) => {
+    if (op.op === "checkIdle") outpost.cloudflare.builds.push({
+      build_uuid: "new", status: "running", build_outcome: null, created_on: new Date().toISOString(),
+    });
+  });
+
+  await assert.rejects(outpost.destroy(), /still publish/);
+  assert.ok(!(await outpost.receipt())?.deleting);
+
+  assert.deepEqual((await outpost.deploy()).started, []);
+  assert.deepEqual(outpost.writes, []);
+});

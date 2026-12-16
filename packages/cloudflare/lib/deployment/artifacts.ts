@@ -3,7 +3,7 @@ import { CloudflareApiError, cloudflare, cloudflareOrNone } from "./cloudflare-a
 const namespacePath = (accountId: string, namespace: string) =>
   `/accounts/${accountId}/artifacts/namespaces/${encodeURIComponent(namespace)}`;
 
-export type Repo = { id: string; name: string; remote: string };
+export type Repo = { id: string; name: string; remote: string; description?: string };
 
 export const createNamespace = (token: string, accountId: string, namespace: string) =>
   cloudflare(token, "POST", `/accounts/${accountId}/artifacts/namespaces`, { namespace });
@@ -37,8 +37,8 @@ export const deleteNamespace = (token: string, accountId: string, namespace: str
 export const getRepo = (token: string, accountId: string, namespace: string, name: string) =>
   cloudflareOrNone<Repo>(token, "GET", `${namespacePath(accountId, namespace)}/repos/${encodeURIComponent(name)}`);
 
-export const createRepo = (token: string, accountId: string, namespace: string, name: string) =>
-  cloudflare<Repo>(token, "POST", `${namespacePath(accountId, namespace)}/repos`, { name, default_branch: "main" });
+export const createRepo = (token: string, accountId: string, namespace: string, name: string, description: string) =>
+  cloudflare<Repo>(token, "POST", `${namespacePath(accountId, namespace)}/repos`, { name, description, default_branch: "main" });
 
 export const deleteRepo = (token: string, accountId: string, namespace: string, name: string) =>
   cloudflareOrNone(token, "DELETE", `${namespacePath(accountId, namespace)}/repos/${encodeURIComponent(name)}`);

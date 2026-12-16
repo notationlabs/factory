@@ -9,7 +9,7 @@ async function watchedBuild(t: TestContext, outcome: Build["build_outcome"]) {
   const { worker, rpc, cloudflare } = outpost;
   cloudflare.built = cloudflare.app = false;
   const build = { worker, tag: "tag", container: "dev", repo, ref: "ref", hash: "hash", commit: "commit", build: "original" };
-  const intent = { ...build, previous: null, manual: true, nonce: "nonce", timestamp: 1 };
+  const intent = { ...build, previous: null, nonce: "nonce", timestamp: 1 };
   await rpc({ op: "reserve", intent });
   await rpc({ op: "accept", build });
   cloudflare.builds.push({
@@ -57,95 +57,15 @@ for (const outcome of ["success", "cancelled"] as const) {
   });
 }
 
-test("a new publication while checking build history prevents a retry of the old source", async (t) => {
-  const { outpost, build, intent, watch, update } = await watchedBuild(t, "fail");
-  await update({ since: 0, retryAt: 1 });
-  const next = { ...build, commit: "new", hash: "new-hash" };
-  outpost.cloudflare.listBuilds = async () => {
-    await outpost.rpc({ op: "reserve", intent: { ...intent, ...next } });
-    await outpost.rpc({ op: "accept", build: next });
-    return outpost.cloudflare.builds;
-  };
+test("an alarm that read an unclaimed watch cannot close a build approved in the meantime", async (t) => {
+  const { outpost, watch, build } = await watchedBuild(t, null);
+  const current = watch()!;
+  const pending = { ...current, owner: "factory-owner", build: undefined };
+  await outpost.journal.storage.put(watchKey(current), pending);
+  const claim = { worker: build.worker, commit: build.commit, uuid: "approved", owner: pending.owner };
+  const version = await outpost.journal.approve(claim);
 
-  await outpost.poller.alarm();
-
-  assert.equal(outpost.starts, 0);
-  assert.equal(watch(), undefined);
-  assert.deepEqual((await outpost.receipt())?.queued, next);
-});
-
-function gate() {
-  let open!: () => void;
-  const ready = new Promise<void>((resolve) => { open = resolve; });
-  return { open, ready };
-}
-
-test("deletion waits for an in-flight retry reservation and refuses the pending build", async (t) => {
-  const { outpost, build, watch, update } = await watchedBuild(t, "fail");
-  await update({ since: 0, retryAt: 1 });
-  const saving = gate();
-  const resume = gate();
-  const response = gate();
-  const { storage } = outpost.journal;
-  const put = storage.put;
-  storage.put = async (key, value) => {
-    if ((value as Stored).starting) {
-      saving.open();
-      await resume.ready;
-    }
-    await put(key, value);
-  };
-  outpost.cloudflare.beforeStart = () => response.ready;
-  outpost.cloudflare.interrupt = "before start";
-
-  const alarm = outpost.poller.alarm();
-  await saving.ready;
-  const deleting = assert.rejects(outpost.rpc({ op: "deleting", worker: build.worker, builds: outpost.cloudflare.builds }), /retry/);
-  await new Promise((resolve) => setImmediate(resolve));
-  resume.open();
-  await deleting;
-
-  assert.equal(outpost.starts, 1);
-  assert.equal(watch()?.trigger, "trigger");
-  assert.equal(watch()?.repoId, "repo-id");
-  assert.deepEqual(watch()?.starting?.before, ["original"]);
-  response.open();
-  await alarm;
-  assert.ok(watch()?.starting);
-});
-
-test("an unconfirmed retry blocks cleanup and publication until its exact build stops", async (t) => {
-  const { outpost, intent, watch, update } = await watchedBuild(t, "fail");
-  const { cloudflare, rpc, poller, worker } = outpost;
-  const remove = () => rpc({ op: "deleting", worker, builds: cloudflare.builds });
-  await update({ since: 0, retryAt: 1 });
-  cloudflare.interrupt = "after start";
-  await poller.alarm();
-  const retry = cloudflare.builds.pop()!;
-  await poller.alarm();
-
-  await assert.rejects(remove(), /retry/);
-  await assert.rejects(rpc({ op: "forget", worker }), /retry/);
-  await assert.rejects(rpc({ op: "reserve", intent: { ...intent, commit: "new" } }), /retry/);
-
-  cloudflare.builds.push(retry);
-  cloudflare.triggerRecord.trigger_uuid = "replacement";
-  await poller.alarm();
-  assert.ok(watch()?.starting);
-  cloudflare.triggerRecord.trigger_uuid = "trigger";
-  cloudflare.artifact.id = "replacement";
-  cloudflare.triggerRecord.repo_connection.repo_id = "replacement";
-  await poller.alarm();
-  assert.ok(watch()?.starting);
-
-  cloudflare.artifact.id = "repo-id";
-  cloudflare.triggerRecord.repo_connection.repo_id = "repo-id";
-  await poller.alarm();
-  assert.equal(watch()?.starting, undefined);
-  assert.equal(watch()?.build, retry.build_uuid);
-  assert.equal(outpost.starts, 1);
-  cloudflare.builds.pop();
-  await assert.rejects(remove(), /Waiting for the build/);
-  cloudflare.builds.push(retry);
-  assert.equal((await remove()).deleting, true);
+  assert.equal(await outpost.journal.save({ ...pending, retryAt: 1 }), false);
+  assert.equal(watch()?.build, "approved");
+  assert.equal(await outpost.journal.approve(claim), version);
 });

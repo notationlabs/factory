@@ -3,160 +3,192 @@ import { test, type TestContext } from "node:test";
 import { signBuildReport } from "@notation/factory/router";
 import { localOutpost, repo, source, target } from "../workers/test/outpost.ts";
 
-async function failedBuild(t: TestContext, outcome: "fail" | "terminated" = "fail") {
+async function failedBuild(t: TestContext) {
   const outpost = await localOutpost(t);
   const { started: [build] } = await outpost.deploy();
-  outpost.cloudflare.builds[0]!.build_outcome = outcome;
+  await outpost.approve();
+  outpost.cloudflare.builds[0]!.build_outcome = "terminated";
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   await outpost.poller.alarm();
   return { outpost, build, advance: (ms: number) => { now += ms; } };
 }
 
-test("BuildWatch waits two minutes before retrying a terminated build", async (t) => {
-  const { outpost, build, advance } = await failedBuild(t, "terminated");
-  assert.equal(outpost.watch(build.commit)?.retryAt, Date.now() + 120_000);
-
+test("a terminated build gets one new commit of the same files after two minutes", async (t) => {
+  const { outpost, build, advance } = await failedBuild(t);
+  const files = outpost.cloudflare.files;
   advance(119_999);
   await outpost.poller.alarm();
-  assert.equal(outpost.starts, 1);
+  assert.equal(outpost.pushes, 1);
 
   advance(1);
   await outpost.poller.alarm();
-  assert.equal(outpost.starts, 2);
-});
 
-test("a lost retry response recovers the build UUID without a third start", async (t) => {
-  const { outpost, build, advance } = await failedBuild(t, "terminated");
-  advance(120_000);
-  outpost.cloudflare.interrupt = "after start";
-  await outpost.poller.alarm();
-  assert.equal(outpost.cloudflare.builds.length, 2);
-
-  await outpost.poller.alarm();
-  assert.equal(outpost.watch(build.commit)?.build, "build-1");
-  assert.equal(outpost.watch(build.commit)?.retried, true);
-
-  outpost.cloudflare.builds[1]!.build_outcome = "fail";
-  await outpost.poller.alarm();
-  assert.equal(outpost.starts, 2);
+  const retry = outpost.cloudflare.head!;
+  assert.notEqual(retry, build.commit);
+  assert.deepEqual(outpost.cloudflare.files, files);
+  assert.equal(outpost.pushes, 2);
+  assert.equal(outpost.starts, 1);
+  assert.equal(outpost.watch(retry)?.retried, true);
   assert.equal(outpost.watch(build.commit), undefined);
-  assert.equal(await outpost.journal.current(build), false);
-  assert.deepEqual(outpost.reports.map(({ report }) => report.state), ["in_progress", "in_progress", "failure"]);
+  await outpost.approve(retry, "second");
+  outpost.cloudflare.builds.push({ ...outpost.cloudflare.builds[0]!, build_uuid: "second", build_outcome: "fail" });
+  await outpost.poller.alarm();
+  advance(120_000);
+  await outpost.poller.alarm();
+
+  assert.equal(outpost.pushes, 2);
+  assert.equal((await outpost.receipt())?.hash, "");
+  assert.deepEqual(outpost.reports.map(({ report }) => report.state), ["in_progress", "failure"]);
   for (const { report, signature } of outpost.reports) {
-    assert.equal(report.ref, "ref");
+    assert.equal(report.ref, build.ref);
     assert.equal(report.repo, repo);
     assert.equal(signature, await signBuildReport("test-root-key", report));
   }
 });
 
-test("a newer push during the retry delay prevents a retry and keeps its hash", async (t) => {
-  const { outpost, build: first, advance } = await failedBuild(t);
-  const second = (await outpost.deploy([await source("dev", "changed")])).started[0]!;
-  advance(120_000);
-  await outpost.poller.alarm();
-  assert.equal(outpost.cloudflare.builds.length, 1);
-  assert.equal(await outpost.journal.current(first), false);
-  assert.equal(await outpost.journal.current(second), true);
-  assert.equal(outpost.reports.at(-1)!.report.state, "failure");
-  outpost.cloudflare.builds.push({
-    build_uuid: "auto", status: "stopped", build_outcome: "success", created_on: new Date().toISOString(),
-    build_trigger_metadata: { commit_hash: second.commit },
+for (const point of ["before push", "after push", "before watch", "after watch"]) {
+  test(`a retry interrupted ${point} never pushes a third commit`, async (t) => {
+    const { outpost, advance } = await failedBuild(t);
+    advance(120_000);
+    outpost.cloudflare.interrupt = point;
+    await outpost.poller.alarm();
+    await outpost.open().alarm();
+
+    assert.equal(outpost.pushes, 2);
+    assert.equal(outpost.watch(outpost.cloudflare.head!)?.retried, true);
+    assert.equal((await outpost.receipt())?.pending, undefined);
   });
+}
+
+test("a new source during the delay cancels the old retry", async (t) => {
+  const { outpost, advance } = await failedBuild(t);
+  const { started: [next] } = await outpost.deploy([await source("dev", "changed")]);
+
+  advance(120_000);
   await outpost.poller.alarm();
-  assert.equal(outpost.reports.at(-1)!.report.state, "success");
+
+  assert.equal(outpost.pushes, 2);
+  assert.equal(outpost.cloudflare.head, next.commit);
+  assert.equal(await outpost.journal.current(next), true);
 });
 
-test("a delayed start with no response blocks both cleanup and a new push", async (t) => {
-  const { outpost, build, advance } = await failedBuild(t);
-  advance(120_000);
-  outpost.cloudflare.interrupt = "before start";
+test("only the first build for the active commit receives a version tag", async (t) => {
+  const outpost = await localOutpost(t);
+  const { started: [build] } = await outpost.deploy();
+  const version = await outpost.approve();
+
+  assert.match(version!, /^[a-f0-9]{24}$/);
+  assert.equal(await outpost.approve(), version);
+  assert.equal(await outpost.approve(build.commit, "another"), undefined);
+  assert.equal(await outpost.approve("another"), undefined);
+  assert.equal(await outpost.approve(build.commit, "build-0", "another"), undefined);
+
   await outpost.poller.alarm();
-  await assert.rejects(outpost.destroy(), /retry/);
-  await assert.rejects(outpost.deploy([await source("dev", "fix")]), /retry/);
-  assert.equal(outpost.cloudflare.head, build.commit);
+  assert.equal(await outpost.approve(), undefined);
+});
+
+test("a missing approved build still blocks cleanup and publication after the deadline", async (t) => {
+  const outpost = await localOutpost(t);
+  const { started: [build] } = await outpost.deploy();
+  await outpost.approve();
+  outpost.cloudflare.builds.length = 0;
+  outpost.watch(build.commit)!.since = 0;
+
+  await outpost.poller.alarm();
+
+  await assert.rejects(outpost.destroy(), /Waiting for the build/);
+  await assert.rejects(outpost.deploy([await source("dev", "new")]), /Waiting for the build/);
+  assert.equal(outpost.pushes, 1);
   assert.ok(!outpost.writes.some((event) => event.startsWith("DELETE")));
-  await assert.rejects(outpost.repair("retry-not-started"), /Cannot rule out a retry/);
-  advance(300_001);
-  await outpost.repair("retry-not-started");
-  await outpost.poller.alarm();
-  assert.equal(outpost.reports.at(-1)?.report.state, "failure");
-  assert.deepEqual((await outpost.destroy()).state, []);
 });
 
-test("an operator can resolve a lost retry response to a verified build without starting another", async (t) => {
-  const { outpost, build: first, advance } = await failedBuild(t, "fail");
-  advance(120_000);
-  outpost.cloudflare.interrupt = "after start";
-  await outpost.poller.alarm();
-  const retry = outpost.cloudflare.builds[1]!;
-  outpost.cloudflare.builds.push({ ...retry, build_uuid: "another" });
-  await outpost.poller.alarm();
-  assert.ok(outpost.watch(first.commit)?.starting);
-  retry.build_trigger_metadata = { commit_hash: "other" };
-  await assert.rejects(outpost.repair("retry-started"), /unique Workers Build/);
-  retry.build_trigger_metadata = { commit_hash: first.commit };
-  await outpost.repair("retry-started");
-  await assert.rejects(outpost.repair("retry-started"), /Cannot verify the interrupted retry/);
-  assert.equal(outpost.watch(first.commit)?.build, "build-1");
-  await outpost.poller.alarm();
-  assert.equal(outpost.reports.at(-1)?.report.state, "success");
-  assert.equal(outpost.watch(first.commit), undefined);
-  assert.equal(outpost.starts, 2);
-});
-
-test("a rejected retry reports the original failure and unlocks a corrected deployment", async (t) => {
-  const { outpost, build: first, advance } = await failedBuild(t, "terminated");
-  advance(120_000);
-  outpost.cloudflare.interrupt = "reject";
-  await outpost.poller.alarm();
-  await outpost.poller.alarm();
-  assert.equal(outpost.reports.at(-1)?.report.state, "failure");
-  assert.equal(outpost.starts, 2);
-  assert.notEqual((await outpost.deploy()).started[0]?.commit, first.commit);
-});
-
-test("a retry refuses a replacement application before starting any build", async (t) => {
+test("when the first start is lost the alarm closes that commit before retrying", async (t) => {
   const outpost = await localOutpost(t);
+  await outpost.interruptDeployment("before start");
+  const first = outpost.cloudflare.head!;
+  outpost.watch(first)!.since = 0;
+  await outpost.poller.alarm();
+  assert.equal(await outpost.approve(first), undefined);
+
+  outpost.watch(first)!.retryAt = 1;
+  await outpost.open().alarm();
+
+  assert.notEqual(outpost.cloudflare.head, first);
+  assert.equal(await outpost.approve(first), undefined);
+  assert.ok(await outpost.approve());
+  assert.equal(outpost.pushes, 2);
+});
+
+test("removing an unclaimed commit prevents late jobs from publishing even after redeploy", async (t) => {
+  const outpost = await localOutpost(t);
+  const { started: [old] } = await outpost.deploy();
+  await outpost.destroy();
+
+  assert.equal(await outpost.approve(old.commit), undefined);
+  outpost.cloudflare.head = null;
   await outpost.deploy();
-  outpost.cloudflare.app = outpost.cloudflare.built = true;
-  outpost.cloudflare.builds[0]!.build_outcome = "fail";
-  await outpost.poller.alarm();
-  assert.equal((await outpost.receipt())?.pins?.appId, "app");
-  const now = Date.now() + 120_001;
-  t.mock.method(Date, "now", () => now);
-  outpost.cloudflare.appRecord.id = "other";
-  await outpost.poller.alarm();
-  assert.equal(outpost.starts, 1);
-  assert.equal(outpost.cloudflare.builds.length, 1);
+  assert.equal(await outpost.approve(old.commit, "old", old.owner), undefined);
+  assert.ok(await outpost.approve());
 });
 
-test("an unacknowledged build keeps its original ref when unchanged source arrives on a new commit", async (t) => {
+test("a report delivered before sync repeats keeps the original ref and clears the queued reply", async (t) => {
   const outpost = await localOutpost(t);
-  const [first] = (await outpost.deploy()).started;
-  const again = () => outpost.run({ action: "deploy", repo, target, sources: [outpost.source], ref: "later" });
-  assert.deepEqual((await again()).started, [first]);
-  await outpost.journal.handle({ op: "reported", worker: first!.worker, commit: first!.commit });
-  assert.deepEqual((await again()).started, []);
+  const { started: [first] } = await outpost.deploy();
+  const repeat = () => outpost.run({ action: "deploy", repo, target, sources: [outpost.source], ref: "new" });
+  assert.deepEqual((await repeat()).started, [first]);
+
+  await outpost.approve();
+  await outpost.poller.alarm();
+
+  assert.deepEqual((await repeat()).started, []);
+  assert.equal(outpost.reports[0]?.report.ref, first.ref);
   assert.equal(outpost.pushes, 1);
 });
 
-test("success before the deployment reply prevents a stale queued acknowledgement", async (t) => {
+for (const outcome of ["success", "fail"] as const) {
+  test(`a ${outcome} result can record the approved version's application before cleanup`, async (t) => {
+    const outpost = await localOutpost(t);
+    await outpost.deploy();
+    outpost.cloudflare.version = (await outpost.approve())!;
+    outpost.cloudflare.built = outpost.cloudflare.app = true;
+    outpost.cloudflare.builds[0]!.build_outcome = outcome;
+
+    await outpost.poller.alarm();
+
+    assert.deepEqual((await outpost.receipt())?.pins, { appId: "app", namespaceId: "do" });
+    outpost.cloudflare.appRecord.id = "replacement";
+    await assert.rejects(outpost.destroy(), /ambiguous/);
+    assert.ok(!outpost.writes.some((event) => event.startsWith("DELETE")));
+  });
+}
+
+test("a failed image can leave only a verified namespace, which a new source can reuse", async (t) => {
   const outpost = await localOutpost(t);
   await outpost.deploy();
-  outpost.cloudflare.built = outpost.cloudflare.app = true;
+  outpost.cloudflare.version = (await outpost.approve())!;
+  outpost.cloudflare.built = true;
+  outpost.cloudflare.builds[0]!.build_outcome = "fail";
   await outpost.poller.alarm();
-  assert.equal(outpost.reports.at(-1)?.report.state, "success");
-  assert.equal((await outpost.receipt())?.pins?.appId, "app");
-  assert.deepEqual((await outpost.deploy()).started, []);
+
+  await outpost.deploy([await source("dev", "fix")]);
+
+  assert.equal((await outpost.receipt())?.pins?.namespaceId, "do");
+  assert.equal(outpost.pushes, 2);
 });
 
-test("an operator can verify a first application when removal precedes the build report", async (t) => {
+test("even matching bindings cannot authorize a new application on an unrelated version", async (t) => {
   const outpost = await localOutpost(t);
   await outpost.deploy();
+  const version = await outpost.approve();
   outpost.cloudflare.built = outpost.cloudflare.app = true;
-  await assert.rejects(outpost.destroy(), /record its application/);
-  await outpost.repair("application");
-  await assert.rejects(outpost.repair("application"), /Cannot confirm application/);
-  assert.deepEqual((await outpost.destroy()).state, []);
+  outpost.cloudflare.version = "unrelated";
+
+  await assert.rejects(outpost.destroy(), /serving version cannot prove/);
+  await assert.rejects(outpost.deploy(), /serving version cannot prove/);
+  assert.ok(!outpost.writes.some((event) => event.startsWith("DELETE")));
+
+  outpost.cloudflare.version = version!;
+  await outpost.destroy();
+  assert.ok(outpost.writes.includes("DELETE /containers/applications/app"));
 });

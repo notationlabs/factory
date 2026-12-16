@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { approveBuild } from "./approve-build.ts";
 import { handle } from "@notation/factory/router";
 import { type RouterEnv, routerStore } from "./router-store.ts";
 import { forwardToService } from "./services.ts";
@@ -9,6 +10,9 @@ type Context = { waitUntil(task: Promise<unknown>): void };
 export default {
   async fetch(request: Request, env: RouterEnv, ctx: Context) {
     const url = new URL(request.url);
+    if (url.pathname === "/_factory/publish" && request.method === "POST" && env.FACTORY_DEPLOYER) {
+      return approveBuild(request, env.FACTORY_DEPLOYER);
+    }
     if (url.pathname === lifecyclePath) {
       if (request.method !== "POST" || !env.FACTORY_SYNC_KEY || !env.FACTORY_DEPLOYER) return new Response(null, { status: 404 });
       const command = await request.json().catch(() => undefined) as LifecycleRequest | undefined;

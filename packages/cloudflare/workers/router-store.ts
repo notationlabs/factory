@@ -15,6 +15,7 @@ import {
   type SessionStore,
 } from "@notation/factory/router";
 import type { DeliveryInbox } from "./inbox.ts";
+import type { Claim } from "../lib/deployment/protocol.ts";
 import type { LifecycleRequest } from "../lib/outpost-workers.ts";
 import type { RepoSync } from "./repo-sync.ts";
 import type { DurableObjectNamespace, KVNamespace, SecretsStoreSecret } from "./types.ts";
@@ -25,6 +26,7 @@ export type RouterEnv = {
   FACTORY_SYNC_KEY?: SecretsStoreSecret;
   FACTORY_DEPLOYER?: RemoteDeployer & {
     trackedRepos(): Promise<string[]>;
+    approveBuild(claim: Claim, authorization: string): Promise<string | undefined>;
     outpostLifecycle(request: LifecycleRequest): Promise<{ done: boolean; repo?: string }>;
   };
   INBOX: DurableObjectNamespace<DeliveryInbox>;

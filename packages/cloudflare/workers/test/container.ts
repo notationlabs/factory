@@ -134,7 +134,7 @@ export const startDeployer = async (stage: Stage, builds?: { token: string; hash
     post,
     request,
     sign: (report: BuildReport) => signBuildReport(root, report),
-    interrupt: (point: "before-worker" | "after-push") => request(`/${point}`),
+    interrupt: (point: "after-push") => request(`/${point}`),
     resume: () => request("/resume"),
     deploy: () => request<WatchedBuild[]>("/apply"),
     remove: () => request("/remove"),

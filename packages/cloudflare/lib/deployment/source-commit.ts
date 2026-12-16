@@ -1,7 +1,11 @@
 import git from "isomorphic-git";
 import http from "isomorphic-git/http/node";
 import { Volume } from "memfs";
-import type { Source } from "./protocol.ts";
+import type { Source, WatchedBuild } from "./protocol.ts";
+type Contents = Pick<Source, "worker" | "files" | "executables"> | Pick<WatchedBuild, "worker" | "commit">;
+const author = (timestamp: number) => ({
+  name: "Notation Factory", email: "notation-factory@users.noreply.github.com", timestamp, timezoneOffset: 0,
+});
 
 type Fs = Parameters<typeof git.init>[0]["fs"] & {
   mkdirSync(path: string, options: { recursive: true }): void;
@@ -39,31 +43,46 @@ export const commitSource = async (
     fs,
     dir,
     message,
-    author: { name: "Notation Factory", email: "notation-factory@users.noreply.github.com", timestamp, timezoneOffset: 0 },
+    author: author(timestamp),
   });
   return { fs, dir, commit };
 };
 
 export type GitRemote = {
   head(): Promise<string | null>;
-  prepare(source: Source, nonce: string, timestamp: number): Promise<{ commit: string; push(): Promise<void> }>;
+  prepare(source: Contents, nonce: string, timestamp: number): Promise<{ commit: string; push(previous: string | null): Promise<void> }>;
 };
 
 export const gitRemote = (url: string, token: string): GitRemote => {
   const remote = { url, http, headers: { authorization: `Bearer ${token}` } };
+  // A retry reuses the exact Git tree. Never check out or execute the repo in the deployment Container.
+  const retry = async (expected: string, message: string, timestamp: number) => {
+    const fs = Volume.fromJSON({}) as unknown as Fs;
+    const dir = "/repo";
+    await git.clone({ ...remote, fs, dir, ref: "main", singleBranch: true, depth: 1, noCheckout: true });
+    const head = await git.resolveRef({ fs, dir, ref: "HEAD" });
+    if (head !== expected) throw new Error("Artifacts main changed before the retry.");
+    const { commit: { tree } } = await git.readCommit({ fs, dir, oid: head });
+    const commit = await git.commit({ fs, dir, tree, parent: [head], message, author: author(timestamp) });
+    return { fs, dir, commit };
+  };
   return {
     async head() {
       const refs = await git.listServerRefs({ ...remote, prefix: "refs/heads/main" });
       return refs.find((ref) => ref.ref === "refs/heads/main")?.oid ?? null;
     },
     async prepare(source, nonce, timestamp) {
-      const { fs, dir, commit } = await commitSource(
-        source.files, source.executables, `Factory build ${source.worker} ${nonce}`, timestamp,
-      );
+      const message = `Factory build ${source.worker} ${nonce}`;
+      const { fs, dir, commit } = "commit" in source
+        ? await retry(source.commit, message, timestamp)
+        : await commitSource(source.files, source.executables, message, timestamp);
       return {
         commit,
-        async push() {
-          const result = await git.push({ ...remote, fs, dir, ref: "main", force: true });
+        async push(previous) {
+          const result = await git.push({
+            ...remote, fs, dir, ref: "main", force: true,
+            onPrePush: ({ remoteRef }) => remoteRef.oid === (previous ?? "0".repeat(40)),
+          });
           if (!result.ok) throw new Error(`Artifacts refused the push to ${source.worker}.`);
         },
       };

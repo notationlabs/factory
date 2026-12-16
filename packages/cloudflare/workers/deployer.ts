@@ -1,15 +1,15 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { deploy, evaluateOutpost, worktree } from "@notation/factory/deployer";
 import type { ReleaseRequest, ShellRequest } from "@notation/factory";
-import { allowsRepo, type OutpostConfig, type Run, type SourceFiles } from "@notation/factory/router";
+import { allowsRepo, timingSafeEqual, type OutpostConfig, type Run, type SourceFiles } from "@notation/factory/router";
 import { deployments, type DeploymentEnv } from "./outpost-deployment.ts";
-import { outpostWorkerName } from "../lib/deployment/protocol.ts";
+import { type Claim, outpostWorkerName } from "../lib/deployment/protocol.ts";
 import { filesKey } from "./outpost-index.ts";
 import { type LifecycleRequest, verifyLifecycle } from "../lib/outpost-workers.ts";
 import { loaderContext } from "./loader.ts";
 import type { DeployerService } from "./outpost-api.ts";
 import runnerModules from "factory:runner-modules";
-import { outpostAccess, postRun, settingsOf, verifyRun } from "./outposts.ts";
+import { outpostAccess, postRun, publishKey, settingsOf, verifyRun } from "./outposts.ts";
 import { listInstances, openShell, releaseShell, verifyOutpostRequest } from "./shell.ts";
 import type { R2Bucket, SecretsStoreSecret, WorkerLoader } from "./types.ts";
 
@@ -53,6 +53,12 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
 
   trackedRepos() {
     return deployments(this.env).repos();
+  }
+
+  async approveBuild(claim: Claim, authorization: string) {
+    const key = await publishKey(await this.env.FACTORY_ROOT_KEY.get(), claim.worker);
+    if (!timingSafeEqual(authorization, `Bearer ${key}`)) return;
+    return this.env.BUILDS.get(this.env.BUILDS.idFromName("builds")).approve(claim);
   }
 
   async outpostLifecycle(request: LifecycleRequest) {

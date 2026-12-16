@@ -6,13 +6,13 @@ import * as v from "valibot";
 import { importWorker } from "../workers/test/worker-import.ts";
 import { OutpostWorkers } from "../resources/outpost-workers.ts";
 import { deleteNamespace } from "./deployment/artifacts.ts";
-import { type LifecycleRequest, repairOutpost, runLifecycle, signLifecycle, verifyLifecycle } from "./outpost-workers.ts";
+import { type LifecycleRequest, runLifecycle, signLifecycle, verifyLifecycle } from "./outpost-workers.ts";
 
 const url = "https://router.example";
 const key = "test-sync-key";
 const prefix = "hub--dev--outpost";
 
-test("the router only forwards a signed repair for the exact repo and resource IDs", async (t) => {
+test("the router rejects an unknown lifecycle action", async (t) => {
   const { default: router } = await importWorker(() => import("../workers/router.ts"));
   const calls: LifecycleRequest[] = [];
   const env = {
@@ -25,13 +25,13 @@ test("the router only forwards a signed repair for the exact repo and resource I
   const send = (request: Request) => router.fetch(request, env, { waitUntil() {} });
   t.mock.method(globalThis, "fetch", async (endpoint: URL, init: RequestInit) => {
     const changed = JSON.parse(String(init.body));
-    changed.repair.repoId = "replacement";
+    changed.action = "other";
     assert.equal((await send(new Request(endpoint, { ...init, body: JSON.stringify(changed) }))).status, 403);
     return send(new Request(endpoint, init));
   });
-  await repairOutpost(url, key, prefix, { kind: "repo", repo: "owner/repo", worker: "worker", container: "dev", repoId: "original" });
+  await runLifecycle(url, key, prefix, "adopt");
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]?.action, "repair");
+  assert.equal(calls[0]?.action, "adopt");
 });
 
 test("namespace cleanup waits for asynchronous repo deletion and never removes an untracked repo", async (t) => {

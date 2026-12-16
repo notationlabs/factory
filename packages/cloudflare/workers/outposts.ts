@@ -30,6 +30,7 @@ export const settingsOf = async (env: OutpostsEnv): Promise<OutpostSettings> => 
   return v.parse(OutpostSettingsSchema, settings);
 };
 
+export const publishKey = (rootKey: string, worker: string) => deriveKey(rootKey, `publish:${worker}`);
 const runKey = (rootKey: string, worker: string) => deriveKey(rootKey, `outpost:${worker}`);
 
 const signed = (key: string, timestamp: string, body: string) => hmacHex(key, `${timestamp}.${body}`);
@@ -73,11 +74,15 @@ export const sourcesFor = async (
   executables: string[],
 ): Promise<Source[]> => {
   const sources: Source[] = [];
+  const root = await env.FACTORY_ROOT_KEY.get();
   const paths = executables.map((path) => `.factory/${path}`).sort();
   for (const [id, container] of Object.entries(outpost.containers)) {
     const worker = await outpostWorkerName(settings, repo, id);
     const source = outpostSource(settings, worker, repo, id, container, files, env.ACCOUNTS);
-    sources.push({ worker, container: id, files: source, executables: paths, hash: await sourceHash(source, paths) });
+    sources.push({
+      worker, container: id, files: source, executables: paths, hash: await sourceHash(source, paths),
+      router: settings.router, publishKey: await publishKey(root, worker),
+    });
   }
   return sources;
 };

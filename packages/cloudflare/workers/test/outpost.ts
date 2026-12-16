@@ -8,7 +8,7 @@ import type { BuildReport } from "@notation/factory/router";
 import type { sources } from "@notation/std/stateless";
 import type { Build } from "../../lib/deployment/builds.ts";
 import { deploymentScope, reconcile } from "../../lib/deployment/deploy.ts";
-import { type Deployment, type Journal, type JournalOperation, outpostWorkerName, type Repair, type Source, sourceHash } from "../../lib/deployment/protocol.ts";
+import { type Deployment, type Journal, type JournalOperation, outpostWorkerName, type Source, sourceHash } from "../../lib/deployment/protocol.ts";
 import { commitSource, type GitRemote } from "../../lib/deployment/source-commit.ts";
 import type { Stored } from "../build-journal.ts";
 import { BuildReports, journalQueue } from "../build-reports.ts";
@@ -28,7 +28,7 @@ export const source = async (container = "dev", text = "confidential-source-text
     Dockerfile: "FROM private-dockerfile",
     "wrangler.json": "private-wrangler-config",
   };
-  return { worker, container, files, executables: [], hash: await sourceHash(files, []) };
+  return { worker, container, publishKey: "fake-build-only-key", router: "https://router.example", files, executables: [], hash: await sourceHash(files, []) };
 };
 
 export const localOutpost = async (t: TestContext, state?: { url: string; token: InstanceType<typeof sources.Env>["credentials"]["value"] }) => {
@@ -39,7 +39,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
   const { worker } = unit;
   const app = { id: "app", name: worker.replace(/-{2,}/g, "-"), durable_objects: { namespace_id: "do" } };
   const artifact = {
-    id: "repo-id", name: worker, remote: `https://acc.artifacts.cloudflare.net/git/hub-namespace/${worker}.git`,
+    id: "repo-id", name: worker, description: "", remote: `https://acc.artifacts.cloudflare.net/git/hub-namespace/${worker}.git`,
   };
   const trigger = {
     trigger_uuid: "trigger", external_script_id: "tag", branch_includes: ["main"], build_command: "",
@@ -62,12 +62,15 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
   const cloudflare = {
     repo: false, worker: false, built: false, trigger: false, app: false, tag: "tag", bindings, artifact, appRecord: app, triggerRecord: trigger,
     head: null as string | null, interrupt: "", unavailableRepo: "", builds, split: false, conflict: false, reserved: false,
+    tags: [] as string[], version: "", files: {} as Record<string, string>,
     listBuilds: async () => builds,
     beforeStart: async (): Promise<void> => {},
   };
   const { journal, values } = memoryJournal();
+  let outage = "";
   const interrupt = (where: string) => {
     if (cloudflare.interrupt === where) {
+      if (["after repo", "after reservation", "after trigger"].includes(where)) outage = where;
       cloudflare.interrupt = "";
       throw new Error(`Interrupted ${where}`);
     }
@@ -75,8 +78,11 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
   const remote: GitRemote = {
     head: async () => cloudflare.head,
     prepare: async (source, nonce, timestamp) => {
-      const { commit } = await commitSource(source.files, source.executables, nonce, timestamp);
-      return { commit, push: async () => {
+      const files = "files" in source ? source.files : cloudflare.files;
+      const { commit } = await commitSource(files, "files" in source ? source.executables : [], nonce, timestamp);
+      return { commit, push: async (previous) => {
+        if (previous !== cloudflare.head) throw new Error("Git head changed before the push.");
+        cloudflare.files = files;
         interrupt("before push");
         writes.push("push");
         cloudflare.head = commit;
@@ -89,9 +95,12 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
   const router = "https://router.example";
   const serialize = journalQueue();
   const rpc: Journal = (op) => serialize(() => journal.handle(op));
-  const open = () => new BuildReports(journal, { ...target, router, sleepAfter: "10m", maxInstances: 5 }, secret, "test-root-key", serialize);
+  const open = () => new BuildReports(journal, { ...target, router, sleepAfter: "10m", maxInstances: 5 }, secret, "test-root-key", serialize,
+    async (build) => { await run({ action: "retry", build, target, repo }); });
   const gateway = { available: true };
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit = {}) => {
+    if (outage === "trigger readback") return Response.json({ success: false }, { status: 429 });
+    if (outage) throw new Error(`Interrupted ${outage}`);
     if (url === `${router}/builds`) {
       reports.push(JSON.parse(String(init.body)));
       return gateway.available ? ok({}) : new Response("Router offline", { status: 503 });
@@ -112,14 +121,27 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     }
     if (path === "/workers/workers" && method === "POST") {
       if (cloudflare.conflict || cloudflare.reserved) return Response.json({ success: false }, { status: 409 });
+      cloudflare.tags = JSON.parse(String(init.body)).tags;
       cloudflare.reserved = true;
+      if (cloudflare.interrupt === "reservation timeout") return Response.json({ success: false }, { status: 408 });
       interrupt("after reservation");
-      return ok({ name: worker, id: cloudflare.tag });
+      return ok({ name: worker, id: cloudflare.tag, tags: cloudflare.tags });
     }
     if (path === `/workers/workers/${worker}`) {
-      return cloudflare.reserved || cloudflare.worker ? ok({ name: worker, id: cloudflare.tag }) : absent();
+      return cloudflare.reserved || cloudflare.worker ? ok({ name: worker, id: cloudflare.tag, tags: cloudflare.tags }) : absent();
     }
-    if (path === "/workers/workers/tag/versions") return ok(cloudflare.worker ? [{ id: "serving" }] : []);
+    if (path === "/workers/workers/tag/versions") {
+      if (method === "GET") return ok(cloudflare.worker ? [{ id: "serving" }] : []);
+      interrupt("before placeholder");
+      assert.ok(cloudflare.reserved);
+      assert.equal(cloudflare.worker, false, "a live Worker must never be overwritten");
+      assert.equal(new URL(url).searchParams.get("deploy"), "true");
+      const { modules } = JSON.parse(String(init.body));
+      assert.equal(atob(modules[0].content_base64), 'export default { fetch: () => new Response("building", { status: 503 }) };');
+      cloudflare.worker = true;
+      interrupt("after placeholder");
+      return ok({ id: "serving" });
+    }
     if (path === "/workers/workers/tag" && method === "DELETE") {
       cloudflare.worker = cloudflare.reserved = false;
       return ok({});
@@ -127,22 +149,14 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     if (path === `/workers/scripts/${worker}/deployments`) {
       return ok({ deployments: [{ versions: [{ version_id: "serving", percentage: cloudflare.split ? 50 : 100 }] }] });
     }
-    if (path === `/workers/scripts/${worker}/versions/serving`) return ok({ resources: cloudflare.built ? { bindings } : {} });
+    if (path === `/workers/scripts/${worker}/versions/serving`) return ok({ resources: cloudflare.built ? { bindings } : {}, annotations: { "workers/tag": cloudflare.version } });
     if (path === `/workers/scripts/${worker}`) {
       if (method === "GET") return new Response('export default { fetch: () => new Response("building", { status: 503 }) };');
-      if (method === "PUT") {
-        interrupt("before placeholder");
-        assert.ok(cloudflare.reserved);
-        assert.equal(cloudflare.worker, false, "a live Worker must never be overwritten");
-        assert.equal(await ((init.body as FormData).get("placeholder.js") as Blob).text(),
-          'export default { fetch: () => new Response("building", { status: 503 }) };');
-        cloudflare.worker = true;
-        interrupt("after placeholder");
-      }
-      return ok({ tag: cloudflare.tag });
+
     }
     if (path === "/artifacts/namespaces/hub-namespace/repos" && method === "POST") {
       if (JSON.parse(String(init.body)).name === cloudflare.unavailableRepo) throw new Error("Second repo unavailable");
+      artifact.description = JSON.parse(String(init.body)).description;
       cloudflare.repo = true;
       interrupt("after repo");
       return ok(artifact);
@@ -151,8 +165,12 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
       if (method === "DELETE") cloudflare.repo = false;
       return cloudflare.repo ? ok(artifact) : absent();
     }
-    if (path === "/builds/workers" && method === "POST") {
+    if ((path === "/builds/workers" && method === "POST") || (path === "/builds/workers/tag" && method === "PATCH")) {
+      const settings = JSON.parse(String(init.body)).production_settings;
+      trigger.deploy_command = settings.deploy_command;
+      assert.equal(settings.environment_variables.FACTORY_PUBLISH_KEY.is_secret, true);
       cloudflare.trigger = true;
+      if (cloudflare.interrupt === "trigger readback") outage = "trigger readback";
       interrupt("after trigger");
       return ok({});
     }
@@ -197,6 +215,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
       const started = await reconcile(job, { token: secret, journal: call, remote: () => remote }, runtime);
       return { started, state: await runtime.state.values() };
     } finally {
+      outage = "";
       runtime.close();
     }
   };
@@ -207,18 +226,12 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     await journal.adopt(worker, hash);
     return result;
   };
-  const repair = (kind: Repair["kind"], commit = cloudflare.head!, repoId = artifact.id) => {
-    const unit = { repo, repoId, worker, container: "dev" };
-    const linked = { ...unit, tag: cloudflare.tag, trigger: trigger.trigger_uuid };
-    const repair: Repair = kind === "repo" ? { kind, ...unit } : kind === "worker" ? { kind, ...unit, tag: cloudflare.tag } :
-      kind === "application" ? { kind, ...linked, appId: app.id, namespaceId: "do" } :
-      kind === "retry-started" || kind === "started" ?
-        { kind, ...linked, commit, build: kind === "started" ? "build-0" : "build-1" } : { kind, ...linked, commit };
-    return run({ action: "repair", repo, target, repair });
-  };
   return {
-    deploy, destroy, adopt, repair, run, cloudflare, journal, values, reports, poller: open(), open, rpc, gateway, databasePath,
+    deploy, destroy, adopt, run, cloudflare, journal, values, reports, poller: open(), open, rpc, gateway, databasePath,
     source: unit, worker, writes,
+    approve(commit = cloudflare.head!, uuid = "build-0", owner = trigger.deploy_command.split(" ").at(-1)!) {
+      return serialize(() => journal.approve({ worker, owner, commit, uuid }));
+    },
     async interruptDeployment(point: string) {
       cloudflare.interrupt = point;
       await assert.rejects(deploy(), point === "reject" ? /failed with status 403/ : new RegExp(`Interrupted ${point}`));

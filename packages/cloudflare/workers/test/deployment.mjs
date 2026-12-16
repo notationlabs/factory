@@ -1,4 +1,4 @@
-import { BuildWatch as Watch, ContainerProxy, OutpostDeployment as Deployment } from "./deployer.mjs";
+import Deployer, { BuildWatch as Watch, ContainerProxy, OutpostDeployment as Deployment } from "./deployer.mjs";
 export { ContainerProxy };
 
 // The temporary Worker binds secrets directly. Production reads them through Secrets Store.
@@ -22,11 +22,7 @@ OutpostDeployment.outboundByHost = {
     if (operation.op === "accept" && await watch.interruption() === "after-push") {
       return new Response(null, { status: 503 });
     }
-    const response = await journal(request, env, ctx);
-    if (operation.op === "pin" && operation.creating === "worker" && await watch.interruption() === "before-worker") {
-      return new Response(null, { status: 503 });
-    }
-    return response;
+    return journal(request, env, ctx);
   },
 };
 
@@ -44,8 +40,13 @@ export class BuildWatch extends Watch {
   }
 }
 
-export default {
-  async fetch(request, env) {
+export default class TestDeployer extends Deployer {
+  constructor(ctx, env) {
+    super(ctx, bindings(env));
+  }
+
+  async fetch(request) {
+    const env = this.env;
     if (request.headers.get("authorization") !== "Bearer " + env.CONTROL) return new Response(null, { status: 401 });
     const deployment = env.DEPLOYMENTS.getByName("outposts");
     const watch = env.BUILDS.getByName("builds");
@@ -65,7 +66,6 @@ export default {
           return Response.json(true);
         case "/adopt":
           return Response.json(await deployment.step({ action: "adopt", prefix: env.PREFIX }));
-        case "/before-worker":
         case "/after-push":
         case "/resume":
           await watch.interruptAt(new URL(request.url).pathname.slice(1));
@@ -86,5 +86,5 @@ export default {
     } catch (error) {
       return new Response(error.message, { status: 500 });
     }
-  },
-};
+  }
+}

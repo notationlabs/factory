@@ -1,4 +1,4 @@
-import type { Build, BuildEvidence } from "./builds.ts";
+import type { BuildEvidence } from "./builds.ts";
 
 export type Target = {
   accountId: string;
@@ -10,20 +10,14 @@ export type Target = {
 };
 
 export type Outpost = { worker: string; container: string };
-export type Source = Outpost & { hash: string; files: Record<string, string>; executables: string[] };
-export type Pins = { repoId?: string; tag?: string; trigger?: string; appId?: string; namespaceId?: string };
-export type Repair = Outpost & { repo: string; repoId: string } & (
-  | { kind: "repo" }
-  | { kind: "worker"; tag: string }
-  | { kind: "trigger" | "not-started" | "retry-not-started"; tag: string; trigger: string; commit: string }
-  | { kind: "started" | "retry-started"; tag: string; trigger: string; commit: string; build: string }
-  | { kind: "application"; tag: string; trigger: string; appId: string; namespaceId: string }
-);
+export type Source = Outpost & { publishKey: string; router: string; hash: string; files: Record<string, string>; executables: string[] };
+export type Pins = { appId?: string; namespaceId?: string };
+export type Claim = { worker: string; owner: string; commit: string; uuid: string };
 
 export type Deployment = { repo: string; target: Target; tracked?: Outpost[] } & (
   | { action: "adopt"; inventory: (Outpost & { hash: string })[] }
   | { action: "deploy"; sources: Source[]; ref: string }
-  | { action: "repair"; repair: Repair }
+  | { action: "retry"; build: WatchedBuild }
   | { action: "destroy" }
 );
 
@@ -35,35 +29,30 @@ export type WatchedBuild = Outpost & {
   hash: string;
   repoId?: string;
   trigger?: string;
-  /** A build started by branch can have no commit in its metadata. */
-  build?: string;
+  owner?: string;
+  retried?: boolean;
 };
 
-export type Start = { since: number; before: string[] };
 export type Intent = WatchedBuild & {
   previous: string | null;
-  manual: boolean;
   nonce: string;
   timestamp: number;
-  starting?: Start;
 };
 
 export type Receipt = {
   hash: string;
   pins?: Pins;
-  creating?: "repo" | "worker" | "trigger";
   imported?: string;
   commit?: string;
   pending?: Intent;
+  version?: string;
   queued?: WatchedBuild;
   deleting?: boolean;
 };
 
 export type JournalOperation =
-  | { op: "pin"; worker: string; pins: Pins; creating?: Receipt["creating"]; imported?: string }
+  | { op: "pin"; worker: string; pins: Pins; imported?: string }
   | { op: "cancel"; worker: string; commit: string; head: string | null }
-  | { op: "cancelRetry"; worker: string; commit: string; tag: string; trigger: string; repoId: string; builds: string[] }
-  | { op: "confirmRetry"; worker: string; commit: string; tag: string; trigger: string; repoId: string; build: Build }
   | { op: "read" | "forget"; worker: string }
   | { op: "checkIdle" | "deleting"; worker: string; builds: BuildEvidence[] }
   | { op: "reserve"; intent: Intent }

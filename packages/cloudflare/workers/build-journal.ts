@@ -1,13 +1,12 @@
-import { type JournalOperation, type Receipt, type Start, type WatchedBuild, sourceKey } from "../lib/deployment/protocol.ts";
-import { matchesBuild, recoverStart } from "../lib/deployment/builds.ts";
+import { type Claim, type JournalOperation, type Receipt, type WatchedBuild, sourceKey } from "../lib/deployment/protocol.ts";
+import { matchesBuild } from "../lib/deployment/builds.ts";
 import type { KVNamespace } from "./types.ts";
 
 export type Stored = WatchedBuild & {
   since: number;
   url?: string;
   retryAt?: number;
-  starting?: Start;
-  retried?: boolean;
+  build?: string;
   terminal?: { state: "success" | "failure" | "cancelled"; url?: string; summary: string };
 };
 
@@ -67,29 +66,28 @@ export class BuildJournal {
     await this.handle({ op: "reported", worker: build.worker, commit: build.commit });
   }
 
-  async beginRetry(build: Stored) {
-    const watch = await this.storage.get(watchKey(build)) as Stored | undefined;
-    if (!watch || watch.starting || watch.retried || !await this.current(build)) return false;
-    const pins = (await this.read(build.worker))?.pins;
-    if (pins && (pins.repoId !== build.repoId || pins.tag !== build.tag || pins.trigger !== build.trigger)) {
-      throw new Error(`The retry target for ${build.worker} changed.`);
-    }
-    await this.storage.put(watchKey(build), build);
-    return true;
+  async approve({ worker, commit, owner, uuid }: Claim) {
+    const receipt = await this.read(worker);
+    if (!receipt || receipt.deleting) return;
+    if (receipt.pending) return receipt.pending.commit === commit ? "pending" : undefined;
+    if (receipt.commit !== commit) return;
+    const id = `${worker}/${commit}`;
+    const watch = await this.storage.get(id) as Stored | undefined;
+    if (!watch || !watch.owner || watch.owner !== owner || watch.terminal || watch.retryAt) return;
+    if (watch.build) return watch.build === uuid ? receipt.version : undefined;
+    const version = crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+    await Promise.all([
+      this.storage.put(id, { ...watch, build: uuid }),
+      this.storage.put(key(worker), { ...receipt, version }),
+    ]);
+    return version;
   }
 
-  /** An operator can resolve the start while an alarm waits for Cloudflare. Only the first result applies. */
-  async finishRetry(build: Stored, uuid?: string, retryUrl?: string) {
-    const name = watchKey(build);
-    const watch = await this.storage.get(name) as Stored | undefined;
-    if (!watch?.starting) return false;
-    const { starting, retryAt, url, ...rest } = watch;
-    const next = { ...rest, retried: true, ...(uuid ? { build: uuid, since: Date.now(), url: retryUrl } : { url }) };
-    const alarm = await this.storage.getAlarm();
-    await Promise.all([
-      this.storage.put(name, next),
-      alarm === null && this.storage.setAlarm(Date.now() + POLL_MS),
-    ]);
+  // A build may have claimed the commit while the alarm waited for Cloudflare.
+  async save(watch: Stored) {
+    const current = await this.storage.get(watchKey(watch)) as Stored | undefined;
+    if (!current || current.build !== watch.build) return false;
+    await this.storage.put(watchKey(watch), watch);
     return true;
   }
 
@@ -99,13 +97,13 @@ export class BuildJournal {
     const record = key(worker);
     const existing = await this.read(worker);
     const receipt = existing ?? { hash: "" };
-    if (["reserve", "checkIdle", "deleting", "forget"].includes(operation.op)) {
+    if (operation.op === "reserve" || operation.op === "checkIdle" || operation.op === "deleting") {
       const watches = await this.storage.list({ prefix: `${worker}/` }) as Map<string, Stored>;
       for (const watch of watches.values()) {
-        if (watch.starting) throw new Error(`A retry for ${worker} has not finished starting.`);
-        if (!receipt.deleting && (operation.op === "checkIdle" || operation.op === "deleting") &&
-          !operation.builds.some((build) => build.status === "stopped" && matchesBuild(build, watch))) {
-          throw new Error(`Waiting for the build of ${worker} to stop before removing it.`);
+        if (watch.terminal || watch.retryAt || (watch.owner && !watch.build)) continue;
+        if (operation.op === "reserve" || (!receipt.deleting &&
+          !operation.builds.some((build) => build.status === "stopped" && matchesBuild(build, watch)))) {
+          throw new Error(`Waiting for the build of ${worker} to stop.`);
         }
       }
     }
@@ -118,7 +116,7 @@ export class BuildJournal {
           if (!value || (old && old !== value)) throw new Error(`Conflicting ${name} for ${worker}.`);
           Object.assign(pins, { [name]: value });
         }
-        const next = { ...receipt, pins, creating: operation.creating };
+        const next = { ...receipt, pins };
         if (operation.imported !== undefined && receipt.imported === undefined) {
           next.imported = operation.imported;
           if (!existing) next.hash = operation.imported;
@@ -126,29 +124,11 @@ export class BuildJournal {
         await this.storage.put(record, next);
         return next;
       }
-      case "confirmRetry":
-      case "cancelRetry": {
-        const name = `${worker}/${operation.commit}`;
-        const watch = await this.storage.get(name) as Stored | undefined;
-        if (!watch?.starting || watch.trigger !== operation.trigger || watch.repoId !== operation.repoId ||
-          watch.tag !== operation.tag || !await this.current(watch)) {
-          throw new Error(`Cannot verify the interrupted retry for ${worker}.`);
-        }
-        if (operation.op === "confirmRetry") {
-          const uuid = recoverStart([operation.build], watch.starting, operation.trigger, operation.commit);
-          await this.finishRetry(watch, uuid);
-        } else if (Date.now() - watch.starting.since < 300_000 || operation.builds.some((id) => !watch.starting!.before.includes(id))) {
-          throw new Error(`Cannot rule out a retry for ${worker}.`);
-        } else {
-          await this.finishRetry(watch);
-        }
-        return receipt;
-      }
       case "cancel": {
         if (receipt.pending?.commit !== operation.commit) throw new Error(`Unexpected start for ${worker}.`);
         const { pending, ...last } = receipt;
         if (operation.head !== pending.commit) {
-          if (pending.starting || operation.head !== pending.previous) throw new Error(`Unexpected Artifacts main for ${worker}.`);
+          if (operation.head !== pending.previous) throw new Error(`Unexpected Artifacts main for ${worker}.`);
           await this.storage.put(record, last);
           return last;
         }
@@ -172,8 +152,7 @@ export class BuildJournal {
         if (receipt.deleting || receipt.pending?.commit !== build.commit || receipt.pending.hash !== build.hash) {
           throw new Error(`Unexpected build receipt for ${worker}.`);
         }
-        if (receipt.pins?.trigger && receipt.pins.trigger !== build.trigger) throw new Error(`Unexpected trigger for ${worker}.`);
-        const { pending: _, ...rest } = receipt;
+        const { pending: _, version, ...rest } = receipt;
         const next = { ...rest, hash: build.hash, commit: build.commit, queued: build };
         const alarm = await this.storage.getAlarm();
         // The watch, source and alarm must commit in the same storage transaction.
@@ -191,12 +170,14 @@ export class BuildJournal {
         return next;
       }
       case "deleting": {
-        if (receipt.pending) throw new Error(`A build handoff for ${worker} has not finished.`);
-        const next = { ...receipt, deleting: true };
+        const { pending, ...rest } = receipt;
+        const next = { ...rest, deleting: true };
         await this.storage.put(record, next);
         return next;
       }
       case "forget": {
+        if (!existing) return receipt;
+        if (!receipt.deleting) throw new Error(`Cannot forget a live outpost ${worker}.`);
         const watches = await this.storage.list({ prefix: `${worker}/` });
         await this.kv.delete(sourceKey(worker));
         await Promise.all([this.storage.delete(record), ...[...watches.keys()].map((k) => this.storage.delete(k))]);

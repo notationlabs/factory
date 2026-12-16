@@ -11,7 +11,7 @@ import { deploymentScope, reconcile } from "../../lib/deployment/deploy.ts";
 import { type Deployment, type Journal, type JournalOperation, outpostWorkerName, type Repair, type Source, sourceHash } from "../../lib/deployment/protocol.ts";
 import { commitSource, type GitRemote } from "../../lib/deployment/source-commit.ts";
 import type { Stored } from "../build-journal.ts";
-import { BuildReports } from "../build-reports.ts";
+import { BuildReports, journalQueue } from "../build-reports.ts";
 import { memoryJournal } from "./journal.ts";
 
 export const target = {
@@ -62,6 +62,8 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
   const cloudflare = {
     repo: false, worker: false, built: false, trigger: false, app: false, tag: "tag", bindings, artifact, appRecord: app, triggerRecord: trigger,
     head: null as string | null, interrupt: "", unavailableRepo: "", builds, split: false, conflict: false, reserved: false,
+    listBuilds: async () => builds,
+    beforeStart: async (): Promise<void> => {},
   };
   const { journal, values } = memoryJournal();
   const interrupt = (where: string) => {
@@ -85,11 +87,14 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
   const ok = (result: unknown) => Response.json({ success: true, result });
   const absent = () => Response.json({ success: false }, { status: 404 });
   const router = "https://router.example";
-  const poller = new BuildReports(journal, { ...target, router, sleepAfter: "10m", maxInstances: 5 }, secret, "test-root-key");
+  const serialize = journalQueue();
+  const rpc: Journal = (op) => serialize(() => journal.handle(op));
+  const open = () => new BuildReports(journal, { ...target, router, sleepAfter: "10m", maxInstances: 5 }, secret, "test-root-key", serialize);
+  const gateway = { available: true };
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit = {}) => {
     if (url === `${router}/builds`) {
       reports.push(JSON.parse(String(init.body)));
-      return ok({});
+      return gateway.available ? ok({}) : new Response("Router offline", { status: 503 });
     }
     const path = new URL(url).pathname.replace("/client/v4/accounts/acc", "");
     const method = init.method ?? "GET";
@@ -152,8 +157,9 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
       return ok({});
     }
     if (path === "/builds/workers/tag/triggers") return ok(cloudflare.trigger ? [trigger] : []);
-    if (path === "/builds/workers/tag/builds") return ok(builds);
+    if (path === "/builds/workers/tag/builds") return ok(await cloudflare.listBuilds());
     if (path === "/builds/triggers/trigger/builds" && method === "POST") {
+      await cloudflare.beforeStart();
       interrupt("before start");
       if (cloudflare.interrupt === "reject") {
         cloudflare.interrupt = "";
@@ -182,7 +188,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
       new NodeDurableRuntime({ databasePath, deployment });
     const call: Journal = async (op) => {
       if (op.op === "accept") interrupt("before watch");
-      const result = await journal.handle(op);
+      const result = await rpc(op);
       afterJournal(op);
       if (op.op === "accept") interrupt("after watch");
       return result;
@@ -211,7 +217,7 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     return run({ action: "repair", repo, target, repair });
   };
   return {
-    deploy, destroy, adopt, repair, run, cloudflare, journal, values, reports, poller, databasePath,
+    deploy, destroy, adopt, repair, run, cloudflare, journal, values, reports, poller: open(), open, rpc, gateway, databasePath,
     source: unit, worker, writes,
     async interruptDeployment(point: string) {
       cloudflare.interrupt = point;

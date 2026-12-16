@@ -76,6 +76,8 @@ Wrangler can publish the Worker before creating its application. Factory records
 
 Before it removes a trigger, Factory checks every page of build history for active publishers. If Cloudflare has accepted a build but hasn't listed it yet, removal waits. Each outstanding watch must match a stopped build by UUID or, for automatic builds, by commit.
 
+The deployment graph must contain the parent records for each resource. A Build stores the Worker tag and Artifacts ID, but if its Worker or Artifact record is missing, Factory stops before deleting anything. Restore the outpost store before trying again.
+
 Before retrying, Factory verifies the serving Worker and its recorded resources again. It records the retry UUID before reporting progress. If Cloudflare rejects the retry, Factory reports the original failure. An unresolved retry blocks new pushes and deletion even after the normal watch timeout. If Cloudflare's history leaves several possible retries, [confirm the correct UUID from the hub](../core/cloudflare.md#recovering-an-interrupted-build).
 
 For a blocked repo removal, `RepoSync` records the error in the deploy log and retries up to 12 times. The wait starts at 30 seconds and doubles up to 15 minutes. Other repos can deploy during that wait. Before removal, the router checks the allow list and skips deletion if the hub can read and serve the repo again.

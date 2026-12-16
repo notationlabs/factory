@@ -403,6 +403,23 @@ for (const mismatch of ["repo", "remote", "tag", "trigger", "router", "namespace
   });
 }
 
+for (const parent of ["artifact", "outpost"]) {
+  test(`a missing ${parent} record stops removal even when the Build still has its ID`, async (t) => {
+    const f = await fixture(t);
+    f.existing();
+    await f.adopt();
+    const runtime = new NodeDurableRuntime({ databasePath: f.databasePath, deployment: await deploymentScope(target, repo) });
+    t.after(() => runtime.close());
+    const records = await runtime.state.values();
+    t.mock.method(runtime.state, "values", async () => records.filter(({ id }) => !id.startsWith(`${parent}:`)));
+    await assert.rejects(reconcile({ action: "destroy", target, repo }, {
+      token: secret, journal: (op) => f.journal.handle(op),
+    }, runtime), /Incomplete outpost graph/);
+    assert.deepEqual(f.events, []);
+    assert.equal((await f.journal.read(f.unit.worker))?.pins?.repoId, "repo-id");
+  });
+}
+
 test("cleanup checks all build pages and rejects a missing or partial trigger list", async (t) => {
   const pages: number[] = [];
   let triggers: unknown = [];

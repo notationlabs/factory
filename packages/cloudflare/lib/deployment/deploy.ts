@@ -34,6 +34,7 @@ const assigned = { propertyType: "computed", presence: "required", primaryKey: t
 const observed = { propertyType: "computed", presence: "optional", value: v.string() } as const;
 const location = { AccountId: key, Namespace: key, Repo: key, Worker: key, Container: key };
 const provider = "@notation/factory-cloudflare";
+const types = { artifact: "factory/outposts/Artifact", outpost: "factory/outposts/Worker", build: "factory/outposts/Build" } as const;
 const missing = (worker: string): never => { throw new ResourceNotFoundError(`No resource for ${worker}.`); };
 
 const identity = (params: Location & Partial<BuildKey>) => ({
@@ -45,11 +46,26 @@ const preflight = async (job: Deployment, services: Services, runtime: NodeDurab
   const { target, repo } = job;
   const previous = new Map<string, Identity>();
   const recordedHashes = new Map<string, string>();
-  for (const record of await runtime.state.values()) {
+  const records = await runtime.state.values();
+  const ids = new Set(records.map((record) => record.id));
+  for (const record of records) {
     const saved = { ...record.params, ...record.output };
     if (record.provider !== provider || saved.AccountId !== target.accountId || saved.Namespace !== target.namespace ||
       saved.Repo !== repo.toLowerCase() || typeof saved.Worker !== "string" || typeof saved.Container !== "string" ||
-      record.retired?.length) throw new Error(`Unexpected outpost state at ${record.id}.`);
+      record.kind || record.retired?.length) throw new Error(`Unexpected outpost state at ${record.id}.`);
+    // A Build also carries its parents' IDs. Those copies cannot replace the parent records during destroy.
+    const kind = Object.entries(types).find(([, type]) => type === record.type)?.[0];
+    const parents = kind === "artifact" ? [] : [`artifact:${saved.Worker}`];
+    if (kind === "build") parents.push(`outpost:${saved.Worker}`);
+    if (!kind || record.id !== `${kind}:${saved.Worker}` || parents.length !== record.dependsOn?.length ||
+      parents.some((id) => !ids.has(id) || !record.dependsOn?.includes(id))) {
+      throw new Error(`Incomplete outpost graph at ${record.id}. Restore the outpost store.`);
+    }
+    for (const field of ["AccountId", "Namespace", "Repo", "Worker", "Container", "RepoId", "Tag"]) {
+      if (field in record.params && field in record.output && record.params[field] !== record.output[field]) {
+        throw new Error(`Conflicting ${field} at ${record.id}.`);
+      }
+    }
     const current = previous.get(saved.Worker) ?? { worker: saved.Worker, container: saved.Container };
     if (current.container !== saved.Container) throw new Error(`Conflicting containers at ${record.id}.`);
     if (typeof record.params.Hash === "string") recordedHashes.set(saved.Worker, record.params.Hash);
@@ -261,7 +277,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
 
   const Artifact = defineResource<{
     Key: ArtifactKey; CreateParams: Location; UpdateParams: {}; ReadResult: {};
-  }>({ type: "factory/outposts/Artifact", provider }).defineSchema({
+  }>({ type: types.artifact, provider }).defineSchema({
     ...location, RepoId: assigned,
   }).defineOperations({
     find: async (params) => {
@@ -295,7 +311,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
 
   const Worker = defineResource<{
     Key: WorkerKey; CreateParams: ArtifactKey; UpdateParams: {}; ReadResult: { ApplicationId?: string; NamespaceId?: string };
-  }>({ type: "factory/outposts/Worker", provider }).defineSchema({
+  }>({ type: types.outpost, provider }).defineSchema({
     ...location, RepoId: key, Tag: assigned, ApplicationId: observed, NamespaceId: observed,
   }).defineOperations({
     find: async (params) => {
@@ -345,7 +361,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
 
   const Build = defineResource<{
     Key: BuildKey; CreateParams: BuildParams; UpdateParams: { Hash: string }; ReadResult: { Hash: string };
-  }>({ type: "factory/outposts/Build", provider }).defineSchema({
+  }>({ type: types.build, provider }).defineSchema({
     ...location, RepoId: key, Tag: key, Trigger: assigned, Hash: field,
   }).defineOperations({
     find: async (params) => {

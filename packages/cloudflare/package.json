@@ -17,7 +17,9 @@
     "implementations",
     "lib",
     "resources",
-    "workers"
+    "workers",
+    "!workers/test",
+    "!**/*.test.ts"
   ],
   "publishConfig": {
     "access": "public"

@@ -84,7 +84,7 @@ const preflight = async (job: Deployment, services: Services, graph: Map<string,
     const live = await inspect(token, target, repo, deleting ? { ...unit, trigger: undefined } : unit);
     if (live.trigger && unit.trigger && live.trigger !== unit.trigger) throw new DeploymentRejected(`Changed trigger for ${worker}.`);
     if (!deleting && ((unit.appId && !live.appId) || (unit.tag && !live.tag) || (unit.repoId && !live.artifact))) {
-      throw new DeploymentRejected(`A recorded resource for ${worker} is missing.`);
+      throw new Error(`A recorded resource for ${worker} is missing.`);
     }
     const legacy = (importing || receipt.source?.kind === "imported") && receipt.state !== "staging" && !unit.creating;
     if (live.trigger && !live.gated && !legacy) throw new DeploymentRejected(`The deployment command for ${worker} changed.`);
@@ -166,7 +166,7 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     },
     read: async ({ Worker, RepoId }) => {
       const artifact = await artifactFor(Worker);
-      if (!artifact) throw new DeploymentRejected(`The recorded Artifacts repo ${Worker} is missing.`);
+      if (!artifact) throw new Error(`The recorded Artifacts repo ${Worker} is missing.`);
       checkedRepo(target, Worker, artifact, RepoId);
       return {};
     },
@@ -195,7 +195,8 @@ export const reconcile = async (job: Deployment, services: Services, runtime: No
     },
     read: async ({ Worker, Tag }) => {
       const live = await observe(Worker);
-      if (live.tag !== Tag) throw new DeploymentRejected(`The recorded Worker ${Worker} is missing or changed.`);
+      if (!live.tag) throw new Error(`The recorded Worker ${Worker} is missing.`);
+      if (live.tag !== Tag) throw new DeploymentRejected(`The recorded Worker ${Worker} changed.`);
       if (live.reserved) verified.set(Worker, live);
       return {};
     },

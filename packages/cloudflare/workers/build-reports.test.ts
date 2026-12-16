@@ -170,7 +170,7 @@ for (const [resource, path, status] of readFailures) {
     const outpost = await localOutpost(t);
     const { started: [build] } = await outpost.deploy();
     await outpost.approve();
-    outpost.cloudflare.failNextRead.set(path.replace(":worker", build.worker), status);
+    outpost.cloudflare.failNextRead(path.replace(":worker", build.worker), status);
 
     await outpost.fire();
 

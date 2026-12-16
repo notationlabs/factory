@@ -19,7 +19,7 @@ export const localHub = async (t: TestContext) => {
   const settings = { ...target, router: "https://router.example", sleepAfter: "10m" };
   await kv.put("settings", JSON.stringify(settings));
   const secret = { get: async () => "test-root-key" };
-  const config = { containers: { dev: { runtimes: [] } } };
+  const config = { containers: { dev: { runtimes: [], instanceType: "basic" } } };
   const statuses: FactoryStatus[] = [];
   const checks: [string, string][] = [];
   let ref: string;
@@ -62,6 +62,7 @@ export const localHub = async (t: TestContext) => {
     outpost, statuses, checks, push, alarm, fire, config,
     poll: () => outpost.fire(watch),
     latest: () => store.deploys!.build(repo, "dev"),
+    repos: () => deployer.trackedRepos(),
     claim: (uuid: string) => watch.approve({
       worker: outpost.worker, commit: outpost.cloudflare.head!, owner: outpost.watch(outpost.cloudflare.head!)!.owner!, uuid,
     }),

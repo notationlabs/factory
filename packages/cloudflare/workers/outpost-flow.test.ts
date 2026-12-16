@@ -74,18 +74,40 @@ test("Cloudflare refusing a Worker reservation stops the deploy queue", async (t
 });
 
 
-test("a placeholder that takes time to appear is checked again before the first push", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+const delayedReads = [
+  ["Artifacts repo", "repo", "/artifacts/namespaces/hub-namespace/repos/:worker"],
+  ["Worker reservation", "reserved", "/workers/workers/:worker"],
+  ["placeholder", "worker", "/workers/workers/:worker"],
+  ["first deployment", "worker", "/workers/scripts/:worker/deployments"],
+] as const;
+
+for (const [name, created, path] of delayedReads) {
+  test(`a 404 reading the new ${name} resumes from the recorded ID`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const hub = await localHub(t);
+    const { worker, cloudflare } = hub.outpost;
+    cloudflare.failNextRead(path.replace(":worker", worker), 404, () => cloudflare[created]);
+
+    await hub.push("first");
+    assert.equal(hub.outpost.pushes, 0);
+    assert.equal(hub.statuses.length, 0);
+
+    t.mock.timers.tick(30_000);
+    await hub.fire();
+    assert.equal(hub.statuses[0]?.state, "deployed");
+    assert.equal(hub.outpost.pushes, 1);
+    assert.equal(hub.outpost.starts, 1);
+  });
+}
+
+
+test("invalid image settings do not add a new repo to the cleanup index", async (t) => {
   const hub = await localHub(t);
-  hub.outpost.cloudflare.failNextRead.set(`/workers/scripts/${hub.outpost.worker}/deployments`, 404);
+  hub.config.containers.dev.instanceType = "invalid";
 
-  await hub.push("first");
-  assert.equal(hub.outpost.pushes, 0);
-  assert.equal(hub.statuses.length, 0);
+  await hub.push("broken");
 
-  t.mock.timers.tick(30_000);
-  await hub.fire();
-  assert.equal(hub.statuses[0]?.state, "deployed");
-  assert.equal(hub.outpost.pushes, 1);
-  assert.equal(hub.outpost.starts, 1);
+  assert.match(hub.statuses[0]?.error ?? "", /no instance type/);
+  assert.deepEqual(await hub.repos(), []);
+  assert.deepEqual(hub.outpost.writes, []);
 });

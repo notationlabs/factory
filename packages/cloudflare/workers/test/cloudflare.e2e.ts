@@ -5,7 +5,7 @@ import { publication } from "../../lib/deployment/protocol.ts";
 import { checkBuildsAccess, legacyOutpost, newOutpost } from "./builds.ts";
 import { credentials, redact, waitFor, workerFixture } from "./cloudflare.ts";
 import { startDeployer } from "./container.ts";
-import { artifactsRepo, cloudflareTests, loseRepoReply } from "./stage.ts";
+import { artifactsRepo, cloudflareTests, loseRepoReply, trackOutposts } from "./stage.ts";
 
 if (import.meta.main) {
   const { values } = parseArgs({
@@ -115,6 +115,20 @@ if (import.meta.main) {
       assert.deepEqual(await stranger.versions(), []);
       assert.equal((await stage.readRepo())?.id, original.id);
       assert.deepEqual(await stage.records(), records);
+    });
+
+    test("signed teardown drains an interrupted repo before releasing the cleanup record", async (stage) => {
+      const hub = await startDeployer(stage);
+      const destroy = await trackOutposts(stage, hub.lifecycle);
+      await hub.clearContainers();
+      await loseRepoReply(stage);
+      assert.deepEqual(await hub.repos(), [stage.repo]);
+
+      await destroy();
+
+      assert.deepEqual(await hub.repos(), []);
+      assert.deepEqual(await stage.records(), []);
+      assert.equal(await stage.readRepo(), undefined);
     });
 
     test("removing the interrupted container clears its resources but keeps the repo managed", async (stage) => {

@@ -145,7 +145,7 @@ export const inspect = async (token: string, target: Target, repo: string, ident
   }
   const tag = found.id;
   if (!tag || found.name !== worker || (identity.tag && identity.tag !== tag)) return refuse(worker, "The Worker ID differs.");
-  if (!artifact) return refuse(worker, "The linked Artifacts repo is missing.");
+  if (!artifact) throw new Error(`The linked Artifacts repo for ${worker} is missing.`);
   // Cloudflare assigns the ID before the Worker has any versions.
   if (!identity.trigger && !identity.namespaceId && !app) {
     const versions = await cloudflareList<unknown>(token, `${workers(target, tag)}/versions`);
@@ -161,6 +161,7 @@ export const inspect = async (token: string, target: Target, repo: string, ident
     triggerFor(token, target, worker, tag, artifact.id, identity.owner),
   ]);
   const trigger = build?.id;
+  if (identity.trigger && !trigger) throw new Error(`Cannot read the linked trigger for ${worker}.`);
   if (identity.trigger && trigger !== identity.trigger) refuse(worker, "The trigger ID differs.");
   let namespaceId: string | undefined;
   if (bindings.length) {

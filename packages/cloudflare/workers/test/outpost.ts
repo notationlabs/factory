@@ -59,12 +59,15 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
   const writes: string[] = [];
   const reports: { report: BuildReport; signature: string }[] = [];
   const builds: Build[] = [];
+  let failedRead: { path: string; status: number; when: () => boolean } | undefined;
   const cloudflare = {
     repo: false, worker: false, built: false, trigger: false, app: false, tag: "tag", bindings, artifact, appRecord: app, triggerRecord: trigger,
     head: null as string | null, interrupt: "", unavailableRepo: "", builds, split: false, conflict: false, reserved: false,
     tags: [] as string[], version: "", files: {} as Record<string, string>,
     listBuilds: async () => builds,
-    failNextRead: new Map<string, number>(),
+    failNextRead(path: string, status: number, when = () => true) {
+      failedRead = { path, status, when };
+    },
     beforeStart: async (): Promise<void> => {},
   };
   const { journal, values, kv, fire } = memoryJournal();
@@ -111,9 +114,9 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     }
     const path = new URL(url).pathname.replace("/client/v4/accounts/acc", "");
     const method = init.method ?? "GET";
-    if (method === "GET" && cloudflare.failNextRead.has(path)) {
-      const status = cloudflare.failNextRead.get(path)!;
-      cloudflare.failNextRead.delete(path);
+    if (method === "GET" && path === failedRead?.path && failedRead.when()) {
+      const { status } = failedRead;
+      failedRead = undefined;
       return Response.json({ success: false }, { status });
     }
     if (method !== "GET") writes.push(`${method} ${path}`);

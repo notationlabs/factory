@@ -103,17 +103,18 @@ export const startDeployer = async (stage: Stage, builds?: { token: string; hash
     ],
   });
   await waitForAuth(url);
-  // On a new workers.dev hostname a different edge can still serve Cloudflare's unassigned-host page.
+  // The new hostname can reach a different edge from the one that answered the auth check.
   const post = (path: string, body?: unknown) => waitFor("the gateway route", async () => {
     const response = await fetch(url + path, {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(300_000),
       headers: path === "/builds" ? { "content-type": "application/json" } : { authorization: `Bearer ${control}` },
       body: JSON.stringify(body),
     });
-    if (response.status === 404 && response.headers.get("content-type")?.includes("text/html")) {
+    if ((response.status === 404 || response.status === 500) && response.headers.get("content-type")?.includes("text/html")) {
       const html = await response.text();
-      if (html.includes("<title>Page not found</title>") && html.includes("workers.cloudflare.com/favicon")) return false;
-      throw new Error(`Unexpected HTML on ${path}.`);
+      if (response.status === 404 && html.includes("<title>Page not found</title>") && html.includes("workers.cloudflare.com/favicon")) return false;
+      if (path === "/ready" && html.includes(`<title>Script not found | ${new URL(url).hostname} | Cloudflare</title>`)) return false;
+      throw new Error(`Unexpected HTML on ${path} (${response.status}).`);
     }
     return response;
   });
@@ -133,6 +134,7 @@ export const startDeployer = async (stage: Stage, builds?: { token: string; hash
   return {
     post,
     request,
+    lifecycle: { Router: url, SyncKey: control, Deployer: target.deployer, AccountId: accountId, Prefix: target.prefix },
     sign: (report: BuildReport) => signBuildReport(root, report),
     interrupt: (point: "after-push") => request(`/${point}`),
     resume: () => request("/resume"),

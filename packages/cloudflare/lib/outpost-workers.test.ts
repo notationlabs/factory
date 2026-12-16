@@ -34,12 +34,20 @@ test("the router rejects an unknown lifecycle action", async (t) => {
   assert.equal(calls[0]?.action, "adopt");
 });
 
-test("the running hub rejects a nonempty namespace after one check", async (t) => {
-  const read = t.mock.method(globalThis, "fetch", async () => Response.json({ success: true, result: [{ name: "untracked" }] }));
+test("the final hub check tolerates a delayed deletion and never deletes an untracked repo", async (t) => {
+  let remaining = 2;
+  const read = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    assert.equal(init.method, "GET");
+    return Response.json({ success: true, result: remaining-- > 0 ? [{ name: "remaining" }] : [] });
+  });
+  t.mock.method(globalThis, "setTimeout", (fn: () => void) => fn());
 
+  await checkEmptyNamespace("fake", "acc", "namespace");
+  assert.equal(read.mock.callCount(), 3);
+
+  remaining = 100;
   await assert.rejects(checkEmptyNamespace("fake", "acc", "namespace"), /still contains repositories/);
-
-  assert.equal(read.mock.callCount(), 1);
+  assert.equal(read.mock.callCount(), 8);
 });
 
 test("the namespace resource waits for asynchronous repo deletion and never removes an untracked repo", async (t) => {

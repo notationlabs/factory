@@ -40,7 +40,8 @@ export const stageSource = async (job: Job, services: Services, unit: Unit, sour
   const pending = receipt.state === "staging" ? receipt.intent : undefined;
   const commit = publication(receipt)?.commit;
   const { artifact, tag } = live;
-  if (!artifact || !tag || live.trigger !== trigger || (unit.appId && !live.appId)) {
+  if (!artifact || !tag) throw new Error(`Cannot read the publication target for ${worker}.`);
+  if (live.trigger !== trigger || (unit.appId && !live.appId)) {
     throw new DeploymentRejected(`The publication target for ${worker} changed.`);
   }
   const remote = await remoteFor(services, target, artifact);
@@ -71,7 +72,8 @@ export const stageSource = async (job: Job, services: Services, unit: Unit, sour
   if (prepared.commit !== intent.commit) throw new DeploymentRejected(`Cannot reproduce the interrupted commit for ${worker}.`);
   if (!saved) await journal({ op: "reserve", intent });
   const current = await inspect(token, target, repo, unit);
-  if (!current.tag || current.reserved || current.trigger !== trigger || (trigger && !current.gated) ||
+  if (!current.tag || current.reserved) throw new Error(`Cannot read the publication target for ${worker}.`);
+  if (current.trigger !== trigger || (trigger && !current.gated) ||
       current.appId !== live.appId || current.namespaceId !== live.namespaceId) {
     throw new DeploymentRejected(`The publication target for ${worker} changed.`);
   }

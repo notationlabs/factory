@@ -98,13 +98,13 @@ export class OutpostDeployment extends Container<DeploymentEnv> {
     return this.#serialize(async (target) => {
       if (await this.ctx.storage.get("draining")) throw new Error("The hub is removing its outposts.");
       const { repo } = change;
+      const sources = change.remove ? [] : await sourcesFor(this.env, target, repo, change.outpost, change.files, change.executables);
       await this.#index.adopt(target, repo, this.#run);
       if (change.remove) {
         await this.#index.remove(target, repo, this.#run);
         return [];
       }
-      const { outpost, files, ref, executables } = change;
-      const sources = await sourcesFor(this.env, target, repo, outpost, files, executables);
+      const { outpost, files, ref } = change;
       const builds = await this.#index.deploy({ action: "deploy", repo, target, ref, sources }, this.#run);
       await this.env.FACTORY_KV.put(filesKey(repo), JSON.stringify(files));
       await this.env.FACTORY_KV.put(outpostKey(repo), JSON.stringify(outpost));

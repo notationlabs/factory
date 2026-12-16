@@ -7,6 +7,7 @@ const bindings = (env) => ({
   OUTPOST_STATE_TOKEN: { get: async () => env.STATE_TOKEN },
   CLOUDFLARE_BUILDS_TOKEN: { get: async () => env.BUILDS_TOKEN },
   FACTORY_ROOT_KEY: { get: async () => env.ROOT },
+  FACTORY_SYNC_KEY: { get: async () => env.CONTROL },
 });
 
 export class OutpostDeployment extends Deployment {

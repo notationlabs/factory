@@ -39,7 +39,7 @@ pnpm test:cloudflare --env-file .env --container --builds
 | Option | What Factory checks |
 | --- | --- |
 | Always | Deploy an authenticated state Worker, reopen remote Notation state, recover the marker after a lost repo creation response, verify that a resumed push reuses its commit and a retry creates a fresh one, and refuse to remove a Worker with a different ID. |
-| `--container` | Check report signatures and private access. Verify that cleanup recovers an interrupted creation and preserves a namesake. |
+| `--container` | Check report signatures and private access. Verify that cleanup recovers an interrupted creation and preserves a namesake. Run signed teardown through the temporary router and verify that it drains the index and releases the cleanup record. |
 | `--builds` | Publish a new outpost and compare the serving version with the one Factory authorized. Adopt an old outpost without changing its versions, Git head, trigger or build history. Interrupt a later push, resume it and check for one publication and a signed terminal report. |
 
 For `--builds`, set `CLOUDFLARE_BUILDS_TOKEN` to a [user-owned API token](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/) with the [deployer permissions](../core/cloudflare.md#interactive-builds-token-prompt). The test checks access before creating resources. If the token has no Workers Builds registration, the test registers it under a unique name and removes that registration during cleanup. It leaves existing registrations alone.
@@ -120,7 +120,7 @@ Factory deletes the trigger, rechecks activity and removes the application and W
 
 For a blocked repo removal, `RepoSync` records the error in the deploy log and retries up to 12 times. The wait starts at 30 seconds and doubles up to 15 minutes. Other repos can deploy during that wait. Before removal, the router checks the allow list and skips deletion if the hub can read and serve the repo again.
 
-Removing a container drops its build trigger, application, Worker, Artifacts repo and build records. Removing a repo runs Notation's destroy workflow. Hub teardown drains the index one repo per signed request. A failed destroy keeps the repo indexed. Factory checks that the Artifacts namespace is empty before it releases the state Worker, deployment Container and vault. An untracked repo blocks teardown while those resources are still available for recovery.
+Removing a container drops its build trigger, application, Worker, Artifacts repo and build records. Removing a repo runs Notation's destroy workflow. Hub teardown drains the index one repo per signed request. A failed destroy keeps the repo indexed. Factory checks that the Artifacts namespace is empty before it releases the state Worker, deployment Container and vault. The final check waits up to eight seconds for deleted repos to disappear from the listing. A repo that remains blocks teardown while those resources are still available for recovery.
 
 At runtime, `OutpostContainer` checks the runner status endpoint inside `onActivityExpired`, preventing idle sleep while active runs remain even after `sleepAfter` elapses.
 

@@ -10,6 +10,7 @@ import { checkedRepo } from "../../lib/deployment/ownership.ts";
 import { outpostWorkerName, sourceHash } from "../../lib/deployment/protocol.ts";
 import { gitRemote } from "../../lib/deployment/source-commit.ts";
 import { ArtifactsNamespace } from "../../resources/artifacts.ts";
+import { OutpostWorkers } from "../../resources/outpost-workers.ts";
 import { type Account, durableObject, live, redact, secret, testName, waitFor, waitForAuth, workerFixture } from "./cloudflare.ts";
 import { memoryJournal } from "./journal.ts";
 import { deployerImage } from "./image.ts";
@@ -46,20 +47,15 @@ async function stateStore(account: Account, cleanup: AsyncDisposableStack) {
   return { url, token, open };
 }
 
-async function stage(t: TestContext, account: Account, cleanup: AsyncDisposableStack, image: () => Promise<string>) {
-  const state = await stateStore(account, cleanup);
-  const { accountId, token } = account;
+async function testResource(state: Awaited<ReturnType<typeof stateStore>>, name: string, declare: () => void) {
   const scope = { app: testName(), stage: "test" };
-  const name = "artifacts:outposts";
-  const { resources } = await collectResourceGraph(() => {
-    new ArtifactsNamespace(name, { config: { AccountId: accountId } });
-  }, { scope });
+  const { resources } = await collectResourceGraph(declare, { scope });
   const apply = async (workflowId: "deploy" | "destroy") => {
     const runtime = await state.open(scope);
     try {
       const before = await runtime.state.get(name);
       await runHoldingDeployment({
-        runtime, resources, registry: createResourceRegistry([ArtifactsNamespace]), executionId: crypto.randomUUID(),
+        runtime, resources, registry: createResourceRegistry([ArtifactsNamespace, OutpostWorkers]), executionId: crypto.randomUUID(),
         ...(workflowId === "destroy" ? { workflowId: "destroy" as const } : { workflowId: "deploy" as const }),
       });
       return { before, after: await runtime.state.get(name) };
@@ -67,6 +63,16 @@ async function stage(t: TestContext, account: Account, cleanup: AsyncDisposableS
       runtime.close();
     }
   };
+  return { scope, apply };
+}
+
+async function stage(t: TestContext, account: Account, cleanup: AsyncDisposableStack, image: () => Promise<string>) {
+  const state = await stateStore(account, cleanup);
+  const { accountId, token } = account;
+  const name = "artifacts:outposts";
+  const { scope, apply } = await testResource(state, name, () => {
+    new ArtifactsNamespace(name, { config: { AccountId: accountId } });
+  });
   const created = await apply("deploy");
   const namespace = created.after?.params.Name;
   assert.ok(typeof namespace === "string" && namespace.startsWith(scope.app + "--"), "Missing test namespace in remote state.");
@@ -114,6 +120,22 @@ export function cloudflareTests(account: Account) {
       throw redact(error);
     }
   });
+}
+
+// Only the test gateway and its disposable namespace are in scope.
+export async function trackOutposts(stage: Stage, lifecycle: {
+  Router: string; SyncKey: string; AccountId: string; Prefix: string; Deployer: string;
+}) {
+  const name = "outposts:test";
+  const { apply } = await testResource(stage.state, name, () => {
+    new OutpostWorkers(name, { config: { ...lifecycle, DeployId: crypto.randomUUID() } });
+  });
+  assert.ok((await apply("deploy")).after);
+  return async () => {
+    const { before, after } = await apply("destroy");
+    assert.ok(before);
+    assert.equal(after, undefined);
+  };
 }
 
 // Let Cloudflare commit the POST, then drop the connection until this Node runtime closes.

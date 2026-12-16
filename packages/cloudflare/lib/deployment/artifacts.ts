@@ -12,7 +12,7 @@ export const getNamespace = (token: string, accountId: string, namespace: string
   cloudflareOrNone(token, "GET", namespacePath(accountId, namespace));
 
 /** A live hub must keep its store and credentials while the namespace contains any repos. */
-export const checkEmptyNamespace = async (token: string, accountId: string, namespace: string) => {
+const emptyNamespace = async (token: string, accountId: string, namespace: string) => {
   const path = namespacePath(accountId, namespace);
   const repos = await cloudflareOrNone<Repo[]>(token, "GET", `${path}/repos?limit=1`);
   if (repos === undefined && await getNamespace(token, accountId, namespace) === undefined) return;
@@ -21,19 +21,27 @@ export const checkEmptyNamespace = async (token: string, accountId: string, name
   return path;
 };
 
-/** Artifacts deletes repos asynchronously. Only the namespace resource waits for propagation. */
-export const deleteNamespace = async (token: string, accountId: string, namespace: string) => {
+// Artifacts deletes repos asynchronously. Keep the hub's signed request short.
+const afterRepoDeletion = async (attempts: number, action: () => Promise<unknown>) => {
   for (let attempt = 1; ; attempt++) {
     try {
-      const path = await checkEmptyNamespace(token, accountId, namespace);
-      if (path) await cloudflareOrNone(token, "DELETE", path);
+      await action();
       return;
     } catch (error) {
-      if (!(error instanceof CloudflareApiError) || error.status !== 409 || attempt === 30) throw error;
+      if (!(error instanceof CloudflareApiError) || error.status !== 409 || attempt === attempts) throw error;
       await new Promise((resolve) => setTimeout(resolve, 2000));
     }
   }
 };
+
+export const checkEmptyNamespace = (token: string, accountId: string, namespace: string) =>
+  afterRepoDeletion(5, () => emptyNamespace(token, accountId, namespace));
+
+export const deleteNamespace = (token: string, accountId: string, namespace: string) =>
+  afterRepoDeletion(30, async () => {
+    const path = await emptyNamespace(token, accountId, namespace);
+    if (path) await cloudflareOrNone(token, "DELETE", path);
+  });
 
 export const getRepo = (token: string, accountId: string, namespace: string, name: string) =>
   cloudflareOrNone<Repo>(token, "GET", `${namespacePath(accountId, namespace)}/repos/${encodeURIComponent(name)}`);

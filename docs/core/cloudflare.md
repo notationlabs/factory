@@ -82,7 +82,7 @@ The hub and its outposts each have Notation state. `state` in `notation.config.t
 
 `state` also takes `sqlite()` from `@notation/core/config`, which keeps the outposts' state in the deployer's own Durable Objects. Use it for tests.
 
-Changing the store doesn't move the state. The next deploy finds the existing outposts by name and records them in the new store. A container that you remove before that deploy stays in Cloudflare, so deploy each outpost once before you remove containers from it.
+Changing the store doesn't move the state. The next deploy finds the existing outposts by name and records them in the new store, and builds each container once more. A container that you remove before that deploy stays in Cloudflare, so deploy each outpost once before you remove containers from it.
 
 ## Router and Deployer options
 

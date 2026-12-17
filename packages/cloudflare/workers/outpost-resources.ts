@@ -16,6 +16,8 @@ export type ContainerSource = {
   worker: string;
   files: Record<string, string>;
   executables: string[];
+  /** The hash of `files` and `executables`. */
+  hash: string;
 };
 
 /** The last source that was pushed for each outpost Worker. */
@@ -176,7 +178,7 @@ export const outpostResources = (
     return { repo, worker };
   };
 
-  const declareOutpost = (name: string, hash: string) => {
+  const declareOutpost = ({ worker: name, hash }: ContainerSource) => {
     const { repo, worker } = declareWorker(name);
     const config = { Worker: name, RepoId: repo.outputRef("Id"), Tag: worker.outputRef("Tag") };
     const source = new Source(`source:${name}`, { config: { ...config, Hash: hash } });

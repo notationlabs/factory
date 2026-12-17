@@ -18,7 +18,6 @@ const start = (deploy: (repo: string, ref?: string) => Promise<void>) => {
     get: async (key: string) => values.get(key),
     put: async (key: string, value: unknown) => void values.set(key, value),
     delete: async (key: string) => values.delete(key),
-    list: async () => new Map(values),
     setAlarm: async (time: number) => void (alarm = time),
   };
   const channel = {
@@ -43,50 +42,43 @@ const start = (deploy: (repo: string, ref?: string) => Promise<void>) => {
     },
   };
   const sync = new RepoSync({ storage } as never, env as never);
-  return { sync, size: () => values.size, delay: () => alarm - Date.now(), due: () => values.forEach((value: any) => (value.due = 0)) };
+  return { sync, size: () => values.size, delay: () => alarm - Date.now() };
 };
 
-test("the queue deploys one repo for each alarm, and only a repo's latest change", async () => {
+test("only a repo's latest change is deployed", async () => {
   const deployed: string[] = [];
   const { sync, size } = start(async (repo, ref) => void deployed.push(`${repo} ${ref}`));
-  await sync.start([{ repo: "acme/api", ref: "old" }, { repo: "acme/web", ref: "r1" }]);
-  await sync.start([{ repo: "Acme/API", ref: "new" }]);
+  await sync.start({ repo: "acme/api", ref: "old" });
+  await sync.start({ repo: "acme/api", ref: "new" });
   await sync.alarm();
-  assert.equal(deployed.length, 1);
   await sync.alarm();
-  assert.deepEqual(deployed.sort(), ["Acme/API new", "acme/web r1"]);
+  assert.deepEqual(deployed, ["acme/api new"]);
   assert.equal(size(), 0);
 });
 
 test("a failed deploy is retried after a growing delay, and dropped after 8 tries", async () => {
   let tries = 0;
-  const { sync, size, delay, due } = start(async () => {
+  const { sync, size, delay } = start(async () => {
     tries++;
     throw new Error("timeout");
   });
-  await sync.start([{ repo: "acme/api" }]);
+  await sync.start({ repo: "acme/api" });
   await sync.alarm();
   assert.ok(delay() > 25_000 && delay() <= 30_000);
   await sync.alarm();
-  assert.equal(tries, 1);
-  due();
-  await sync.alarm();
   assert.ok(delay() > 55_000 && delay() <= 60_000);
-  for (let i = 0; i < 10; i++) {
-    due();
-    await sync.alarm();
-  }
+  for (let i = 0; i < 10; i++) await sync.alarm();
   assert.equal(tries, 8);
   assert.equal(size(), 0);
 });
 
-test("a change that arrives during a deploy of its repo is deployed next", async () => {
+test("a change that arrives during a deploy is deployed next", async () => {
   const deployed: string[] = [];
   const { sync } = start(async (repo, ref) => {
     deployed.push(ref!);
-    if (ref === "old") await sync.start([{ repo, ref: "new" }]);
+    if (ref === "old") await sync.start({ repo, ref: "new" });
   });
-  await sync.start([{ repo: "acme/api", ref: "old" }]);
+  await sync.start({ repo: "acme/api", ref: "old" });
   await sync.alarm();
   await sync.alarm();
   assert.deepEqual(deployed, ["old", "new"]);

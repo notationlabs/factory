@@ -70,7 +70,7 @@ const start = async (t: TestContext, state: unknown = { url: "https://state.test
   };
   const deploy = (ref: string, sources: Record<string, string>): Promise<string[]> =>
     call("deploy", "acme/api", ref, Object.entries(sources).map(([container, text]): ContainerSource => ({
-      container, worker: `hub-${container}`, files: { "Dockerfile": text, ".factory/start": "#!/bin/sh\n" }, executables: [".factory/start"],
+      container, worker: `hub-${container}`, files: { "Dockerfile": text, ".factory/start": "#!/bin/sh\n" }, executables: [".factory/start"], hash: text,
     })));
   return { cloud, kv, deploy, destroy: () => call("destroy", "acme/api"), pass: (ms = 0) => call("pass", ms), abort: () => call("abort") };
 };
@@ -115,7 +115,18 @@ test("a push during a build cancels the build, and its check says so", async (t)
   cloud.take();
   await deploy("r2", { dev: "v2" });
   assert.deepEqual(cloud.take(), ["cancel build", "push", "build"]);
-  assert.deepEqual(cloud.takeReports(), ["dev r1 in_progress", "dev r1 cancelled"]);
+  // The router has to log the new build before it hears that the old one was cancelled.
+  assert.deepEqual(cloud.takeReports(), ["dev r1 in_progress"]);
+  await pass();
+  assert.deepEqual(cloud.takeReports().sort(), ["dev r1 cancelled", "dev r2 in_progress"]);
+});
+
+test("removing an outpost during a build reports the build as cancelled", async (t) => {
+  const { cloud, deploy, destroy, pass } = await start(t);
+  await deploy("r1", { dev: "v1" });
+  await pass();
+  await destroy();
+  assert.deepEqual(cloud.takeReports(), ["dev r1 cancelled"]);
 });
 
 test("a failed build starts again once, and the next deploy pushes the same source again", async (t) => {
@@ -160,6 +171,7 @@ test("a removed container is deleted after its build stops, and the others stay"
   await deploy("r2", { ci: "v1" });
   assert.deepEqual(cloud.take(), ["delete trigger", "cancel build", "delete worker", "delete repo"]);
   assert.deepEqual([...cloud.workers.keys()], ["hub-ci"]);
+  await pass();
   assert.ok(cloud.takeReports().includes("dev r1 cancelled"));
 });
 

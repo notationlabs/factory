@@ -1,7 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { type BuildReport, signBuildReport } from "@notation/factory/router";
 import { getTrigger, listBuilds, startBuild } from "../lib/builds.ts";
-import { sha256 } from "../lib/sha256.ts";
 import { reconcile, type StateStore } from "./notation.ts";
 import { type ContainerSource, outpostResources, type Publications } from "./outpost-resources.ts";
 import { type OutpostSettings, settingsOf } from "./outpost-settings.ts";
@@ -84,22 +83,19 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
     }
   }
 
-  /** Deploys the repo's containers, and deletes those that aren't in `sources`. Resolves to the containers whose builds haven't started yet. */
+  /** Deploys the repo's containers, and deletes those that aren't in `sources`. Resolves to the containers whose builds of `ref` haven't finished. */
   deploy(repo: string, ref: string, sources: ContainerSource[]): Promise<string[]> {
     return this.#exclusive(async () => {
-      const hashes = await Promise.all(sources.map(async ({ worker, files, executables }) => {
-        const entries = Object.entries(files).sort(([a], [b]) => a.localeCompare(b));
-        return [worker, await sha256(JSON.stringify([entries, executables]))] as const;
-      }));
       await this.ctx.storage.put("repo", repo);
       try {
-        await this.#reconcile(repo, ref, sources, hashes);
-        // The router drops the logs of removed containers after this, so their last reports go first.
-        await this.#deliver();
+        await this.#reconcile(repo, ref, sources);
       } finally {
         await this.#schedule(FIRST_POLL_MS);
       }
-      return (await this.#publications()).filter((p) => p.ref === ref && !p.outcome && !p.url).map((p) => p.container);
+      const building = (await this.#publications()).filter((p) => p.ref === ref && !p.outcome);
+      // The router now reports these as queued, so the next poll has to report those that run again.
+      for (const publication of building) await this.#save({ ...publication, url: undefined });
+      return building.map(({ container }) => container);
     });
   }
 
@@ -107,19 +103,20 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
   destroy(repo: string): Promise<void> {
     return this.#exclusive(async () => {
       await this.#reconcile(repo);
+      await this.#deliver();
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
     });
   }
 
-  async #reconcile(repo: string, ref = "", sources: ContainerSource[] = [], hashes?: (readonly [worker: string, hash: string])[]) {
+  async #reconcile(repo: string, ref = "", sources?: ContainerSource[]) {
     const settings = await settingsOf(this.env);
     const { registry, declareWorker, declareOutpost } = outpostResources({
       token: await this.env.CLOUDFLARE_BUILDS_TOKEN.get(),
       settings,
       kv: this.env.FACTORY_KV,
-      sources: new Map(sources.map((source) => [source.worker, source])),
-      publications: this.#publisher(ref, sources),
+      sources: new Map(sources?.map((source) => [source.worker, source])),
+      publications: this.#publisher(ref, sources ?? []),
     });
     const store = await this.#store(settings);
     const deploymentId = `${settings.prefix}:${repo.toLowerCase()}`;
@@ -132,7 +129,7 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
       await this.ctx.storage.put("adopted", true);
       if (legacy) await this.env.FACTORY_KV.delete(legacyWorkersKey(repo));
     }
-    await reconcile(store, deploymentId, registry, hashes && (() => hashes.forEach(([worker, hash]) => declareOutpost(worker, hash))));
+    await reconcile(store, deploymentId, registry, sources && (() => sources.forEach(declareOutpost)));
   }
 
   async #store({ state }: OutpostSettings): Promise<StateStore> {

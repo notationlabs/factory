@@ -113,10 +113,10 @@ export type RouterStore = {
   /** Where the router keeps each session's record, by its session ID. Without it, runs get no session ID, and replies no footer. */
   sessions?: SessionStore;
   /**
-   * Deploys each change with `redeployRepo`, one at a time, until all are
-   * done, without the time limit of a request, and retries those that
-   * throw. A new change of a repo replaces the repo's earlier one. Without
-   * it, the router deploys the repos in the background, once.
+   * Deploys each change with `redeployRepo`, without the time limit of a
+   * request, and retries those that throw. A new change of a repo replaces
+   * the repo's earlier one. Without it, the router deploys the repos in the
+   * background, once.
    */
   queueDeploys?(changes: SourceChange[]): Promise<void>;
 };
@@ -890,9 +890,9 @@ const builds = async (request: Request, store: RouterStore) => {
 
 const logBuild = async (store: RouterStore, repo: string, container: string, build: ContainerBuild) => {
   const latest = await store.deploys?.build(repo, container);
-  // A deploy logs each build it starts as queued, after the builds before it.
-  // So a report for another commit is a late report of an older build.
-  if (latest && latest.ref !== build.ref) return;
+  // A deploy logs each build it starts as queued. So a report for another
+  // commit is of an older build, or of a container that the outpost lost.
+  if (latest?.ref !== build.ref) return;
   await store.deploys?.putBuild(repo, container, build);
 };
 
@@ -1017,8 +1017,8 @@ export const redeployRepo = async (change: SourceChange, store: RouterStore) => 
  * Deploys every repo again:
  * 1. Has the code host's channel list the repos that the hub can read, and
  *    keeps those that the code host's allow list includes.
- * 2. Deploys each of them again from its default branch, one at a time,
- *    through `queueDeploys` if the store has it.
+ * 2. Deploys each of them again from its default branch, through
+ *    `queueDeploys` if the store has it, or else one at a time.
  * 3. Removes the outposts of the other deployed repos.
  */
 const syncRepos = async (store: RouterStore) => {

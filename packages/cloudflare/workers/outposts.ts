@@ -74,7 +74,15 @@ export const outpostSources = async (
       } catch (error) {
         throw new InvalidOutpost(error instanceof Error ? error.message : String(error));
       }
-      return { container, worker, files: source, executables: executables.map((path) => `.factory/${path}`).sort() };
+      const sourceExecutables = executables.map((path) => `.factory/${path}`).sort();
+      const entries = Object.entries(source).sort(([a], [b]) => a.localeCompare(b));
+      return {
+        container,
+        worker,
+        files: source,
+        executables: sourceExecutables,
+        hash: await sha256(JSON.stringify([entries, sourceExecutables])),
+      };
     }),
   );
 };

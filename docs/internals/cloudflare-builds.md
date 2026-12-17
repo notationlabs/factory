@@ -4,7 +4,7 @@ Factory gives each `Container` in an outpost its own Cloudflare Worker, which ho
 
 ```mermaid [Cloudflare outpost build pipeline]
 flowchart LR
-  Queue["RepoSync queue"] --> Deployer["Deployer Worker"]
+  Queue["RepoSync DO"] --> Deployer["Deployer Worker"]
   Deployer --> Deployment["OutpostDeployment DO"]
   Deployment <-->|State| Store["Notation state store"]
   Deployment -->|Git push| Artifacts["Artifacts repo"]

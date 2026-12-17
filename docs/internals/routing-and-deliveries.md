@@ -51,7 +51,7 @@ stateDiagram-v2
 When a webhook hits `/webhook/<key>`, the router delegates signature checks and parsing to the connection's channel Worker:
 
 - **Rejected or ignored** – Invalid signatures return 401; unhandled events or self-replies from the connection's App return 200 and start nothing.
-- **Source changes** – Pushes to the default branch and App installation changes deploy the repos that the code host's `allow` list includes. On Cloudflare, `RepoSync` queues them, deploys one repo at a time, and tries a deploy that fails up to 8 times over about an hour.
+- **Source changes** – Pushes to the default branch and App installation changes deploy the repos that the code host's `allow` list includes. On Cloudflare, each repo has a `RepoSync` object, which deploys it and tries a deploy that fails up to 8 times over about an hour.
 - **Accepted events** – Only triggers matching the channel, event, and scope whose author check returns `"allowed"` become pending dispatches.
 
 Before responding 202, the router calls `store.inbox.receive(record)`. Because `DeliveryInbox` uses `idFromName("<connection>/<id>")` and checks whether a record exists, duplicate platform deliveries return 200 without creating duplicate runs.

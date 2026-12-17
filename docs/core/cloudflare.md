@@ -103,6 +103,8 @@ Hubs from before the `state` option keep the hub's state in `.notation/workflows
 
    export default defineConfig({
      app: "acme-factory-state",
+     entry: "factory.infra.ts",
+     defaultStage: "prod",
      state: cloudflare.stateStore({ name: "acme-factory-state", token: stateToken.credentials.value }),
    });
    ```

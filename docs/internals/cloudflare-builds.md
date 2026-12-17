@@ -36,7 +36,7 @@ On each deploy, Notation compares these resources with its state and with Cloudf
 
 Before a push, and before it deletes a Worker, the deployer cancels the Worker's builds and waits for them to stop. Otherwise an old build could deploy over the new source, or bring back the deleted Worker.
 
-The source files aren't part of the state, which holds only their hash. `Source` reads the last push from the Durable Object's storage. If the build of that push failed, the hash reads as empty, so the next deploy pushes the source again.
+The source files aren't part of the state, which holds only their hash. `Source` reads the last push from the Durable Object's storage. If the build of that push failed or was cancelled, the hash reads as empty, so the next deploy pushes the source again.
 
 `packages/cloudflare/workers/notation.ts` runs the engine, since `@notation/core` runs it only on Node. If the Durable Object restarts during a deploy, the next deploy waits up to 20 seconds for the first one's hold on the state to expire, and then finishes the work.
 

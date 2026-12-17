@@ -892,10 +892,10 @@ const logBuild = async (store: RouterStore, repo: string, container: string, bui
   const log = store.deploys;
   if (!log) return;
   // A deploy logs each build it starts as queued, except when it fails after
-  // it started some. A report for neither the logged commit nor the last
-  // deploy's is of an older build, or of a container that the outpost lost.
+  // it started some. So a report for neither the logged commit nor the last
+  // deploy's is a late report of an older build.
   const latest = await log.build(repo, container);
-  if (latest?.ref !== build.ref && (await log.status(repo))?.ref !== build.ref) return;
+  if (latest && latest.ref !== build.ref && (await log.status(repo))?.ref !== build.ref) return;
   await log.putBuild(repo, container, build);
 };
 

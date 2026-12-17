@@ -71,7 +71,7 @@ A trigger doesn't build the push that came before it, so the deployer starts the
 
 ## Upgrading an older hub
 
-Older hubs kept the names of each repo's outpost Workers in KV, under `outpost-workers/<repo>`. On a repo's first deploy, Notation takes those Workers over, deletes the ones of removed containers, and builds the others once more. The deployer then deletes the KV entry.
+Older hubs kept the names of each repo's outpost Workers in KV, under `outpost-workers/<repo>`. On a repo's first deploy, Notation takes those Workers over, deletes the ones of removed containers, and builds the others once more. The deployer then deletes the KV entry. [Upgrade an existing hub](../core/cloudflare.md#upgrade-an-existing-hub) has the steps for the operator.
 
 ## Cleanup and idle sleep
 

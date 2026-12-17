@@ -129,6 +129,29 @@ test("removing an outpost during a build reports the build as cancelled", async 
   assert.deepEqual(cloud.takeReports(), ["dev r1 cancelled"]);
 });
 
+test("a report that fails while an outpost is removed is sent again", async (t) => {
+  const { cloud, deploy, destroy, pass } = await start(t);
+  await deploy("r1", { dev: "v1" });
+  await pass();
+  cloud.failNext(/^POST \/builds$/);
+  await destroy();
+  assert.deepEqual(cloud.takeReports(), []);
+  await pass();
+  assert.deepEqual(cloud.takeReports(), ["dev r1 cancelled"]);
+});
+
+test("containers that are created together share a build token", async (t) => {
+  const { cloud, deploy } = await start(t);
+  await deploy("r1", { ci: "v1", dev: "v1", docs: "v1" });
+  assert.equal(cloud.triggers.size, 3);
+  assert.equal(cloud.buildTokens.length, 1);
+});
+
+test("removing a repo that never had an outpost doesn't use the state store", async (t) => {
+  const { destroy } = await start(t, { url: "https://no-store.test" });
+  await destroy();
+});
+
 test("a failed build starts again once, and the next deploy pushes the same source again", async (t) => {
   const { cloud, deploy, pass } = await start(t);
   await deploy("r1", { dev: "v1" });

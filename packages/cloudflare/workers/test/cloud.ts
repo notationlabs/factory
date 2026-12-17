@@ -26,6 +26,7 @@ export const testCloud = async (t: TestContext) => {
   const triggers = new Map<string, { id: string; repo: string; repoId: string }>();
   const builds: TestBuild[] = [];
   const reports: BuildReport[] = [];
+  const buildTokens: { build_token_uuid: string; cloudflare_token_id: string }[] = [];
   /** The writes since the last `take`. */
   let log: string[] = [];
   /** Fails the next request whose `<method> <path>` matches, before or after it takes effect. */
@@ -100,7 +101,11 @@ export const testCloud = async (t: TestContext) => {
       return {};
     }
     if (route === "GET /containers/applications") return [];
-    if (route === "GET /builds/tokens") return [{ build_token_uuid: "bt", cloudflare_token_id: "user-token" }];
+    if (route === "GET /builds/tokens") return buildTokens;
+    if (route === "POST /builds/tokens") {
+      buildTokens.push({ build_token_uuid: id("bt"), cloudflare_token_id: body.cloudflare_token_id });
+      return buildTokens.at(-1);
+    }
     if (path === "/client/v4/user/tokens/verify") return { id: "user-token" };
     if (route === "POST /builds/workers") {
       triggers.set(body.script_tag, { id: id("trigger"), repo: body.git_repository.repo_name, repoId: body.git_repository.repo_id });
@@ -171,7 +176,7 @@ export const testCloud = async (t: TestContext) => {
 
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    repos, workers, triggers, builds, git,
+    repos, workers, triggers, builds, buildTokens, git,
     take: () => log.splice(0),
     takeReports: () => reports.splice(0).map(({ container, ref, state }) => `${container} ${ref} ${state}`),
     failNext: (match: RegExp, after = false) => { fault = { match, after }; },

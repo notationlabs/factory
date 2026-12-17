@@ -32,13 +32,19 @@ export const startBuild = async (token: string, accountId: string, trigger: stri
 /** Makes each push to `main` of the Artifacts repo build and deploy the Worker `tag`. */
 export const createTrigger = async (
   token: string,
-  kv: KVNamespace,
-  { accountId, namespace, tag, repoId, repoName }: { accountId: string; namespace: string; tag: string; repoId: string; repoName: string },
+  { accountId, namespace, tag, repoId, repoName, buildToken }: {
+    accountId: string;
+    namespace: string;
+    tag: string;
+    repoId: string;
+    repoName: string;
+    buildToken: string;
+  },
 ) => {
   const build = {
     build_command: "",
     deploy_command: "npx wrangler deploy",
-    build_token_uuid: await buildToken(token, accountId, kv),
+    build_token_uuid: buildToken,
     root_directory: "/",
   };
   await cloudflare(token, "POST", `${base(accountId)}/workers`, {
@@ -57,8 +63,8 @@ export const createTrigger = async (
   });
 };
 
-/** The build token that Workers Builds deploys with: the builds token, which this registers once. */
-const buildToken = async (token: string, accountId: string, kv: KVNamespace) => {
+/** The uuid of the build token that Workers Builds deploys with: the builds token, which this registers if it isn't yet. */
+export const registerBuildToken = async (token: string, accountId: string, kv: KVNamespace) => {
   const { id } = await cloudflare<{ id: string }>(token, "GET", "/user/tokens/verify");
   const key = `build-token/${id}`;
   const cached = await kv.get(key);

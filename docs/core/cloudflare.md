@@ -75,14 +75,49 @@ Notation names each secret `<app>--<stage>--secret-<id>-<instance>`, adding an e
 
 ## State store
 
-The hub and its outposts each have Notation state. `state` in `notation.config.ts` is where Notation keeps the hub's. The `state` option of `cloudflare.Deployer` is where the deployer keeps the state of the outposts that it deploys. Use the same remote store for both:
+Notation keeps a record of what it has deployed, called its state. Factory has two:
+
+- **The hub's state:** `state` in `notation.config.ts` is where Notation keeps the state of the hub, such as its Workers and secrets.
+- **The outposts' state:** the `state` option of `cloudflare.Deployer` is where the deployer keeps the state of the outposts that it deploys.
+
+On a new hub, use the same remote store for both:
 
 1. Set `state` in `notation.config.ts` to `cloudflare.stateStore({ name, token })`, and run `npx notation state deploy`. Notation creates the store, and saves its URL in the config.
 2. Pass the store's URL and token to the deployer as `state: { url, token }`, with the token as a vault secret.
 
-`state` also takes `sqlite()` from `@notation/core/config`, which keeps the outposts' state in the deployer's own Durable Objects. Use it for tests.
+The deployer's `state` also takes `sqlite()` from `@notation/core/config`, which keeps the outposts' state in the deployer's own Durable Objects. Use it for tests.
 
-Changing the store doesn't move the state. The next deploy finds the existing outposts by name and records them in the new store, and builds each container once more. A container that you remove before that deploy stays in Cloudflare, so deploy each outpost once before you remove containers from it.
+### Upgrade an existing hub
+
+Hubs from before the `state` option keep the hub's state in `.notation/workflows.db`. Notation doesn't move state between stores. If you change the hub's `state` to a remote store, Notation loses track of the hub that's running, and creates a new one next to it.
+
+1. Set `state: sqlite()` in `notation.config.ts`, and keep the hub's `.notation/workflows.db`.
+2. Create a remote store for the outposts from a config of its own:
+
+   ```ts [outposts-state.config.ts]
+   import * as cloudflare from "@notation/cloudflare/services";
+   import { defineConfig } from "@notation/core/config";
+   import { sources } from "@notation/std/stateless";
+
+   const stateToken = new sources.Env("state-token", { config: { key: "NOTATION_STATE_TOKEN" } });
+
+   export default defineConfig({
+     app: "acme-factory-state",
+     state: cloudflare.stateStore({ name: "acme-factory-state", token: stateToken.credentials.value }),
+   });
+   ```
+
+   ```bash [Terminal]
+   npx notation state deploy --config outposts-state.config.ts
+   ```
+
+3. Pass the store's URL and token to the deployer as `state: { url, token }`, and run `factory infra up`.
+
+The deployer takes over the outposts that the hub already has, and builds each container once more.
+
+### Change the outposts' store
+
+You can point the deployer at another store. The next deploy of each repo finds its outpost's resources by name, records them in the new store, and builds each container once more. A container that you remove before that deploy stays in Cloudflare, so deploy each outpost once before you remove containers from it.
 
 ## Router and Deployer options
 

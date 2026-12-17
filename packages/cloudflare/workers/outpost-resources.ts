@@ -2,7 +2,7 @@ import { createResourceRegistry } from "@notation/reconciler";
 import { defineResource, ResourceNotFoundError, ResourceOperationPendingError } from "@notation/resource";
 import * as v from "valibot";
 import { createRepo, deleteRepo, getRepo, repoToken } from "../lib/artifacts.ts";
-import { cancelBuild, createTrigger, deleteTrigger, getTrigger, listBuilds } from "../lib/builds.ts";
+import { cancelBuild, createTrigger, deleteTrigger, getTrigger, listBuilds, registerBuildToken } from "../lib/builds.ts";
 import { CloudflareApiError } from "../lib/cloudflare-api.ts";
 import { createPlaceholder, deleteOutpostWorker, getWorkerTag } from "../lib/outpost-workers.ts";
 import type { OutpostSettings } from "./outpost-settings.ts";
@@ -67,6 +67,9 @@ export const outpostResources = (
     }
     throw new ResourceOperationPendingError("A build of the outpost Worker is still running", { retryAfterMs: 5000 });
   };
+
+  // Triggers are created in parallel, and each would register the token.
+  let buildToken: Promise<string> | undefined;
 
   const push = async (worker: string, tag: string, hash: string) => {
     await stopBuilds(tag);
@@ -157,7 +160,8 @@ export const outpostResources = (
       create: async ({ Worker, RepoId, Tag }) => {
         // This comes first, so that a deploy that stops here still gets its build.
         await publications.build(Worker);
-        await createTrigger(token, kv, { accountId, namespace, tag: Tag, repoId: RepoId, repoName: Worker });
+        buildToken ??= registerBuildToken(token, accountId, kv);
+        await createTrigger(token, { accountId, namespace, tag: Tag, repoId: RepoId, repoName: Worker, buildToken: await buildToken });
         const id = await getTrigger(token, accountId, Tag);
         if (!id) throw new Error(`Workers Builds has no build trigger for ${Worker}.`);
         return { Id: id };

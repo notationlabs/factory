@@ -108,8 +108,14 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
   /** Deletes everything that was deployed for the repo. */
   destroy(repo: string): Promise<void> {
     return this.#exclusive(async () => {
+      // A sync removes every repo that has no outpost, and most never had one.
+      const deployed = (await this.ctx.storage.get("repo")) ?? (await this.env.FACTORY_KV.get(legacyWorkersKey(repo)));
+      if (!deployed) return;
+      await this.ctx.storage.put("repo", repo);
       await this.#reconcile(repo);
       await this.#deliver();
+      // The alarm sends the reports that failed, and needs the storage for it.
+      if (await this.#hasReports()) return this.#schedule(POLL_MS);
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
     });
@@ -180,10 +186,13 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
     return this.ctx.storage.put(PUBLICATION + publication.worker, publication);
   }
 
+  async #hasReports() {
+    return (await this.ctx.storage.list({ prefix: REPORT, limit: 1 })).size > 0;
+  }
+
   async #schedule(delay: number) {
     const building = (await this.#publications()).some(({ outcome }) => !outcome);
-    const reports = (await this.ctx.storage.list({ prefix: REPORT, limit: 1 })).size;
-    if (building || reports) await this.ctx.storage.setAlarm(Date.now() + delay);
+    if (building || (await this.#hasReports())) await this.ctx.storage.setAlarm(Date.now() + delay);
   }
 
   async alarm() {

@@ -62,6 +62,7 @@
     "packages/*/bin/**/*.ts",
     "packages/*/commands/**/*.ts",
     "examples/**/*.ts",
+    "e2e/*.ts",
     ".factory/*.ts",
     "scripts/**/*.ts"
   ]

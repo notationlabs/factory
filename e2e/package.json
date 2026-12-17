@@ -1,0 +1,14 @@
+{
+  "name": "@notation/factory-e2e",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@notation/cli": "0.37.0",
+    "@notation/cloudflare": "0.37.0",
+    "@notation/core": "0.37.0",
+    "@notation/factory": "workspace:*",
+    "@notation/factory-cloudflare": "workspace:*",
+    "@notation/resource": "0.37.0",
+    "@notation/std": "0.37.0"
+  }
+}

@@ -65,6 +65,8 @@ Run `npx wrangler login` locally or export `CLOUDFLARE_API_TOKEN` for standard W
 
 Cloudflare Workers Builds rejects account API tokens and requires a user API token. On the first `factory infra up`, Factory opens a local browser page with a pre-filled Cloudflare dashboard link requesting the seven required user permissions: Workers Scripts Edit, Containers Edit, Cloudchamber Edit, Workers CI Edit, Artifacts Read, Artifacts Edit, and Account Settings Read.
 
+To deploy without a browser, such as in CI, create the token first and export it as `CLOUDFLARE_BUILDS_TOKEN`. Factory then uses it instead of asking.
+
 Once you create the token in Cloudflare and paste it into the local prompt, Factory verifies it, stores it in the vault, and binds it to the deployer Worker as `CLOUDFLARE_BUILDS_TOKEN`. When you later run `factory infra down`, Factory prints the token ID so you can revoke it from your Cloudflare profile.
 
 ## Vault and Secrets Store sharing

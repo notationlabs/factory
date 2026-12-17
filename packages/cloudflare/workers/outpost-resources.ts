@@ -22,11 +22,13 @@ export type ContainerSource = {
 
 /** The last source that was pushed for each outpost Worker. */
 export interface Publications {
-  /** The hash of the Worker's last source, or "" if its build failed, so that deploy pushes it again. */
+  /** The hash of the Worker's last source, or "" if its build failed or was cancelled, so that the next deploy pushes it again. */
   hash(worker: string): Promise<string | undefined>;
+  /** Records a push, whose build replaces the Worker's last one. */
   pushed(worker: string, push: { tag: string; hash: string; commit: string }): Promise<void>;
-  /** Has the last push built through the API, since no trigger saw it. */
+  /** Schedules a build of the last push through the API, for a push that came before the Worker had a trigger. */
   build(worker: string): Promise<void>;
+  /** Deletes the record of the Worker's last push, and reports its build as cancelled if it hasn't finished. */
   forget(worker: string): Promise<void>;
 }
 
@@ -40,11 +42,12 @@ const found = <T>(value: T | undefined, what: string): T => {
 };
 
 /**
- * The resources of a container's outpost, which depend on each other in this order:
+ * The resources of a container's outpost. Each one depends on those before it:
  * 1. The Artifacts repo, which holds the source of the Worker.
  * 2. The Worker, which is a placeholder until its first build deploys.
- * 3. The source, which each deploy with a new hash pushes to the repo.
- * 4. The trigger, which builds each push. Workers Builds refuses a repo with no `main`.
+ * 3. The source, which is pushed to the repo when its hash changes.
+ * 4. The trigger, which builds each push. It comes after the source, because
+ *    Workers Builds refuses a repo with no `main` branch.
  */
 export const outpostResources = (
   { token, settings: { accountId, namespace, compatibilityDate }, kv, sources, publications }: {
@@ -55,7 +58,11 @@ export const outpostResources = (
     publications: Publications;
   },
 ) => {
-  /** Cancels the Worker's builds, and has Notation call again until they've stopped, since a running build could deploy the Worker. */
+  /**
+   * Cancels the Worker's builds, since a running build could still deploy the
+   * Worker. Throws an error that makes Notation retry the operation until the
+   * builds have stopped.
+   */
   const stopBuilds = async (tag: string) => {
     const running = (await listBuilds(token, accountId, tag)).filter(({ status }) => status !== "stopped");
     if (!running.length) return;
@@ -68,7 +75,8 @@ export const outpostResources = (
     throw new ResourceOperationPendingError("A build of the outpost Worker is still running", { retryAfterMs: 5000 });
   };
 
-  // Triggers are created in parallel, and each would register the token.
+  // Notation creates the triggers in parallel. They share this promise, so that
+  // the token is registered only once.
   let buildToken: Promise<string> | undefined;
 
   const push = async (worker: string, tag: string, hash: string) => {
@@ -95,7 +103,9 @@ export const outpostResources = (
         found(repo?.id === Id ? repo : undefined, `Artifacts repo ${Name}`);
         return {};
       },
-      // Artifacts deletes a repo after it answers, and its name isn't free until then.
+      // Artifacts answers before it has deleted the repo, and the name can't be
+      // used again until it has. So Notation calls this until the repo is gone,
+      // with a `context` after the first call.
       delete: async ({ Name }, _state, context) => {
         if (!context) await deleteRepo(token, accountId, namespace, Name);
         if (await getRepo(token, accountId, namespace, Name)) {
@@ -138,7 +148,8 @@ export const outpostResources = (
       Worker: { propertyType: "param", presence: "required", immutable: true, primaryKey: true, value: v.string() },
       RepoId: key,
       Tag: key,
-      // State keeps only the hash. The files stay in `sources`.
+      // Params are saved in the state, so this is only the hash. `push` reads
+      // the files from `sources`.
       Hash: { propertyType: "param", presence: "required", value: v.string() },
     } as const)
     .defineOperations({
@@ -158,7 +169,8 @@ export const outpostResources = (
     .defineOperations({
       find: async ({ Worker, Tag }) => ({ Id: found(await getTrigger(token, accountId, Tag), `build trigger for ${Worker}`) }),
       create: async ({ Worker, RepoId, Tag }) => {
-        // This comes first, so that a deploy that stops here still gets its build.
+        // The build is scheduled before the trigger exists. Otherwise a deploy
+        // that's cut off in between would leave a trigger and no build.
         await publications.build(Worker);
         buildToken ??= registerBuildToken(token, accountId, kv);
         await createTrigger(token, { accountId, namespace, tag: Tag, repoId: RepoId, repoName: Worker, buildToken: await buildToken });

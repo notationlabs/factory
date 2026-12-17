@@ -116,7 +116,7 @@ export type RouterStore = {
    * Deploys each change with `redeployRepo`, without the time limit of a
    * request, and retries those that throw. A new change of a repo replaces
    * the repo's earlier one. Without it, the router deploys the repos in the
-   * background, once.
+   * background, and doesn't retry them.
    */
   queueDeploys?(changes: SourceChange[]): Promise<void>;
 };
@@ -859,7 +859,7 @@ const tokens = async (request: Request, store: RouterStore) => {
 /**
  * Shows a container image's build on the commit it was built from, through
  * the code host's channel, and logs it as the container's latest build
- * unless it's of an older commit.
+ * unless it's a late report of an older build.
  */
 const builds = async (request: Request, store: RouterStore) => {
   let body: BuildReportRequest;
@@ -891,9 +891,10 @@ const builds = async (request: Request, store: RouterStore) => {
 const logBuild = async (store: RouterStore, repo: string, container: string, build: ContainerBuild) => {
   const log = store.deploys;
   if (!log) return;
-  // A deploy logs each build it starts as queued, except when it fails after
-  // it started some. So a report for neither the logged commit nor the last
-  // deploy's is a late report of an older build.
+  // A deploy that succeeds logs each build it starts as queued. A deploy that
+  // fails may have started builds that it didn't log, so a report for the last
+  // deploy's commit counts too. Any other report is a late one, of an older
+  // build.
   const latest = await log.build(repo, container);
   if (latest && latest.ref !== build.ref && (await log.status(repo))?.ref !== build.ref) return;
   await log.putBuild(repo, container, build);
@@ -921,7 +922,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  *    reports each build's progress to `/builds`.
  * 4. After a deploy that succeeds, the log drops the builds of containers
  *    that the outpost no longer has.
- * Throws an error that a retry may fix, after it shows the error on the repo.
+ * If reading `.factory/` or deploying it throws, this shows the error on the
+ * repo and then throws it, so that the caller can retry.
  */
 const redeploy = async (
   change: SourceChange,
@@ -1010,7 +1012,11 @@ const redeployEach = async (
   }
 };
 
-/** Deploys one repo's outpost again, as a source change through the code host's channel would. Throws an error that a retry may fix. */
+/**
+ * Deploys one repo's outpost again, as a source change through the code
+ * host's channel would. Throws if the deploy should be retried. A config
+ * that's at fault doesn't throw.
+ */
 export const redeployRepo = async (change: SourceChange, store: RouterStore) => {
   const codeHost = store.config.codeHost;
   const channel = codeHostChannel(store)?.channel;

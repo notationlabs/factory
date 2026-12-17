@@ -115,7 +115,8 @@ test("a push during a build cancels the build, and its check says so", async (t)
   cloud.take();
   await deploy("r2", { dev: "v2" });
   assert.deepEqual(cloud.take(), ["cancel build", "push", "build"]);
-  // The router has to log the new build before it hears that the old one was cancelled.
+  // The cancelled report waits for the next poll, so that the router logs the
+  // new build first. The router then ignores the old build in its log.
   assert.deepEqual(cloud.takeReports(), ["dev r1 in_progress"]);
   await pass();
   assert.deepEqual(cloud.takeReports().sort(), ["dev r1 cancelled", "dev r2 in_progress"]);
@@ -213,7 +214,7 @@ test("a removed container is deleted after its build stops, and the others stay"
 
 test("an outpost from before Notation kept state is taken over, and its removed containers are deleted", async (t) => {
   const { cloud, kv, deploy } = await start(t);
-  // Deploying with a first hub and dropping its state leaves what an old hub would.
+  // Creates what an older hub would have left, without any Notation state.
   const old = ["hub-dev", "hub-gone"];
   for (const worker of old) {
     await fetch(`${cloud.url}/api.cloudflare.com/client/v4/accounts/acc/artifacts/namespaces/ns/repos`, {

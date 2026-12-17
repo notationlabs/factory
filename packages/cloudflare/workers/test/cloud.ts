@@ -12,8 +12,9 @@ import type { WorkersBuild } from "../../lib/builds.ts";
 type TestBuild = WorkersBuild & { repo: string };
 
 /**
- * A server with the parts of the Cloudflare API that deploy outposts, the
- * Artifacts repos as real Git repos, and the router's `/builds` route.
+ * Starts a server that stands in for the services that a deploy calls. It has
+ * the parts of the Cloudflare API that deploy outposts, the Artifacts repos as
+ * real Git repos, and the router's `/builds` route.
  */
 export const testCloud = async (t: TestContext) => {
   const root = mkdtempSync(join(tmpdir(), "factory-cloud-"));
@@ -27,9 +28,10 @@ export const testCloud = async (t: TestContext) => {
   const builds: TestBuild[] = [];
   const reports: BuildReport[] = [];
   const buildTokens: { build_token_uuid: string; cloudflare_token_id: string }[] = [];
-  /** The writes since the last `take`. */
+  // The writes since the last `take`.
   let log: string[] = [];
-  /** Fails the next request whose `<method> <path>` matches, before or after it takes effect. */
+  // Makes the next request whose `<method> <path>` matches fail. With `after`,
+  // the request takes effect first, as when a reply is lost.
   let fault: { match: RegExp; after?: boolean } | undefined;
   let ids = 0;
   const id = (kind: string) => `${kind}-${++ids}`;

@@ -84,9 +84,9 @@ export type DeployerOptions = DeployerConfig & {
   vault: Vault;
   /**
    * Where Notation keeps the state of the outposts that the deployer
-   * deploys: the URL and token of a Notation state store, such as the one in
-   * `notation.config.ts`. `sqlite()` keeps it in the deployer's own storage,
-   * and is meant for tests.
+   * deploys. Pass the URL and token of a Notation state store, such as the
+   * one in `notation.config.ts`. `sqlite()` keeps the state in the deployer's
+   * own storage, and is meant for tests.
    */
   state: { url: string; token: VaultSecret } | ReturnType<typeof sqlite>;
   accounts?: Account[];
@@ -139,9 +139,9 @@ const OUTPOST_PREFIX_MAX_LENGTH = 50;
 
 /**
  * `new cloudflare.Deployer(...)`: a Worker that evaluates outposts' configs.
- * For each repo's container, it has Notation commit the container's source to
- * an Artifacts repo, and Workers Builds builds the image and deploys an outpost
- * Worker that hosts the container. It builds with a user API token, which
+ * For each repo's container, it uses Notation to create an Artifacts repo with
+ * the container's source. Workers Builds then builds the image and deploys an
+ * outpost Worker that hosts the container. It builds with a user API token, which
  * deploy asks you for once, and reports each build to the router. It binds
  * the root key, the accounts' secrets and the outpost secrets. Destroying it deletes the outpost
  * Workers and their container applications.
@@ -224,8 +224,8 @@ export class Deployer
         LOADER: workerLoader(),
         // Deploys each repo's outpost, and follows its builds. The class is a
         // stand-in: Notation reads only its name, and the deployer's bundle
-        // exports the real one. The id is the one that hubs already have, and
-        // Notation refuses to change it.
+        // exports the real one. The id still says `builds`, since existing hubs
+        // have it and Notation refuses to change a namespace's id.
         OUTPOSTS: $durableObject({ id: `${id}-builds`, class: class OutpostDeployment {} }),
         FACTORY_ROOT_KEY: router.rootKey.secret,
         CLOUDFLARE_BUILDS_TOKEN: this.buildsTokenSecret.secret,

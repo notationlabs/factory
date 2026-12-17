@@ -1,9 +1,9 @@
 import { cloudflare, cloudflareOrNone } from "./cloudflare-api.ts";
 
-/** The answer of a placeholder outpost Worker, which stands until its first build deploys. */
+/** The code of an outpost Worker until its first build deploys. `postRun` recognises its response. */
 const PLACEHOLDER = `export default { fetch: () => new Response("building", { status: 503 }) };`;
 
-/** The Worker's tag, which stays the same across its versions and which Workers Builds knows it by. */
+/** The Worker's tag, if the Worker exists. Workers Builds identifies a Worker by its tag, which is the same for all of its versions. */
 export const getWorkerTag = async (token: string, accountId: string, worker: string) =>
   (
     await cloudflareOrNone<{ default_environment: { script: { tag: string } } }>(

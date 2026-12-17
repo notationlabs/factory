@@ -56,7 +56,7 @@ const outpostSource = (
   return source;
 };
 
-/** What each of the repo's outpost Workers is built from. Throws if the hub can't build one of the containers. */
+/** What each of the repo's outpost Workers is built from. Throws an `InvalidOutpost` if the hub can't build one of the containers. */
 export const outpostSources = async (
   env: OutpostsEnv,
   repo: string,

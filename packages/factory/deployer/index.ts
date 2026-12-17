@@ -11,7 +11,11 @@ import { SDK_COLLECT, SDK_DIR, SDK_PACKAGES } from "./sdk.ts";
  */
 export type Program = { main: string; modules: Record<string, string>; input?: unknown };
 
-/** The config is at fault, so the deploy fails for good. Any other error of `putOutpost` fails it until a retry. */
+/**
+ * An error in the outpost's config, which a retry can't fix. `deploy` returns
+ * it as a failed status, and throws any other error from `putOutpost` so that
+ * the caller can retry.
+ */
 export class InvalidOutpost extends Error {}
 
 /** What the deployer needs from the platform it runs on. */
@@ -143,7 +147,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 /**
  * Deploys a repo's outpost from its `.factory/` files. A repo with no
  * `.factory/infra.ts` loses its outpost. A config that fails leaves the
- * outpost as it was. Throws if the platform fails, and a retry may succeed.
+ * outpost as it was. Throws if the platform fails, since a retry may succeed.
  */
 export const deploy = async (
   repo: string,

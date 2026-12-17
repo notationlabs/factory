@@ -119,7 +119,8 @@ export class Router extends ResourceGroup implements RouterContract {
         // stand-in: Notation reads only its name, and the router's bundle
         // exports the real one.
         INBOX: $durableObject({ id: `${id}-inbox`, class: class DeliveryInbox {} }),
-        // Deploys each repo past a request's time limit, and retries it.
+        // Deploys each repo without a request's time limit, and retries a
+        // deploy that fails.
         REPO_SYNC: $durableObject({ id: `${id}-repo-sync`, class: class RepoSync {} }),
         FACTORY_ROOT_KEY: this.rootKey.secret,
         FACTORY_SYNC_KEY: this.syncKey.secret,

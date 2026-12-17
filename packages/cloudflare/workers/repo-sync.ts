@@ -4,21 +4,21 @@ import { routerStore, type RouterEnv } from "./router-store.ts";
 
 const PENDING = "pending";
 
-/** How often a change is tried. With the delays below, that takes about an hour. */
+/** How many times a change is tried. With the delays below, the tries are spread over about an hour. */
 const MAX_ATTEMPTS = 8;
 
-/** Up to half of the delay is random, so that repos that hit Cloudflare's rate limit together don't retry together. */
+/** The delay doubles with each try, up to 15 minutes. Up to 50% is added at random, so that repos that hit Cloudflare's rate limit together don't retry together. */
 const retryDelay = (attempts: number) => Math.min(30_000 * 2 ** (attempts - 1), 15 * 60_000) * (1 + Math.random() / 2);
 
 type Pending = { id: string; change: SourceChange; attempts: number };
 
 /**
- * Deploys a repo in an alarm, so no request's time limit cuts the deploy
- * off, and retries a deploy that fails. The router hosts one object for
- * each repo.
+ * Deploys a repo's outpost, and retries a deploy that fails. It deploys in an
+ * alarm, so that no request's time limit cuts the deploy off. The router
+ * hosts one object for each repo.
  */
 export class RepoSync extends DurableObject<RouterEnv> {
-  /** Deploys `change` next, instead of any earlier change that's still waiting. */
+  /** Queues `change`. It replaces any earlier change that's still waiting or being retried. */
   async start(change: SourceChange) {
     await this.ctx.storage.put(PENDING, { id: crypto.randomUUID(), change, attempts: 0 } satisfies Pending);
     await this.ctx.storage.setAlarm(Date.now());

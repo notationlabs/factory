@@ -29,7 +29,10 @@ export const OutpostSettingsSchema = v.object({
   router: v.string(),
   /** The router Worker's name, which outpost Workers bind to reach the hub's services. */
   routerWorker: v.string(),
-  /** The Notation state store of outposts, or "sqlite" for the deployer's own storage. Settings from before it existed have none. */
+  /**
+   * The Notation state store of outposts, or "sqlite" for the deployer's own
+   * storage. It's missing from settings that were written before it existed.
+   */
   state: v.optional(v.union([v.literal("sqlite"), v.object({ url: v.string() })])),
   compatibilityDate: v.string(),
   sleepAfter: v.string(),

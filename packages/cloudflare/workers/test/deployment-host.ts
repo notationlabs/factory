@@ -1,9 +1,9 @@
 import { RuntimeObject, runtimeFetch } from "@notation/durable/cloudflare";
 import { OutpostDeployment } from "../outpost-deployment.ts";
 
-/** The deployment, with a clock that a test can move. */
+/** The deployment, with methods that let a test pass time and restart the object. */
 export class TestDeployment extends OutpostDeployment {
-  /** Moves every saved time back by `ms`, and runs the alarm. */
+  /** Acts as if `ms` had passed, by moving every saved time back, and runs the alarm. */
   async pass(ms: number) {
     for (const [key, value] of (await this.ctx.storage.list()) as Map<string, unknown>) {
       if (typeof value !== "object" || value === null) continue;
@@ -35,7 +35,7 @@ export default {
   },
 };
 
-/** Takes every request that the deployment sends: serves the state store, and passes the rest to the test's server. */
+/** Receives every request that the deployment sends. It serves the state store itself, and passes the rest to the test's server. */
 export const outbound = {
   fetch(request: Request, env: any) {
     const url = new URL(request.url);

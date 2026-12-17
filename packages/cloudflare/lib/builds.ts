@@ -17,14 +17,14 @@ export const listBuilds = async (token: string, accountId: string, tag: string) 
 export const cancelBuild = (token: string, accountId: string, uuid: string) =>
   cloudflare(token, "PUT", `${base(accountId)}/builds/${uuid}/cancel`);
 
-/** The uuid of the trigger that builds the Worker `tag`. */
+/** The uuid of the trigger that builds the Worker `tag`, if it has one. */
 export const getTrigger = async (token: string, accountId: string, tag: string) =>
   (await cloudflareOrNone<{ trigger_uuid: string }[]>(token, "GET", `${base(accountId)}/workers/${tag}/triggers`))?.[0]?.trigger_uuid;
 
 export const deleteTrigger = (token: string, accountId: string, trigger: string) =>
   cloudflareOrNone(token, "DELETE", `${base(accountId)}/triggers/${trigger}`);
 
-/** Starts a build of `main`, and resolves to its uuid. */
+/** Starts a build of `main`, and resolves to its uuid if Workers Builds returns one. */
 export const startBuild = async (token: string, accountId: string, trigger: string) =>
   (await cloudflare<{ build_uuid?: string } | null>(token, "POST", `${base(accountId)}/triggers/${trigger}/builds`, { branch: "main" }))
     ?.build_uuid;
@@ -63,7 +63,11 @@ export const createTrigger = async (
   });
 };
 
-/** The uuid of the build token that Workers Builds deploys with: the builds token, which this registers if it isn't yet. */
+/**
+ * Registers the user API token `token` with Workers Builds, which deploys
+ * with it, unless it's already registered. Resolves to the uuid that Workers
+ * Builds gave it.
+ */
 export const registerBuildToken = async (token: string, accountId: string, kv: KVNamespace) => {
   const { id } = await cloudflare<{ id: string }>(token, "GET", "/user/tokens/verify");
   const key = `build-token/${id}`;

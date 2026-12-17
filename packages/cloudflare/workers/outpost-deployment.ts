@@ -11,7 +11,7 @@ export type DeploymentEnv = {
   FACTORY_ROOT_KEY: SecretsStoreSecret;
   /** A user API token, since the Workers Builds API refuses account tokens. */
   CLOUDFLARE_BUILDS_TOKEN: SecretsStoreSecret;
-  /** The token of the state store in the outpost settings, if it has one. */
+  /** The token of the state store in the outpost settings. It's missing if the state is kept in SQLite. */
   FACTORY_STATE_TOKEN?: SecretsStoreSecret;
   /** The KV key of the outpost settings. */
   OUTPOST_SETTINGS_KEY: string;
@@ -26,10 +26,14 @@ type Publication = {
   commit: string;
   /** The code host's commit that `.factory/` was read at, which the build's check is on. */
   ref: string;
+  /** When the source was pushed or the API last started its build. The build's time limit counts from here. */
   since: number;
-  /** When to start a build through the API. Without it, the push started the build. */
+  /** When to start a build through the API. It's set only while such a build is due. */
   startAt?: number;
-  /** The build that the API started. It may not carry the pushed commit. */
+  /**
+   * The uuid of the build, if the API started it. Workers Builds may not list
+   * the pushed commit on such a build, so the commit can't identify it.
+   */
   build?: string;
   /** The build's page, once the build has been reported as in progress. */
   url?: string;
@@ -46,7 +50,10 @@ const reportKey = ({ worker, ref }: Publication) => `${REPORT}${worker}/${ref}`;
 
 const POLL_MS = 30_000;
 
-/** How long after a deploy the first poll is, so that the router has written the builds' queued checks. */
+/**
+ * How long after a deploy the first poll is. The router writes the builds'
+ * queued checks in that time, so that they don't overwrite a poll's report.
+ */
 const FIRST_POLL_MS = 5_000;
 
 /** How long a build may take to start and finish before it counts as failed. */
@@ -55,12 +62,16 @@ const GIVE_UP_MS = 2 * 60 * 60 * 1000;
 /** How long a report is retried for. */
 const REPORT_GIVE_UP_MS = 60 * 60 * 1000;
 
+/** How long the router accepts a signed report for. */
 const REPORT_TTL_MS = 5 * 60 * 1000;
 
-/** How long to wait before a failed build starts again, so that a short outage on Cloudflare's side can pass. */
+/** How long to wait before a failed build starts again, in case a short outage at Cloudflare made it fail. */
 const RETRY_DELAY_MS = 2 * 60 * 1000;
 
-/** The KV key of a repo's outpost Workers by container id, from before Notation kept their state. */
+/**
+ * The KV key of the names of a repo's outpost Workers, by container id. Only
+ * outposts that were deployed before Notation kept their state have it.
+ */
 const legacyWorkersKey = (repo: string) => `outpost-workers/${repo.toLowerCase()}`;
 
 const buildUrl = (accountId: string, worker: string, uuid: string) =>
@@ -85,7 +96,11 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
     }
   }
 
-  /** Deploys the repo's containers, and deletes those that aren't in `sources`. Resolves to the containers whose builds of `ref` haven't finished. */
+  /**
+   * Deploys the repo's containers, and deletes those that aren't in
+   * `sources`. Resolves to the containers whose builds of `ref` haven't
+   * finished.
+   */
   deploy(repo: string, ref: string, sources: ContainerSource[]): Promise<string[]> {
     return this.#exclusive(async () => {
       await this.ctx.storage.put("repo", repo);
@@ -95,8 +110,9 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
         await this.#schedule(FIRST_POLL_MS);
       }
       const building = (await this.#publications()).filter((p) => p.ref === ref && !p.outcome);
-      // The router now reports these as queued. The next poll reports those
-      // that run again, and an earlier report of the same commit is out of date.
+      // The router shows these builds as queued once this returns. Any report
+      // of them that's still waiting is out of date, so it's deleted. Without a
+      // `url`, the next poll reports a running build as in progress again.
       for (const publication of building) {
         await this.#save({ ...publication, url: undefined });
         await this.ctx.storage.delete(reportKey(publication));
@@ -108,13 +124,15 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
   /** Deletes everything that was deployed for the repo. */
   destroy(repo: string): Promise<void> {
     return this.#exclusive(async () => {
-      // A sync removes every repo that has no outpost, and most never had one.
+      // A sync calls this for every repo that has no outpost. Most never had
+      // one, so this returns before it connects to the state store.
       const deployed = (await this.ctx.storage.get("repo")) ?? (await this.env.FACTORY_KV.get(legacyWorkersKey(repo)));
       if (!deployed) return;
       await this.ctx.storage.put("repo", repo);
       await this.#reconcile(repo);
       await this.#deliver();
-      // The alarm sends the reports that failed, and needs the storage for it.
+      // The alarm sends the failed reports again. It reads them from storage,
+      // so the storage can't be deleted yet.
       if (await this.#hasReports()) return this.#schedule(POLL_MS);
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
@@ -133,8 +151,10 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
     const store = await this.#store(settings);
     const deploymentId = `${settings.prefix}:${repo.toLowerCase()}`;
 
-    // Declaring the Workers of an outpost from before Notation kept its state
-    // makes Notation take them over, so that it deletes those of removed containers.
+    // Notation deletes only the resources in its state, which has none of the
+    // Workers that were deployed before Notation kept it. Declaring them once
+    // adds them to the state. The second `reconcile` can then delete those of
+    // removed containers.
     if (!(await this.ctx.storage.get("adopted"))) {
       const legacy = (await this.env.FACTORY_KV.get(legacyWorkersKey(repo), "json")) as Record<string, string> | null;
       if (legacy) await reconcile(store, deploymentId, registry, () => Object.values(legacy).forEach(declareWorker));
@@ -196,7 +216,7 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
   }
 
   async alarm() {
-    // A deploy polls when it ends.
+    // A deploy that's running schedules its own poll when it ends.
     if (!this.#work) {
       await this.#exclusive(async () => {
         for (const publication of await this.#publications()) {
@@ -219,8 +239,7 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
   /**
    * Starts the build of `publication` if it's due, and reports it once it
    * runs and once it stops. A build that fails or is terminated starts again
-   * once, after RETRY_DELAY_MS. Only a failure of the second build is
-   * reported as a failure.
+   * once, after RETRY_DELAY_MS, and is reported as in progress until then.
    */
   async #poll(publication: Publication) {
     const { accountId } = await settingsOf(this.env);
@@ -264,13 +283,13 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
     await this.#save({ ...publication, outcome });
   }
 
-  /** Queues a report. It replaces a report of the same container and commit that hasn't been delivered. */
+  /** Queues a report. It replaces any report of the same container and commit that's still queued. */
   #report(publication: Publication, fields: Pick<Report, "state" | "url" | "summary">) {
     const { container, ref } = publication;
     return this.ctx.storage.put(reportKey(publication), { ref, container, ...fields, at: Date.now() } satisfies Report);
   }
 
-  /** Posts the queued reports. Those that fail stay queued for the next poll. */
+  /** Posts the queued reports. Those that fail stay queued for the next poll, for up to REPORT_GIVE_UP_MS. */
   async #deliver() {
     const reports = (await this.ctx.storage.list({ prefix: REPORT })) as Map<string, Report>;
     if (!reports.size) return;

@@ -8,17 +8,19 @@ import type { ResourceRegistry } from "@notation/reconciler";
 import { deploy, destroy, DurableStateBackend, keepDeploymentHold } from "@notation/reconciler/durable";
 import { type BaseResource, collectResourceGraph } from "@notation/resource";
 
-/** Where a deployment's state is kept: a Notation state store, or the storage of the Durable Object that deploys. */
+/** Where a deployment's state is kept. It's either a Notation state store, or the storage of the Durable Object that deploys. */
 export type StateStore = { url: string; token: string } | { storage: Parameters<typeof createSqliteDb>[0] };
 
-// The engine's own logs are debug output. The caller logs the error of a failed run.
+// The engine's own logs are only useful for debugging the engine. `reconcile`
+// throws the error of a failed run, so it isn't lost.
 const silent = () => {};
 const logger = {
   trace: silent, debug: silent, info: silent, warn: silent, error: silent, fatal: silent,
   child: () => logger,
 } as unknown as ConstructorParameters<typeof WorkflowRunner>[1]["logger"];
 
-/** Workers open a WebSocket with `fetch`, since their `WebSocket` can't send headers. */
+// The `WebSocket` constructor in Workers can't send headers, and the state
+// store needs an authorization header. So this opens the WebSocket with `fetch`.
 const connect = async (url: string, headers: Record<string, string>) => {
   const response = (await fetch(url.replace(/^ws/, "http"), { headers: { ...headers, upgrade: "websocket" } })) as Response & {
     webSocket?: RemoteSocket & { accept(): void };
@@ -40,8 +42,9 @@ const openRuntime = async (store: StateStore, deploymentId: string): Promise<{ r
  * creates, or deletes all of its resources if there's no `declare`.
  * `@notation/core` does this on Node, and has no equivalent for Workers.
  *
- * Each call is a new execution. If a call is cut off, the next one picks up
- * from the resources' state once the hold of the first has expired.
+ * Only one call at a time can change a deployment. If a call is cut off, the
+ * next one waits up to 20 seconds for the first one's hold on the deployment
+ * to expire, and then continues from the saved state.
  */
 export const reconcile = async (
   store: StateStore,
@@ -49,7 +52,8 @@ export const reconcile = async (
   registry: ResourceRegistry,
   declare?: () => void,
 ) => {
-  // Only generated names use the scope, and Factory names its resources itself.
+  // Notation generates resource names from the scope. These values have no
+  // effect, since Factory names its resources itself.
   const scope = { app: "factory", stage: "outpost" };
   const { resources } = await collectResourceGraph(declare ?? silent, { scope });
   const { runtime, close } = await openRuntime(store, deploymentId);
@@ -95,7 +99,8 @@ export const reconcile = async (
       context: new Map(),
     });
     dispatcher.start();
-    // `ended` fires when the run ends, so the poll is only a fallback. Each poll is a request to the store.
+    // `ended` fires when the run ends, so the poll is only a fallback. The
+    // interval is long because each poll is a request to the state store.
     const observer = createExecutionObserver(runtime.executions, { notifier: ended, pollInterval: 5_000 });
     const outcome = await observer.wait(executionId);
     if (outcome?.status === "failed") throw outcome.error;

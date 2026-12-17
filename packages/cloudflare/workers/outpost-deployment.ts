@@ -54,7 +54,7 @@ const POLL_MS = 30_000;
  * How long after a deploy the first poll is. The router writes the builds'
  * queued checks in that time, so that they don't overwrite a poll's report.
  */
-const FIRST_POLL_MS = 5_000;
+const FIRST_POLL_MS = 15_000;
 
 /** How long a build may take to start and finish before it counts as failed. */
 const GIVE_UP_MS = 2 * 60 * 60 * 1000;

@@ -7,7 +7,8 @@ const PENDING = "pending";
 /** How often a change is tried. With the delays below, that takes about an hour. */
 const MAX_ATTEMPTS = 8;
 
-const retryDelay = (attempts: number) => Math.min(30_000 * 2 ** (attempts - 1), 15 * 60_000);
+/** Up to half of the delay is random, so that repos that hit Cloudflare's rate limit together don't retry together. */
+const retryDelay = (attempts: number) => Math.min(30_000 * 2 ** (attempts - 1), 15 * 60_000) * (1 + Math.random() / 2);
 
 type Pending = { id: string; change: SourceChange; attempts: number };
 

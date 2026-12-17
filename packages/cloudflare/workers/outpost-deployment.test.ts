@@ -38,7 +38,7 @@ const start = async (t: TestContext, state: unknown = { url: "https://state.test
           const secret = (value) => ({ get: async () => value });
           export class Deployment extends TestDeployment {
             constructor(ctx, env) {
-              super(ctx, { ...env, FACTORY_ROOT_KEY: secret("root"), CLOUDFLARE_BUILDS_TOKEN: secret("user"), OUTPOST_STATE_TOKEN: secret("state-token") });
+              super(ctx, { ...env, FACTORY_ROOT_KEY: secret("root"), CLOUDFLARE_BUILDS_TOKEN: secret("user"), FACTORY_STATE_TOKEN: secret("state-token") });
             }
           }
           export default host;`),
@@ -161,6 +161,19 @@ test("resources that were deleted by hand are created again", async (t) => {
   assert.deepEqual(cloud.take().sort(), ["create repo", "create trigger", "delete trigger", "push"]);
   await pass();
   assert.deepEqual(cloud.take(), ["build"]);
+});
+
+test("a Worker deleted by hand during its build isn't reported as cancelled when the same commit builds again", async (t) => {
+  const { cloud, deploy, pass } = await start(t);
+  await deploy("r1", { dev: "v1" });
+  await pass();
+  cloud.triggers.clear();
+  cloud.workers.clear();
+  cloud.takeReports();
+  await deploy("r1", { dev: "v1" });
+  await pass();
+  await pass();
+  assert.deepEqual(cloud.takeReports(), ["dev r1 in_progress"]);
 });
 
 test("a removed container is deleted after its build stops, and the others stay", async (t) => {

@@ -12,7 +12,7 @@ export type DeploymentEnv = {
   /** A user API token, since the Workers Builds API refuses account tokens. */
   CLOUDFLARE_BUILDS_TOKEN: SecretsStoreSecret;
   /** The token of the state store in the outpost settings, if it has one. */
-  OUTPOST_STATE_TOKEN?: SecretsStoreSecret;
+  FACTORY_STATE_TOKEN?: SecretsStoreSecret;
   /** The KV key of the outpost settings. */
   OUTPOST_SETTINGS_KEY: string;
 };
@@ -41,6 +41,8 @@ type Report = Pick<BuildReport, "ref" | "container" | "state" | "url" | "summary
 
 const PUBLICATION = "publication/";
 const REPORT = "report/";
+
+const reportKey = ({ worker, ref }: Publication) => `${REPORT}${worker}/${ref}`;
 
 const POLL_MS = 30_000;
 
@@ -93,8 +95,12 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
         await this.#schedule(FIRST_POLL_MS);
       }
       const building = (await this.#publications()).filter((p) => p.ref === ref && !p.outcome);
-      // The router now reports these as queued, so the next poll has to report those that run again.
-      for (const publication of building) await this.#save({ ...publication, url: undefined });
+      // The router now reports these as queued. The next poll reports those
+      // that run again, and an earlier report of the same commit is out of date.
+      for (const publication of building) {
+        await this.#save({ ...publication, url: undefined });
+        await this.ctx.storage.delete(reportKey(publication));
+      }
       return building.map(({ container }) => container);
     });
   }
@@ -135,8 +141,8 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
   async #store({ state }: OutpostSettings): Promise<StateStore> {
     if (!state) throw new Error("The deployer has no state store for outposts. Set its `state` option, and run `factory infra up`.");
     if (state === "sqlite") return { storage: this.ctx.storage as Extract<StateStore, { storage: unknown }>["storage"] };
-    if (!this.env.OUTPOST_STATE_TOKEN) throw new Error("The deployer has no token for its state store. Run `factory infra up`.");
-    return { url: state.url, token: await this.env.OUTPOST_STATE_TOKEN.get() };
+    if (!this.env.FACTORY_STATE_TOKEN) throw new Error("The deployer has no token for its state store. Run `factory infra up`.");
+    return { url: state.url, token: await this.env.FACTORY_STATE_TOKEN.get() };
   }
 
   #publisher(ref: string, sources: ContainerSource[]): Publications {
@@ -250,8 +256,9 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
   }
 
   /** Queues a report. It replaces a report of the same container and commit that hasn't been delivered. */
-  #report({ worker, container, ref }: Publication, fields: Pick<Report, "state" | "url" | "summary">) {
-    return this.ctx.storage.put(`${REPORT}${worker}/${ref}`, { ref, container, ...fields, at: Date.now() } satisfies Report);
+  #report(publication: Publication, fields: Pick<Report, "state" | "url" | "summary">) {
+    const { container, ref } = publication;
+    return this.ctx.storage.put(reportKey(publication), { ref, container, ...fields, at: Date.now() } satisfies Report);
   }
 
   /** Posts the queued reports. Those that fail stay queued for the next poll. */

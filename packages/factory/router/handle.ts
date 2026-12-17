@@ -859,7 +859,7 @@ const tokens = async (request: Request, store: RouterStore) => {
 /**
  * Shows a container image's build on the commit it was built from, through
  * the code host's channel, and logs it as the container's latest build
- * unless the log has a build of another commit.
+ * unless it's of an older commit.
  */
 const builds = async (request: Request, store: RouterStore) => {
   let body: BuildReportRequest;
@@ -889,11 +889,14 @@ const builds = async (request: Request, store: RouterStore) => {
 };
 
 const logBuild = async (store: RouterStore, repo: string, container: string, build: ContainerBuild) => {
-  const latest = await store.deploys?.build(repo, container);
-  // A deploy logs each build it starts as queued. So a report for another
-  // commit is of an older build, or of a container that the outpost lost.
-  if (latest?.ref !== build.ref) return;
-  await store.deploys?.putBuild(repo, container, build);
+  const log = store.deploys;
+  if (!log) return;
+  // A deploy logs each build it starts as queued, except when it fails after
+  // it started some. A report for neither the logged commit nor the last
+  // deploy's is of an older build, or of a container that the outpost lost.
+  const latest = await log.build(repo, container);
+  if (latest?.ref !== build.ref && (await log.status(repo))?.ref !== build.ref) return;
+  await log.putBuild(repo, container, build);
 };
 
 /** Writes a check, and logs a failure instead of throwing it. The App may not have the checks permission yet. */
@@ -927,7 +930,8 @@ const redeploy = async (
   deployer: RemoteDeployer,
   store: RouterStore,
 ) => {
-  const { repo, ref } = change;
+  const { repo } = change;
+  let { ref } = change;
   const log = store.deploys;
   if (change.removed) {
     await deployer.remove(repo);
@@ -942,7 +946,9 @@ const redeploy = async (
     status = { state: "failed", error: `The hub doesn't serve ${repo}: the code host's allow list doesn't include it.`, at: at() };
   } else {
     try {
-      status = await deployer.deploy(repo, await channel.read(repo, FACTORY_DIR, ref));
+      const files = await channel.read(repo, FACTORY_DIR, ref);
+      ref = files.ref;
+      status = await deployer.deploy(repo, files);
     } catch (error) {
       failure = { error };
       status = { state: "failed", ref, error: message(error), at: at() };

@@ -95,7 +95,9 @@ export const reconcile = async (
       context: new Map(),
     });
     dispatcher.start();
-    const outcome = await createExecutionObserver(runtime.executions, { notifier: ended }).wait(executionId);
+    // `ended` fires when the run ends, so the poll is only a fallback. Each poll is a request to the store.
+    const observer = createExecutionObserver(runtime.executions, { notifier: ended, pollInterval: 5_000 });
+    const outcome = await observer.wait(executionId);
     if (outcome?.status === "failed") throw outcome.error;
     if (outcome?.status !== "completed") throw new Error(`Notation's run ended as ${outcome?.status ?? "unknown"}.`);
   } finally {

@@ -696,6 +696,7 @@ const memoryDeploys = (): NonNullable<RouterStore["deploys"]> & { saved: Map<str
     saved,
     put: async (repo, status) => void saved.set(repo.toLowerCase(), { repo, status, builds: saved.get(repo.toLowerCase())?.builds ?? {} }),
     remove: async (repo) => void saved.delete(repo.toLowerCase()),
+    status: async (repo) => saved.get(repo.toLowerCase())?.status,
     build: async (repo, container) => saved.get(repo.toLowerCase())?.builds[container],
     putBuild: async (repo, container, build) => {
       const deploy = saved.get(repo.toLowerCase()) ?? { repo, status: { state: "deployed", at: "" }, builds: {} };
@@ -709,6 +710,26 @@ const memoryDeploys = (): NonNullable<RouterStore["deploys"]> & { saved: Map<str
     repos: async () => [...saved.keys()],
   };
 };
+
+test("a failed deploy logs the commit it read, and the builds it started are logged from their reports", async () => {
+  const deploys = memoryDeploys();
+  const channel: RemoteChannel<FakeEvent> = { ...sourceChannel([], []), writeCheck: async () => {} };
+  const s: RouterStore = { ...sourceStore(channel, []), deploys };
+  s.deployer!.deploy = async () => {
+    throw new Error("timeout");
+  };
+  await deploys.putBuild("acme/api", "dev", { state: "failure", ref: "old", at: "now" });
+  await assert.rejects(redeployRepo({ repo: "acme/api" }, s), /timeout/);
+  assert.equal((await deploys.status("acme/api"))?.ref, "head");
+
+  const report = async (ref: string) => {
+    const body = { repo: "acme/api", ref, container: "dev", state: "success" as const, expires: Date.now() + 60_000 };
+    assert.equal((await buildReport(s, { report: body, signature: await signBuildReport(ROOT_KEY, body) })).status, 200);
+    return (await deploys.build("acme/api", "dev"))?.ref;
+  };
+  assert.equal(await report("older"), "old");
+  assert.equal(await report("head"), "head");
+});
 
 const savedRecord = async (s: RouterStore) => {
   const { inbox, records, watches } = memoryInbox();

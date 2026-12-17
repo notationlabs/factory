@@ -272,7 +272,7 @@ export class Deployer
     addBindings(router.worker, { [DEPLOYER_BINDING]: this.worker });
     if (state !== "sqlite") {
       assertCloudflareSecret(state.token);
-      addBindings(this.worker, { OUTPOST_STATE_TOKEN: state.token.secret });
+      addBindings(this.worker, { FACTORY_STATE_TOKEN: state.token.secret });
     }
     for (const account of accounts) {
       for (const [name, secret] of Object.entries(account.secrets)) {

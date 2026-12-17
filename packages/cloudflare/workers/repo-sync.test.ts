@@ -64,9 +64,9 @@ test("a failed deploy is retried after a growing delay, and dropped after 8 trie
   });
   await sync.start({ repo: "acme/api" });
   await sync.alarm();
-  assert.ok(delay() > 25_000 && delay() <= 30_000);
+  assert.ok(delay() > 25_000 && delay() <= 45_000);
   await sync.alarm();
-  assert.ok(delay() > 55_000 && delay() <= 60_000);
+  assert.ok(delay() > 55_000 && delay() <= 90_000);
   for (let i = 0; i < 10; i++) await sync.alarm();
   assert.equal(tries, 8);
   assert.equal(size(), 0);

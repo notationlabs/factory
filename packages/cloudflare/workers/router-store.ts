@@ -84,6 +84,7 @@ const deploys = (env: RouterEnv): DeployLog => {
       const builds = await listKeys(kv, `${BUILDS_PREFIX}${repo.toLowerCase()}/`);
       await Promise.all([kv.delete(deployKey(repo)), ...builds.map((key) => kv.delete(key))]);
     },
+    status: async (repo) => ((await kv.get(deployKey(repo), "json")) as DeployRecord | null)?.status,
     build: async (repo, container) => ((await kv.get(buildKey(repo, container), "json")) ?? undefined) as ContainerBuild | undefined,
     putBuild: (repo, container, build) => kv.put(buildKey(repo, container), JSON.stringify(build)),
     pruneBuilds: async (repo, containers) => {

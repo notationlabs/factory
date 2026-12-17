@@ -36,7 +36,7 @@ new cloudflare.Deployer("deployer", {
   router,
   vault,
   state: {
-    url: "https://acme-factory-state.acme.workers.dev",
+    name: "acme-factory-state",
     token: vault.secret({ id: "state-token", value: stateToken.credentials.value }),
   },
   accounts: [claudeAccount],
@@ -82,10 +82,12 @@ Notation keeps a record of what it has deployed, called its state. Factory has t
 
 On a new hub, use the same remote store for both:
 
-1. Set `state` in `notation.config.ts` to `cloudflare.stateStore({ name, token })`, and run `npx notation state deploy`. Notation creates the store, and saves its URL in the config.
-2. Pass the store's URL and token to the deployer as `state: { url, token }`, with the token as a vault secret.
+1. Set `state` in `notation.config.ts` to `cloudflare.stateStore({ name, token })`. The first `factory infra up` creates the store.
+2. Pass the same name and token to the deployer as `state: { name, token }`, with the token as a vault secret.
 
-The deployer's `state` also takes `sqlite()` from `@notation/core/config`, which keeps the outposts' state in the deployer's own Durable Objects. Use it for tests.
+The store keeps the hub and each repo's outpost in separate Durable Objects, so their state is never mixed. If the store is on another Cloudflare account, pass its `url` to the deployer in place of `name`.
+
+Both also take `sqlite()` from `@notation/core/config`. Don't use it in production. In `notation.config.ts` it keeps the hub's state in a local file, `.notation/workflows.db`, so only that machine can deploy the hub. In the deployer it keeps the outposts' state in the deployer's own Durable Objects.
 
 ### Upgrade an existing hub
 
@@ -113,7 +115,7 @@ Hubs from before the `state` option keep the hub's state in `.notation/workflows
    npx notation state deploy --config outposts-state.config.ts
    ```
 
-3. Pass the store's URL and token to the deployer as `state: { url, token }`, and run `factory infra up`.
+3. Pass the store's name and token to the deployer as `state: { name, token }`, and run `factory infra up`.
 
 The deployer takes over the outposts that the hub already has, and builds each container once more.
 

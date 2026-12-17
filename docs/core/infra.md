@@ -50,7 +50,7 @@ new cloudflare.Deployer("deployer", {
   router,
   vault,
   state: {
-    url: "https://acme-factory-state.acme.workers.dev",
+    name: "acme-factory-state",
     token: vault.secret({ id: "state-token", value: stateToken.credentials.value }),
   },
   accounts: [claudeAccount],

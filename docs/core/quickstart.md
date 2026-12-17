@@ -60,7 +60,7 @@ new cloudflare.Deployer("deployer", {
   router,
   vault,
   state: {
-    url: "https://acme-factory-state.acme.workers.dev",
+    name: "acme-factory-state",
     token: vault.secret({ id: "state-token", value: stateToken.credentials.value }),
   },
   accounts: [claudeAccount],
@@ -69,21 +69,17 @@ new cloudflare.Deployer("deployer", {
 
 ::
 
-Generate a Claude OAuth token with `claude setup-token`, and a state token with `openssl rand -hex 32`. Save the state token, since every later deploy needs the same one. Export them with your Cloudflare credentials, and create the state store:
+Generate a Claude OAuth token with `claude setup-token`, and a state token with `openssl rand -hex 32`. Save the state token, since every later deploy needs the same one. Export them with your Cloudflare credentials, and deploy the hub:
 
 ```bash [Terminal]
 export CLOUDFLARE_ACCOUNT_ID="your-cloudflare-account-id"
 export CLOUDFLARE_API_TOKEN="your-cloudflare-api-token"
 export CLAUDE_CODE_OAUTH_TOKEN="your-claude-oauth-token"
 export NOTATION_STATE_TOKEN="your-state-token"
-npx notation state deploy
-```
-
-Notation saves the store's URL in `notation.config.ts`. Copy it to the deployer's `state.url` in `factory.infra.ts`, and deploy the hub:
-
-```bash [Terminal]
 factory infra up
 ```
+
+The first deploy creates the state store that `notation.config.ts` names. Notation saves the store's URL in the file, so commit the change.
 
 On the first deploy, Factory opens your browser twice: first to confirm creating the GitHub App and obtain its numeric App ID, and second to paste a Cloudflare user API token for Workers Builds. See [Cloudflare Provider](./cloudflare.md).
 

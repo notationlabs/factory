@@ -84,15 +84,20 @@ export type DeployerOptions = DeployerConfig & {
   vault: Vault;
   /**
    * Where Notation keeps the state of the outposts that the deployer
-   * deploys. Pass the URL and token of a Notation state store, such as the
-   * one in `notation.config.ts`. `sqlite()` keeps the state in the deployer's
-   * own storage, and is meant for tests.
+   * deploys. Pass the name and token of a Notation state store on the router's
+   * Cloudflare account, such as the one in `notation.config.ts`, or the URL of
+   * a store that's elsewhere. `sqlite()` keeps the state in the deployer's own
+   * Durable Objects, and is meant for tests.
    */
-  state: { url: string; token: VaultSecret } | ReturnType<typeof sqlite>;
+  state: (({ name: string } | { url: string }) & { token: VaultSecret }) | ReturnType<typeof sqlite>;
   accounts?: Account[];
   /** Secrets for the containers of the repos that each one allows. */
   secrets?: OutpostSecret[];
 };
+
+/** The workers.dev URL of the Worker `name` on the router's account. */
+const workerUrl = (router: Router, name: string) =>
+  router.url.map((url) => `https://${name}.${new URL(url).host.split(".").slice(1).join(".")}`);
 
 /** A module whose default export is Factory's default outpost Dockerfile. */
 const dockerfileModule = () =>
@@ -254,7 +259,7 @@ export class Deployer
           deployer: this.worker.scriptName,
           router: router.url,
           routerWorker: router.worker.scriptName,
-          state: state === "sqlite" ? state : { url: stateOrigin(state.url) },
+          state: state === "sqlite" ? state : { url: "url" in state ? stateOrigin(state.url) : workerUrl(router, state.name) },
           compatibilityDate: COMPATIBILITY_DATE,
           sleepAfter,
           maxInstances,

@@ -47,6 +47,8 @@ const droidAccount = new droid.Account("droid", {
 new cloudflare.Deployer("deployer", {
   router,
   vault,
+  // For this test hub only. In production, pass the name and token of a remote
+  // state store.
   state: sqlite(),
   accounts: [claudeAccount, droidAccount],
   regions: ["WEUR"],

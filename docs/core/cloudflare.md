@@ -28,9 +28,17 @@ const claudeAccount = new claude.Account("claude", {
   auth: vault.secret({ id: "claude-oauth-token", value: claudeToken.credentials.value }),
 });
 
+const stateToken = new sources.Env("state-token", {
+  config: { key: "NOTATION_STATE_TOKEN", track: "scrypt" },
+});
+
 new cloudflare.Deployer("deployer", {
   router,
   vault,
+  state: {
+    url: "https://acme-factory-state.acme.workers.dev",
+    token: vault.secret({ id: "state-token", value: stateToken.credentials.value }),
+  },
   accounts: [claudeAccount],
   accountId: "your-cloudflare-account-id",
   regions: ["WEUR"],
@@ -65,12 +73,24 @@ Once you create the token in Cloudflare and paste it into the local prompt, Fact
 
 Notation names each secret `<app>--<stage>--secret-<id>-<instance>`, adding an eight-character hex suffix. Secret values are write-only from outside Workers and cannot be read back through the API. Running `factory infra down` deletes only the current hub's prefixed secrets, leaving the store and other hubs untouched.
 
+## State store
+
+The hub and its outposts each have Notation state. `state` in `notation.config.ts` is where Notation keeps the hub's. The `state` option of `cloudflare.Deployer` is where the deployer keeps the state of the outposts that it deploys. Use the same remote store for both:
+
+1. Set `state` in `notation.config.ts` to `cloudflare.stateStore({ name, token })`, and run `npx notation state deploy`. Notation creates the store, and saves its URL in the config.
+2. Pass the store's URL and token to the deployer as `state: { url, token }`, with the token as a vault secret.
+
+`state` also takes `sqlite()` from `@notation/core/config`, which keeps the outposts' state in the deployer's own Durable Objects. Use it for tests.
+
+Changing the store doesn't move the state. The next deploy finds the existing outposts by name and records them in the new store. A container that you remove before that deploy stays in Cloudflare, so deploy each outpost once before you remove containers from it.
+
 ## Router and Deployer options
 
-`cloudflare.Router` requires a `cloudflare.Vault` and an active `workers.dev` subdomain on the account. `cloudflare.Deployer` accepts these options alongside the router, vault, accounts, and optional secrets:
+`cloudflare.Router` requires a `cloudflare.Vault` and an active `workers.dev` subdomain on the account. `cloudflare.Deployer` accepts these options alongside the router, vault, accounts, and optional secrets. `state` is required:
 
 | Option | Behavior |
 | :--- | :--- |
+| `state` | Where Notation keeps the state of outposts. See [State store](#state-store) |
 | `accountId` | Target account for outposts, defaulting to `CLOUDFLARE_ACCOUNT_ID` |
 | `regions` | Region allowlist restricting where outpost containers start |
 | `sleepAfter` | Idle timeout before stopping an inactive container |
@@ -114,7 +134,7 @@ flowchart LR
   R --> KV["FACTORY_KV & FACTORY_BUCKET"]
   R --> DO1["DeliveryInbox & RepoSync DOs"]
   D --> Art["Artifacts Namespace"]
-  D --> DO2["BuildWatch DO & WorkerLoader"]
+  D --> DO2["OutpostDeployment DOs & WorkerLoader"]
   D --> Out["Outpost Workers & Containers"]
 ```
 
@@ -124,7 +144,7 @@ Each component provisions dedicated Cloudflare resources scoped to your hub's ap
 | :--- | :--- |
 | `cloudflare.Vault` | Shared account Secrets Store and stage-scoped secret entries |
 | `cloudflare.Router` | Router Worker, channel Workers, KV namespace, R2 bucket, `DeliveryInbox` and `RepoSync` Durable Objects |
-| `cloudflare.Deployer` | Deployer Worker, `BuildWatch` Durable Object, `WorkerLoader` binding, Artifacts namespace, and outpost Workers |
+| `cloudflare.Deployer` | Deployer Worker, `OutpostDeployment` Durable Objects, `WorkerLoader` binding, Artifacts namespace, and outpost Workers |
 | `cloudflare.Service` | A binding of the service's Worker on the router Worker |
 
 For each container declared in an outpost's `.factory/infra.ts`, the deployer creates an Artifacts repository, pushes container sources, triggers Workers Builds, and hosts a Durable Object Container using the container's `instanceType` or `standard-1` by default. Each worktree has its own Durable Object and container instance.

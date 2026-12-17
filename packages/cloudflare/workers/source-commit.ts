@@ -1,5 +1,7 @@
 import git from "isomorphic-git";
+import http from "isomorphic-git/http/web";
 import { Volume } from "memfs";
+import type { ContainerSource } from "./outpost-resources.ts";
 
 type Fs = Parameters<typeof git.init>[0]["fs"] & {
   mkdirSync(path: string, options: { recursive: true }): void;
@@ -31,4 +33,20 @@ export const commitSource = async (files: Record<string, string>, executables: s
     author: { name: "Notation Factory", email: "notation-factory@users.noreply.github.com" },
   });
   return { fs, dir, commit };
+};
+
+/** Commits the source as a root commit, force-pushes it to `main` of `remote`, and returns the commit. */
+export const pushSource = async (remote: string, token: string, { container, files, executables }: ContainerSource) => {
+  const { fs, dir, commit } = await commitSource(files, executables, `Container ${container}`);
+  const result = await git.push({
+    fs,
+    http,
+    dir,
+    url: remote,
+    ref: "main",
+    force: true,
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!result.ok) throw new Error(`The push to the outpost's Artifacts repo failed: ${result.error ?? "no reason given"}`);
+  return commit;
 };

@@ -1,22 +1,44 @@
 # Cloudflare Outpost Builds
 
-Notation Factory provisions an isolated Cloudflare Worker and Durable Object Container for every `Container` declared in an outpost. Instead of embedding Factory runtime code in user repositories, the deployer commits synthesized build artifacts to Cloudflare Artifacts and monitors builds through `BuildWatch`.
+Factory gives each `Container` in an outpost its own Cloudflare Worker, which hosts the container's Durable Objects. The deployer uses Notation to deploy these Workers. Each repo has an `OutpostDeployment` Durable Object, which runs Notation's engine and follows the builds.
 
 ```mermaid [Cloudflare outpost build pipeline]
 flowchart LR
-  Deploy["DeployerWorker.deploy()"] --> Hash{"Source hash changed?"}
-  Hash -- No --> Skip["Keep existing Worker"]
-  Hash -- Yes --> Commit["memfs + isomorphic-git push to Artifacts"]
-  Commit --> Worker["Ensure placeholder 503 Worker + Build trigger"]
-  Worker --> Watch["BuildWatch DO polls every 30s"]
-  Watch -->|POST /builds| Router["Router updates commit check + KV"]
+  Queue["RepoSync queue"] --> Deployer["Deployer Worker"]
+  Deployer --> Deployment["OutpostDeployment DO"]
+  Deployment <-->|State| Store["Notation state store"]
+  Deployment -->|Git push| Artifacts["Artifacts repo"]
+  Artifacts --> Builds["Workers Builds"]
+  Builds --> Worker["Outpost Worker and container"]
+  Deployment -->|Polls| Builds
+  Deployment -->|POST /builds| Router["Router updates commit check + KV"]
 ```
 
-## Deterministic naming and hashing
+## Resources
 
-`outpostWorkerName` computes `<prefix>-<sha256(repo/container)[0..12]>` and collapses consecutive hyphens into single hyphens for the Cloudflare Container application name.
+`packages/cloudflare/workers/outpost-resources.ts` defines four Notation resources for each container. Each one depends on those before it:
 
-Before pushing, `deployOutposts` hashes the sorted generated files and executable paths, skipping builds whose `outpost-source/<worker>` KV entry already matches.
+| Resource | What it is | What changes it |
+| :--- | :--- | :--- |
+| `Repo` | The Artifacts repo that holds the Worker's source | Never updated |
+| `Worker` | The outpost Worker, which starts as a placeholder that answers 503, so that `DeliveryInbox` waits for the first build | Workers Builds deploys its code |
+| `Source` | The hash of the files on the repo's `main` | A new hash pushes the files |
+| `Trigger` | The Workers Builds trigger that builds each push with `npx wrangler deploy` | Never updated |
+
+The Worker and the repo share the name `<prefix>-<sha256(repo/container)[0..12]>`. The name of the Cloudflare container application is the same, with consecutive hyphens collapsed.
+
+On each deploy, Notation compares these resources with its state and with Cloudflare:
+
+- An unchanged source makes no writes.
+- A resource that someone deleted by hand is created again.
+- A resource that exists but isn't in the state is taken over, by its name.
+- The resources of a removed container are deleted.
+
+Before a push, and before it deletes a Worker, the deployer cancels the Worker's builds and waits for them to stop. Otherwise an old build could deploy over the new source, or bring back the deleted Worker.
+
+The source files aren't part of the state, which holds only their hash. `Source` reads the last push from the Durable Object's storage. If the build of that push failed, the hash reads as empty, so the next deploy pushes the source again.
+
+`packages/cloudflare/workers/notation.ts` runs the engine, since `@notation/core` runs it only on Node. If the Durable Object restarts during a deploy, the next deploy waits up to 20 seconds for the first one's hold on the state to expire, and then finishes the work.
 
 ## Synthesized Artifacts repository
 
@@ -37,19 +59,23 @@ Repository Dockerfiles only need project toolchains because `factoryLayers` appe
 - Executes each runtime setup script from `factory-runtimes/`.
 - Drops to the non-root `factory` user with `HOME=/data/home` and exposes port 8080.
 
-## Placeholder Workers and `BuildWatch`
+## Build reports
 
-If the Worker does not exist yet, `ensureWorker` uploads a placeholder returning HTTP 503 so `DeliveryInbox` waits instead of failing webhooks that arrive mid-build.
+`OutpostDeployment` polls Workers Builds every 30 seconds, for up to 2 hours (`GIVE_UP_MS`), and posts a signed `BuildReport` to the router's `/builds` route when a build starts and stops. A report that fails is sent again for up to an hour.
 
-The deployer registers a `cloudflare_artifacts` build trigger running `npx wrangler deploy` with a user API token, since Workers Builds rejects account tokens, and records the build in `BuildWatch`.
+A trigger doesn't build the push that came before it, so the deployer starts the first build through the API. It starts a build that fails again once, after 2 minutes. When a newer source replaces a running build, the old commit's check shows that the build was cancelled.
 
-`BuildWatch` polls the Cloudflare builds endpoint every 30 seconds for up to 2 hours (`GIVE_UP_MS`).
+## Retries
 
-On status transitions, it posts a signed `BuildReport` to `/builds` and clears `outpost-source/<worker>` on failures so the next deploy retries.
+`RepoSync` tries a deploy that fails up to 8 times, over about an hour. Each failure shows on the repo. A config that can't be deployed, such as one that names a missing image, isn't tried again until the next push.
+
+## Upgrading an older hub
+
+Older hubs kept the names of each repo's outpost Workers in KV, under `outpost-workers/<repo>`. On a repo's first deploy, Notation takes those Workers over, deletes the ones of removed containers, and builds the others once more. The deployer then deletes the KV entry.
 
 ## Cleanup and idle sleep
 
-Removed containers have their outpost Worker, Cloudflare Container application, Artifacts repository, and KV hash deleted via `deleteOutpostWorker`.
+Removing a repo destroys its Notation deployment. `factory infra down` doesn't use the outposts' state. It deletes each Worker whose name starts with the deployer's prefix, and the Artifacts namespace.
 
 At runtime, `OutpostContainer` checks the runner status endpoint inside `onActivityExpired`, preventing idle sleep while active runs remain even after `sleepAfter` elapses.
 

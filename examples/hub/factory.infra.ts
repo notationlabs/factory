@@ -2,6 +2,7 @@ import * as claude from "@notation/factory-claude";
 import * as cloudflare from "@notation/factory-cloudflare";
 import * as droid from "@notation/factory-droid";
 import * as github from "@notation/factory-github";
+import { sqlite } from "@notation/core/config";
 import { sources } from "@notation/std/resources";
 
 const vault = new cloudflare.Vault("vault");
@@ -46,6 +47,7 @@ const droidAccount = new droid.Account("droid", {
 new cloudflare.Deployer("deployer", {
   router,
   vault,
+  state: sqlite(),
   accounts: [claudeAccount, droidAccount],
   regions: ["WEUR"],
 });

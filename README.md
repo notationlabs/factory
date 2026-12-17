@@ -46,7 +46,16 @@ const claudeToken = new sources.Env("claude-oauth-token", {
 const claudeAccount = new claude.Account("claude", {
   auth: vault.secret({ id: "claude-oauth-token", value: claudeToken.credentials.value }),
 });
-new cloudflare.Deployer("deployer", { router, vault, accounts: [claudeAccount] });
+const stateToken = new sources.Env("state-token", { config: { key: "NOTATION_STATE_TOKEN", track: "scrypt" } });
+new cloudflare.Deployer("deployer", {
+  router,
+  vault,
+  state: {
+    url: "https://acme-factory-state.acme.workers.dev",
+    token: vault.secret({ id: "state-token", value: stateToken.credentials.value }),
+  },
+  accounts: [claudeAccount],
+});
 ```
 
 Each class here is a resource group. A group creates real resources, such as a Worker or a GitHub App, and contributes entries to shared configs. For example, `github.Connection` creates its GitHub App, stores the App's private key and client secret in the vault, registers its webhook channel on the router, and contributes to the router's config.

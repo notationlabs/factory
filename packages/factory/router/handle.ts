@@ -114,9 +114,9 @@ export type RouterStore = {
   sessions?: SessionStore;
   /**
    * Deploys each change with `redeployRepo`, one at a time, until all are
-   * done, without the time limit of a request. A new call replaces the
-   * changes that are left. Without it, a sync deploys the repos in the
-   * background.
+   * done, without the time limit of a request, and retries those that
+   * throw. A new change of a repo replaces the repo's earlier one. Without
+   * it, the router deploys the repos in the background, once.
    */
   queueDeploys?(changes: SourceChange[]): Promise<void>;
 };
@@ -918,6 +918,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  *    reports each build's progress to `/builds`.
  * 4. After a deploy that succeeds, the log drops the builds of containers
  *    that the outpost no longer has.
+ * Throws an error that a retry may fix, after it shows the error on the repo.
  */
 const redeploy = async (
   change: SourceChange,
@@ -935,6 +936,7 @@ const redeploy = async (
   }
   const at = () => new Date().toISOString();
   let status: FactoryStatus;
+  let failure: { error: unknown } | undefined;
   if (!allowsRepo(allow, repo)) {
     await deployer.remove(repo);
     status = { state: "failed", error: `The hub doesn't serve ${repo}: the code host's allow list doesn't include it.`, at: at() };
@@ -942,6 +944,7 @@ const redeploy = async (
     try {
       status = await deployer.deploy(repo, await channel.read(repo, FACTORY_DIR, ref));
     } catch (error) {
+      failure = { error };
       status = { state: "failed", ref, error: message(error), at: at() };
     }
   }
@@ -957,6 +960,7 @@ const redeploy = async (
     if (outpost) await log.pruneBuilds(repo, Object.keys(outpost.containers));
   }
   console.log(JSON.stringify({ repo, ...status }));
+  if (failure) throw failure.error;
 };
 
 /** Deploys the outposts of the repos a delivery changed. Only the code host's connection reads repos. */
@@ -972,7 +976,8 @@ const source = async (
   }
   const { deployer } = store;
   if (!deployer) return json(200, { ignored: "no deployer" });
-  await later(store, redeployEach(changes, codeHost.allow ?? [], channel, deployer, store));
+  if (store.queueDeploys) await store.queueDeploys(changes);
+  else await later(store, redeployEach(changes, codeHost.allow ?? [], channel, deployer, store));
   return json(202, { connection: key, deploying: changes.map((c) => c.repo) });
 };
 
@@ -999,13 +1004,13 @@ const redeployEach = async (
   }
 };
 
-/** Deploys one repo's outpost again, as a source change through the code host's channel would. Logs an error instead of throwing it. */
+/** Deploys one repo's outpost again, as a source change through the code host's channel would. Throws an error that a retry may fix. */
 export const redeployRepo = async (change: SourceChange, store: RouterStore) => {
   const codeHost = store.config.codeHost;
   const channel = codeHostChannel(store)?.channel;
   const { deployer } = store;
   if (!codeHost || !channel || !deployer) return;
-  await redeployEach([change], codeHost.allow ?? [], channel, deployer, store);
+  await redeploy(change, codeHost.allow ?? [], channel, deployer, store);
 };
 
 /**

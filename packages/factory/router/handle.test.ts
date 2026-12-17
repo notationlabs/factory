@@ -23,7 +23,7 @@ import {
 } from "./deliveries.ts";
 import { type RepoDeploy, signSession, verifySession } from "./admin.ts";
 import { granted } from "./access.ts";
-import { advance, authorize, handle, type RemoteDeployer, type RouterStore, watch } from "./handle.ts";
+import { advance, authorize, handle, redeployRepo, type RemoteDeployer, type RouterStore, watch } from "./handle.ts";
 import { LOST_AFTER_MS, type Run, signBuildReport, signMessage, signRestart, signTicket, signTokenTicket } from "./run.ts";
 import type { SessionRecord, SessionStore } from "./sessions.ts";
 import { SYNC_HEADER, signSync } from "./sync.ts";
@@ -1691,6 +1691,25 @@ test("sync hands the repos' deploys to the store's queue, where it has one", asy
   assert.equal((await syncCall(s, await signSync(SYNC_KEY, ORIGIN))).status, 200);
   assert.deepEqual(queued, [[{ repo: "acme/api" }]]);
   assert.deepEqual(calls, []);
+});
+
+test("a source change goes to the store's queue, where it has one", async () => {
+  const calls: string[] = [];
+  const queued: unknown[] = [];
+  const changes = [{ repo: "acme/api", ref: "abc" }];
+  await call({ ...sourceStore(sourceChannel(changes, calls), calls), queueDeploys: async (queue) => void queued.push(queue) });
+  assert.deepEqual(queued, [changes]);
+  assert.deepEqual(calls, []);
+});
+
+test("a deploy that throws shows its error on the repo, and redeployRepo throws it so that the queue retries", async () => {
+  const calls: string[] = [];
+  const s = sourceStore(sourceChannel([], calls), calls);
+  s.deployer!.deploy = async () => {
+    throw new Error("timeout");
+  };
+  await assert.rejects(redeployRepo({ repo: "acme/api", ref: "abc" }, s), /timeout/);
+  assert.ok(calls.some((entry) => entry.startsWith("status acme/api failed")));
 });
 
 test("sync answers before the repos' deploys finish, where the platform allows it", async () => {

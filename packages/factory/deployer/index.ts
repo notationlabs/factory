@@ -11,6 +11,9 @@ import { SDK_COLLECT, SDK_DIR, SDK_PACKAGES } from "./sdk.ts";
  */
 export type Program = { main: string; modules: Record<string, string>; input?: unknown };
 
+/** The config is at fault, so the deploy fails for good. Any other error of `putOutpost` fails it until a retry. */
+export class InvalidOutpost extends Error {}
+
 /** What the deployer needs from the platform it runs on. */
 export interface DeployerContext {
   /**
@@ -24,6 +27,7 @@ export interface DeployerContext {
    * `.factory/` files it was evaluated from. `ref` is the commit they were
    * read at, and `executables` are the paths of the files that are
    * executable. Resolves to the containers whose images started building.
+   * Throws an `InvalidOutpost` if the config can't be deployed.
    */
   putOutpost(
     repo: string,
@@ -139,7 +143,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 /**
  * Deploys a repo's outpost from its `.factory/` files. A repo with no
  * `.factory/infra.ts` loses its outpost. A config that fails leaves the
- * outpost as it was.
+ * outpost as it was. Throws if the platform fails, and a retry may succeed.
  */
 export const deploy = async (
   repo: string,
@@ -150,10 +154,18 @@ export const deploy = async (
     await context.deleteOutpost(repo);
     return { state: "failed", ref, error: `There's no ${FACTORY_DIR}/infra.ts.`, at: new Date().toISOString() };
   }
+  const failed = (error: unknown): FactoryStatus => ({ state: "failed", ref, error: message(error), at: new Date().toISOString() });
+  let outpost: OutpostConfig;
   try {
-    const builds = await context.putOutpost(repo, await evaluateOutpost(repo, files, context), files, ref, executables);
+    outpost = await evaluateOutpost(repo, files, context);
+  } catch (error) {
+    return failed(error);
+  }
+  try {
+    const builds = await context.putOutpost(repo, outpost, files, ref, executables);
     return { state: "deployed", ref, at: new Date().toISOString(), ...(builds.length && { builds }) };
   } catch (error) {
-    return { state: "failed", ref, error: message(error), at: new Date().toISOString() };
+    if (error instanceof InvalidOutpost) return failed(error);
+    throw error;
   }
 };

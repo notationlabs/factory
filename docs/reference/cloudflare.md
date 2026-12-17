@@ -50,6 +50,7 @@ The router Worker exports a `ServiceGateway` entrypoint, which each outpost Work
 new cloudflare.Deployer("deployer", {
   router,
   vault,
+  state: { url: "https://acme-factory-state.acme.workers.dev", token: stateToken },
   accounts: [claudeAccount],
   secrets: [dbSecret],
   accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
@@ -64,6 +65,7 @@ new cloudflare.Deployer("deployer", {
 | :--- | :--- |
 | `router` | Required `cloudflare.Router` instance |
 | `vault` | Required `cloudflare.Vault` instance |
+| `state` | Required. The Notation state store that keeps the state of outposts, as `{ url, token }`, where `token` is a vault secret. `sqlite()` from `@notation/core/config` keeps it in the deployer's own storage instead, for tests. See [State store](../core/cloudflare.md#state-store) |
 | `accounts` | Optional `Account[]` array defaulting to `[]` |
 | `secrets` | Optional `OutpostSecret[]` array defaulting to `[]`, must not collide on env name per repo |
 | `accountId` | Optional Cloudflare account ID defaulting to `CLOUDFLARE_ACCOUNT_ID` |

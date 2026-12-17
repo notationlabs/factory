@@ -154,6 +154,12 @@ importers:
       '@notation/core':
         specifier: 0.37.0
         version: 0.37.0(typescript@7.0.2)
+      '@notation/durable':
+        specifier: 0.11.0
+        version: 0.11.0
+      '@notation/reconciler':
+        specifier: 0.37.0
+        version: 0.37.0(typescript@7.0.2)
       '@notation/resource':
         specifier: 0.37.0
         version: 0.37.0

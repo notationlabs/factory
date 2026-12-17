@@ -1,5 +1,29 @@
 import { cloudflare, cloudflareOrNone } from "./cloudflare-api.ts";
 
+/** The answer of a placeholder outpost Worker, which stands until its first build deploys. */
+const PLACEHOLDER = `export default { fetch: () => new Response("building", { status: 503 }) };`;
+
+/** The Worker's tag, which stays the same across its versions and which Workers Builds knows it by. */
+export const getWorkerTag = async (token: string, accountId: string, worker: string) =>
+  (
+    await cloudflareOrNone<{ default_environment: { script: { tag: string } } }>(
+      token,
+      "GET",
+      `/accounts/${accountId}/workers/services/${worker}`,
+    )
+  )?.default_environment.script.tag;
+
+/** Uploads the placeholder as the Worker `worker`, and resolves to its tag. */
+export const createPlaceholder = async (token: string, accountId: string, worker: string, compatibilityDate: string) => {
+  const form = new FormData();
+  form.append(
+    "metadata",
+    new Blob([JSON.stringify({ main_module: "placeholder.js", compatibility_date: compatibilityDate })], { type: "application/json" }),
+  );
+  form.append("placeholder.js", new Blob([PLACEHOLDER], { type: "application/javascript+module" }), "placeholder.js");
+  return (await cloudflare<{ tag: string }>(token, "PUT", `/accounts/${accountId}/workers/scripts/${worker}`, form)).tag;
+};
+
 type Application = { id: string; name: string };
 
 // Cloudflare refuses a container application's name with `--`, so the

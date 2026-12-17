@@ -62,7 +62,7 @@ export class Router extends ResourceGroup implements RouterContract {
   codeHost?: CodeHost;
   readonly kv: kv.KVNamespaceInstance;
   readonly bucket: r2.R2BucketInstance;
-  readonly worker: Worker;
+  readonly worker: Worker & { readonly scriptName: OutputRef<string> };
   readonly url: OutputRef<string>;
   readonly store: KVJsonGroup<typeof RouterConfigSchema>;
   /** The bundle of each provider's channel, which its connections share. */

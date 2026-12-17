@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { deferredOutputRef, type OutputRef, ResourceGroup } from "@notation/resource";
+import { type OutputRef, ResourceGroup } from "@notation/resource";
 import {
   type Account,
   bindingName,
@@ -14,7 +14,6 @@ import {
   addBindings,
   json,
   type Worker,
-  type WorkerGroup,
   worker,
   workerLoader,
 } from "@notation/cloudflare/workers";
@@ -106,24 +105,6 @@ const runnerModulesModule = (id: string, accounts: Account[], router: Router) =>
   return `export default ${JSON.stringify(modules)};`;
 };
 
-const workerRegistration = Symbol.for("@notation/cloudflare/WorkerDeclaration");
-
-/**
- * A ref to the generated name of a Worker from `worker()`. Notation builds
- * the Worker's script once the infra modules have loaded, and has no public
- * API for its name yet, so this reads Notation's registration of the Worker.
- */
-const scriptNameRef = (declaration: Worker) =>
-  deferredOutputRef({
-    resourceId: `worker:${declaration.id}`,
-    key: "ScriptName",
-    resolve: () => {
-      const entry = (declaration as unknown as Record<symbol, { build(): WorkerGroup } | undefined>)[workerRegistration];
-      if (!entry) throw new Error(`The Worker ${declaration.id} has no registration in @notation/cloudflare.`);
-      return entry.build().script;
-    },
-  }) as OutputRef<string>;
-
 /**
  * Throws if a container could get two values for one env var: two secrets
  * with one name whose repos overlap, or a secret with an account secret's name.
@@ -169,7 +150,7 @@ export class Deployer
   readonly buildsToken: BuildsTokenInstance;
   /** Holds the builds token's value. */
   readonly buildsTokenSecret: CloudflareSecret;
-  readonly worker: Worker;
+  readonly worker: Worker & { readonly scriptName: OutputRef<string> };
 
   constructor(
     id: string,
@@ -260,9 +241,9 @@ export class Deployer
           accountId,
           namespace: this.namespace.outputRef("Name"),
           prefix,
-          deployer: scriptNameRef(this.worker),
+          deployer: this.worker.scriptName,
           router: router.url,
-          routerWorker: scriptNameRef(router.worker),
+          routerWorker: router.worker.scriptName,
           compatibilityDate: COMPATIBILITY_DATE,
           sleepAfter,
           maxInstances,
@@ -273,7 +254,7 @@ export class Deployer
     );
     this.add(
       new OutpostWorkers(`outposts:${id}-outposts`, {
-        config: { AccountId: accountId, Prefix: prefix, Deployer: scriptNameRef(this.worker) },
+        config: { AccountId: accountId, Prefix: prefix, Deployer: this.worker.scriptName },
       }),
     );
     // The router hands the deployer the repos that a push or an install changed.

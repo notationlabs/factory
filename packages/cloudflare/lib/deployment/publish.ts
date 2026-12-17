@@ -31,6 +31,13 @@ const checkHead = (live: Observed, intent: Intent, head: string | null) => {
   if (head !== intent.previous && head !== intent.commit) throw new DeploymentRejected(`Unexpected Artifacts main for ${intent.worker}.`);
 };
 
+const contentsFor = (source: Source | WatchedBuild, saved?: Intent) => {
+  const { worker } = source;
+  if (saved?.retried && saved.previous) return { worker, commit: saved.previous };
+  if ("files" in source) return { worker, files: { ...source.files, "factory-deploy.mjs": script }, executables: source.executables };
+  return { worker, commit: source.commit };
+};
+
 export const stageSource = async (job: Job, services: Services, unit: Unit, source: Source | WatchedBuild, live: Observed) => {
   const { token, journal } = services;
   const { repo, target } = job;
@@ -60,10 +67,7 @@ export const stageSource = async (job: Job, services: Services, unit: Unit, sour
   const saved = pending?.hash === hash ? pending : undefined;
   const nonce = saved?.nonce ?? crypto.randomUUID();
   const timestamp = saved?.timestamp ?? Math.floor(Date.now() / 1000);
-  const contents = saved?.retried && saved.previous ? { worker, commit: saved.previous } : "files" in source
-    ? { worker, files: { ...source.files, "factory-deploy.mjs": script }, executables: source.executables }
-    : { worker, commit: source.commit };
-  const prepared = await remote.prepare(contents, nonce, timestamp);
+  const prepared = await remote.prepare(contentsFor(source, saved), nonce, timestamp);
   const intent = saved ?? {
     worker, container, owner, tag, trigger, repoId: artifact.id, repo, hash, nonce, timestamp,
     ref: job.action === "deploy" ? job.ref : job.build.ref,

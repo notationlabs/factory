@@ -52,7 +52,7 @@ export const checkedRepo = (target: Target, worker: string, repo: Repo, expected
 /** A placeholder has no bindings. Verify its only module before trusting a pending first build. */
 const checkPlaceholder = async (token: string, target: Target, worker: string) => {
   const response = await fetch(`https://api.cloudflare.com/client/v4${scripts(target, worker)}`, {
-    headers: { authorization: `Bearer ${token}` }, redirect: "error",
+    headers: { authorization: `Bearer ${token}` }, redirect: "manual",
   });
   if (!response.ok) throw new CloudflareApiError(response.status, `Could not read the placeholder for ${worker} (${response.status}).`, "GET");
   if (response.headers.get("content-type")?.includes("multipart/form-data")) {

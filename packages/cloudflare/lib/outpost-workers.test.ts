@@ -5,7 +5,7 @@ import { collectResourceGraph, defineResource } from "@notation/resource";
 import * as v from "valibot";
 import { importWorker } from "../workers/test/worker-import.ts";
 import { OutpostWorkers } from "../resources/outpost-workers.ts";
-import { checkEmptyNamespace, deleteNamespace } from "./deployment/artifacts.ts";
+import { checkEmptyNamespace, deleteNamespace, deleteRepo } from "./deployment/artifacts.ts";
 import { type LifecycleRequest, runLifecycle, signLifecycle, verifyLifecycle } from "./outpost-workers.ts";
 
 const url = "https://router.example";
@@ -32,6 +32,19 @@ test("the router rejects an unknown lifecycle action", async (t) => {
   await runLifecycle(url, key, prefix, "adopt");
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.action, "adopt");
+});
+
+test("repo deletion waits for the name to disappear and sends DELETE only once", async (t) => {
+  const methods: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    methods.push(init.method!);
+    return methods.length < 4 ? Response.json({ success: true, result: { id: "old" } }) : new Response(null, { status: 404 });
+  });
+  t.mock.method(globalThis, "setTimeout", (fn: () => void) => fn());
+
+  await deleteRepo("fake", "acc", "namespace", "outpost");
+
+  assert.deepEqual(methods, ["DELETE", "GET", "GET", "GET"]);
 });
 
 test("the final hub check tolerates a delayed deletion and never deletes an untracked repo", async (t) => {
@@ -66,6 +79,15 @@ test("the namespace resource waits for asynchronous repo deletion and never remo
   remaining = 100;
   await assert.rejects(deleteNamespace("fake", "acc", "namespace"), /still contains repositories/);
   assert.ok(calls.every((call) => call === "GET repos"));
+});
+
+test("the Worker refuses a redirected inventory without following it", async (t) => {
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    assert.equal(init.redirect, "manual");
+    return Response.redirect("https://elsewhere.example/");
+  });
+
+  await assert.rejects(checkEmptyNamespace("fake", "acc", "namespace"), /status 302/);
 });
 
 test("a malformed inventory response cannot authorize namespace deletion", async (t) => {

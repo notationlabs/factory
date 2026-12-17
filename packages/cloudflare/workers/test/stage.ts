@@ -204,7 +204,6 @@ export async function artifactsRepo(stage: Stage, token = stage.account.token) {
       assert.ok(current);
       checkedRepo(target, worker, current, artifact.id);
       await deleteRepo(token, accountId, namespace, worker);
-      await waitFor(`deletion of ${worker}`, async () => !await read());
     },
   };
 }

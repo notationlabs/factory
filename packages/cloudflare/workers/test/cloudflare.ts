@@ -29,7 +29,12 @@ export const credentials = (files: string[] = []) => {
 
 export type Account = ReturnType<typeof credentials>;
 
-export const redact = (error: unknown) => new Error(scrubSecretValues(error instanceof Error ? error.message : String(error)));
+const failure = (error: unknown): string => {
+  if (error instanceof SuppressedError) return `${failure(error.suppressed)}\nCleanup failed: ${failure(error.error)}`;
+  return error instanceof Error ? error.message : String(error);
+};
+
+export const redact = (error: unknown) => new Error(scrubSecretValues(failure(error)));
 
 export const waitFor = async <T>(what: string, check: () => Promise<T | false>, timeout = 90_000) => {
   const deadline = Date.now() + timeout;

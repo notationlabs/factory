@@ -49,8 +49,13 @@ export const getRepo = (token: string, accountId: string, namespace: string, nam
 export const createRepo = (token: string, accountId: string, namespace: string, name: string, description: string) =>
   cloudflare<Repo>(token, "POST", `${namespacePath(accountId, namespace)}/repos`, { name, description, default_branch: "main" });
 
-export const deleteRepo = (token: string, accountId: string, namespace: string, name: string) =>
-  cloudflareOrNone(token, "DELETE", `${namespacePath(accountId, namespace)}/repos/${encodeURIComponent(name)}`);
+export const deleteRepo = async (token: string, accountId: string, namespace: string, name: string) => {
+  await cloudflareOrNone(token, "DELETE", `${namespacePath(accountId, namespace)}/repos/${encodeURIComponent(name)}`);
+  // Keep the ID in Notation until the name is free. Never repeat DELETE against a replacement.
+  await afterRepoDeletion(5, async () => {
+    if (await getRepo(token, accountId, namespace, name)) throw new CloudflareApiError(409, `Waiting for deletion of ${name}.`);
+  });
+};
 
 /** A write token for the repo `name`, which lasts `ttl` seconds. */
 export const repoToken = async (token: string, accountId: string, namespace: string, name: string, ttl = 600) =>

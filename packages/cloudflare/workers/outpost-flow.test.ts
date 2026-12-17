@@ -44,7 +44,6 @@ test("the queue reports an ownership conflict immediately and stops", async (t) 
   assert.equal(hub.outpost.pushes, 1);
 });
 
-
 test("a lost push reply resumes through the queue without a second Git commit", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const hub = await localHub(t);
@@ -73,7 +72,6 @@ test("Cloudflare refusing a Worker reservation stops the deploy queue", async (t
   assert.equal(hub.outpost.pushes, 0);
 });
 
-
 const delayedReads = [
   ["Artifacts repo", "repo", "/artifacts/namespaces/hub-namespace/repos/:worker"],
   ["Worker reservation", "reserved", "/workers/workers/:worker"],
@@ -86,7 +84,7 @@ for (const [name, created, path] of delayedReads) {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     const hub = await localHub(t);
     const { worker, cloudflare } = hub.outpost;
-    cloudflare.failNextRead(path.replace(":worker", worker), 404, () => cloudflare[created]);
+    cloudflare.failNext("GET", path.replace(":worker", worker), 404, () => cloudflare[created]);
 
     await hub.push("first");
     assert.equal(hub.outpost.pushes, 0);
@@ -100,6 +98,22 @@ for (const [name, created, path] of delayedReads) {
   });
 }
 
+for (const [name, path] of [["placeholder", "/workers/workers/tag/versions"], ["trigger", "/builds/workers"]] as const) {
+  test(`a 404 creating the ${name} retries without pushing or starting a build twice`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const hub = await localHub(t);
+    hub.outpost.cloudflare.failNext("POST", path, 404);
+
+    await hub.push("first");
+    assert.equal(hub.statuses.length, 0);
+
+    t.mock.timers.tick(30_000);
+    await hub.fire();
+    assert.equal(hub.statuses[0]?.state, "deployed");
+    assert.equal(hub.outpost.pushes, 1);
+    assert.equal(hub.outpost.starts, 1);
+  });
+}
 
 test("invalid image settings do not add a new repo to the cleanup index", async (t) => {
   const hub = await localHub(t);

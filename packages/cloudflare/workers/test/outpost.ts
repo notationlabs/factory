@@ -59,14 +59,14 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
   const writes: string[] = [];
   const reports: { report: BuildReport; signature: string }[] = [];
   const builds: Build[] = [];
-  let failedRead: { path: string; status: number; when: () => boolean } | undefined;
+  let failure: { method: string; path: string; status: number; when: () => boolean } | undefined;
   const cloudflare = {
     repo: false, worker: false, built: false, trigger: false, app: false, tag: "tag", bindings, artifact, appRecord: app, triggerRecord: trigger,
     head: null as string | null, interrupt: "", unavailableRepo: "", builds, split: false, conflict: false, reserved: false,
     tags: [] as string[], version: "", files: {} as Record<string, string>,
     listBuilds: async () => builds,
-    failNextRead(path: string, status: number, when = () => true) {
-      failedRead = { path, status, when };
+    failNext(method: string, path: string, status: number, when = () => true) {
+      failure = { method, path, status, when };
     },
     beforeStart: async (): Promise<void> => {},
   };
@@ -114,9 +114,9 @@ export const localOutpost = async (t: TestContext, state?: { url: string; token:
     }
     const path = new URL(url).pathname.replace("/client/v4/accounts/acc", "");
     const method = init.method ?? "GET";
-    if (method === "GET" && path === failedRead?.path && failedRead.when()) {
-      const { status } = failedRead;
-      failedRead = undefined;
+    if (method === failure?.method && path === failure.path && failure.when()) {
+      const { status } = failure;
+      failure = undefined;
       return Response.json({ success: false }, { status });
     }
     if (method !== "GET") writes.push(`${method} ${path}`);

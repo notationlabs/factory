@@ -16,8 +16,8 @@ export class CloudflareApiError extends Error {
 
   constructor(status: number, message: string, method?: string) {
     super(message);
-    // A read can fail while a new version or credential propagates.
-    if (method && method !== "GET" && [400, 401, 403, 404, 422].includes(status)) this.name = DeploymentRejected.code;
+    // Reads and writes can both return 404 while a new resource propagates.
+    if (method && method !== "GET" && [400, 401, 403, 422].includes(status)) this.name = DeploymentRejected.code;
     this.status = status;
     this.method = method;
   }
@@ -34,7 +34,7 @@ const request = async <T>(
 ): Promise<Envelope<T> | undefined> => {
   const headers: Record<string, string> = { authorization: `Bearer ${token}` };
   if (body !== undefined) headers["content-type"] = "application/json";
-  const response = await fetch(`${API}${path}`, { method, headers, body: JSON.stringify(body), redirect: "error" });
+  const response = await fetch(`${API}${path}`, { method, headers, body: JSON.stringify(body), redirect: "manual" });
   const text = await response.text();
   let envelope: Envelope<T> | undefined;
   try {

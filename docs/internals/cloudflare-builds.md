@@ -52,7 +52,15 @@ Each test gets a fresh state store, Artifacts namespace and Worker prefix starti
 
 Each hub stage owns a separate state Worker. It uses `RuntimeObject` and `runtimeFetch` from `@notation/durable/cloudflare`, the runtime behind Notation's Cloudflare state service. The hub graph creates the Worker and a vault token. The deployment object pins its URL, target account, namespace and Worker prefix. The hub's own state stays on its configured backend.
 
-The deployment object serializes requests and records the repo before the first attempt. In the Container, `NodeDurableRuntime.open` connects over an authenticated WebSocket. The app name hashes the account, namespace and stage-specific prefix. The stage name hashes the lowercase repo name. Each `runHoldingDeployment` call has a fresh execution ID, a deployment lease and a registry of Factory's three resource classes. The full repo graph lets Notation delete resources for removed containers.
+When a sync stops midway, each step resumes from the record it owns.
+
+| Owner | What it records | What a retry checks |
+| --- | --- | --- |
+| `OutpostIndex` in `OutpostDeployment` | Repos, attempted Worker names and the inventory captured during adoption | Resume the import or deployment. Keep the repo in the index until cleanup finishes. |
+| Notation in `OutpostState` | The Artifacts repo, Worker and trigger IDs for each container | Recover a missing ID from its creation marker. Stop if a recorded ID differs from Cloudflare's. |
+| `BuildWatch` | The intended commit, approved build UUID, version tag, application ID and namespace ID | Compare Git `main` with the intended commit. Keep other builds from publishing and verify bindings before cleanup. |
+
+The deployment object serializes requests. In the Container, `NodeDurableRuntime.open` connects over an authenticated WebSocket. The app name hashes the account, namespace and stage-specific prefix. The stage name hashes the lowercase repo name. Each `runHoldingDeployment` call has a fresh execution ID, a deployment lease and a registry of Factory's three resource classes. The full repo graph lets Notation delete resources for removed containers.
 
 The Worker Loader evaluates repository code in an isolate with no bindings or network. The Worker assembles the build files. Node handles them as data in memory. Notation records resource identities and a creation marker. The Node process receives the state URL, state token, Builds user token and a publish key for each Worker. Agent credentials, the hub signing keys and repository code execution stay outside that process.
 
@@ -106,7 +114,7 @@ The private Container takes one request at a time. Each runs in a Node worker th
 
 `BuildWatch` sends all build checks. Its first alarm runs as soon as it accepts a commit. It reports a queued check if the job is still waiting, then polls every 30 seconds. It signs each report for the original code host ref. It saves the final result before delivery and retries up to eight times with increasing delays. If delivery still fails, it logs the error and stops polling. A superseded job can close the check on its own ref without overwriting the latest build in the deploy log.
 
-The router reports invalid configuration, ownership conflicts and writes rejected by Cloudflare immediately. Factory retries temporary read failures before deciding whether a resource has changed. When a request fails, `RepoSync` records the error and commit in the deploy log. It retries temporary failures before posting a failed status to the code host. After success, the router uses the evaluated config to prune builds for removed containers. A stopped build with conflicting ownership reports failure and leaves cleanup blocked.
+The router reports invalid configuration, ownership conflicts and forbidden writes immediately. Factory retries reads and writes when a new resource returns 404. When a request fails, `RepoSync` records the error and commit in the deploy log. It retries temporary failures before posting a failed status to the code host. After success, the router uses the evaluated config to prune builds for removed containers. A stopped build with conflicting ownership reports failure and leaves cleanup blocked.
 
 After a rejected start, failure or termination, the watch waits two minutes and asks the same deployment Container for one retry. If no job claimed a commit within ten minutes, the watch closes it before scheduling that retry. A late job cannot publish a closed commit. An approved job keeps permission until Cloudflare lists that UUID as stopped, even if it disappears from history.
 

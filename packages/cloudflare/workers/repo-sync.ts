@@ -2,31 +2,46 @@ import { DurableObject } from "cloudflare:workers";
 import { redeployRepo, type SourceChange } from "@notation/factory/router";
 import { routerStore, type RouterEnv } from "./router-store.ts";
 
-const QUEUE = "queue";
+const PENDING = "pending";
+
+/** How many times a change is tried. With the delays below, the tries are spread over about an hour. */
+const MAX_ATTEMPTS = 8;
+
+/** The delay doubles with each try, up to 15 minutes. Up to 50% is added at random, so that repos that hit Cloudflare's rate limit together don't retry together. */
+const retryDelay = (attempts: number) => Math.min(30_000 * 2 ** (attempts - 1), 15 * 60_000) * (1 + Math.random() / 2);
+
+type Pending = { id: string; change: SourceChange; attempts: number };
 
 /**
- * Deploys the repos of a sync one at a time, one repo for each alarm, so no
- * request's time limit cuts the deploys off. The router hosts one object.
+ * Deploys a repo's outpost, and retries a deploy that fails. It deploys in an
+ * alarm, so that no request's time limit cuts the deploy off. The router
+ * hosts one object for each repo.
  */
 export class RepoSync extends DurableObject<RouterEnv> {
-  /** Replaces the changes that are left with `changes`, and sets the alarm to deploy them. */
-  async start(changes: SourceChange[]) {
-    await this.ctx.storage.put(QUEUE, changes);
+  /** Queues `change`. It replaces any earlier change that's still waiting or being retried. */
+  async start(change: SourceChange) {
+    await this.ctx.storage.put(PENDING, { id: crypto.randomUUID(), change, attempts: 0 } satisfies Pending);
     await this.ctx.storage.setAlarm(Date.now());
   }
 
   async alarm() {
-    const [change] = ((await this.ctx.storage.get(QUEUE)) ?? []) as SourceChange[];
-    if (!change) return;
-    await redeployRepo(change, await routerStore(this.env));
-    // A sync that started during the deploy replaced the queue. Its first
-    // change is dropped only if it's the change just deployed.
-    const queue = ((await this.ctx.storage.get(QUEUE)) ?? []) as SourceChange[];
-    const rest = isSame(queue[0], change) ? queue.slice(1) : queue;
-    await this.ctx.storage.put(QUEUE, rest);
-    if (rest.length) await this.ctx.storage.setAlarm(Date.now());
+    const pending = (await this.ctx.storage.get(PENDING)) as Pending | undefined;
+    if (!pending) return;
+    const attempts = pending.attempts + 1;
+    let failed = false;
+    try {
+      await redeployRepo(pending.change, await routerStore(this.env));
+    } catch (error) {
+      failed = true;
+      console.error(JSON.stringify({ repo: pending.change.repo, attempts, error: String(error) }));
+    }
+    // A newer change may have replaced this one during the deploy, and set its own alarm.
+    if (((await this.ctx.storage.get(PENDING)) as Pending | undefined)?.id !== pending.id) return;
+    if (failed && attempts < MAX_ATTEMPTS) {
+      await this.ctx.storage.put(PENDING, { ...pending, attempts });
+      await this.ctx.storage.setAlarm(Date.now() + retryDelay(attempts));
+    } else {
+      await this.ctx.storage.delete(PENDING);
+    }
   }
 }
-
-const isSame = (a: SourceChange | undefined, b: SourceChange) =>
-  a?.repo === b.repo && Boolean(a.removed) === Boolean(b.removed) && a.ref === b.ref;

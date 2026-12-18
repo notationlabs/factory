@@ -11,7 +11,7 @@ Notation Factory derives every internal signing secret from a single hub `Random
 | `router:relay` | `ReplyTicket` payloads for `/relay`, `/messages` and `/heartbeat` |
 | `router:message` | `ReplyMessage` IDs bound to a specific ticket signature |
 | `router:tokens` | `TokenTicket` payloads for `/tokens` refresh requests |
-| `router:builds` | `BuildReport` payloads from `BuildWatch` to `/builds` |
+| `router:builds` | `BuildReport` payloads from `OutpostDeployment` to `/builds` |
 | `router:restart` | Restart links for lost runs |
 | `operator:session` | Signed CLI bearer tokens returned by `/admin/session` |
 | `outpost:<worker>` | Outpost `POST /runs` requests from deployer to outpost Worker |
@@ -46,7 +46,7 @@ The outpost Worker rejects payloads older than 5 minutes (`RUN_MAX_AGE_MS`) and 
 
 The deployer's other requests to an outpost Worker, `POST /instances`, `POST /shell` and `POST /release`, are signed with the `outpost-access:<worker>` key over `${timestamp}.${path}.${body}`. The outpost Worker checks them with `DEPLOYER.verifyRequest`.
 
-`BuildWatch` uses the same pattern for `POST /builds`, attaching a 5-minute `BuildReport` expiry signed with `router:builds`.
+`OutpostDeployment` uses the same pattern for `POST /builds`, attaching a 5-minute `BuildReport` expiry signed with `router:builds`.
 
 ## Service requests
 

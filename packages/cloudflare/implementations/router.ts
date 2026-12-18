@@ -62,7 +62,7 @@ export class Router extends ResourceGroup implements RouterContract {
   codeHost?: CodeHost;
   readonly kv: kv.KVNamespaceInstance;
   readonly bucket: r2.R2BucketInstance;
-  readonly worker: Worker;
+  readonly worker: Worker & { readonly scriptName: OutputRef<string> };
   readonly url: OutputRef<string>;
   readonly store: KVJsonGroup<typeof RouterConfigSchema>;
   /** The bundle of each provider's channel, which its connections share. */
@@ -119,7 +119,8 @@ export class Router extends ResourceGroup implements RouterContract {
         // stand-in: Notation reads only its name, and the router's bundle
         // exports the real one.
         INBOX: $durableObject({ id: `${id}-inbox`, class: class DeliveryInbox {} }),
-        // Deploys a sync's repos one at a time, past a request's time limit.
+        // Deploys each repo without a request's time limit, and retries a
+        // deploy that fails.
         REPO_SYNC: $durableObject({ id: `${id}-repo-sync`, class: class RepoSync {} }),
         FACTORY_ROOT_KEY: this.rootKey.secret,
         FACTORY_SYNC_KEY: this.syncKey.secret,

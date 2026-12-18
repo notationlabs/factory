@@ -84,6 +84,7 @@ const deploys = (env: RouterEnv): DeployLog => {
       const builds = await listKeys(kv, `${BUILDS_PREFIX}${repo.toLowerCase()}/`);
       await Promise.all([kv.delete(deployKey(repo)), ...builds.map((key) => kv.delete(key))]);
     },
+    status: async (repo) => ((await kv.get(deployKey(repo), "json")) as DeployRecord | null)?.status,
     build: async (repo, container) => ((await kv.get(buildKey(repo, container), "json")) ?? undefined) as ContainerBuild | undefined,
     putBuild: (repo, container, build) => kv.put(buildKey(repo, container), JSON.stringify(build)),
     pruneBuilds: async (repo, containers) => {
@@ -159,6 +160,8 @@ export const routerStore = async (env: RouterEnv, background?: (task: Promise<un
   inbox: inbox(env),
   deploys: deploys(env),
   sessions: sessions(env),
-  queueDeploys: (changes) => env.REPO_SYNC.get(env.REPO_SYNC.idFromName("sync")).start(changes),
+  queueDeploys: async (changes) => {
+    await Promise.all(changes.map((change) => env.REPO_SYNC.get(env.REPO_SYNC.idFromName(change.repo.toLowerCase())).start(change)));
+  },
   ...(background && { background }),
 });

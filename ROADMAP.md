@@ -72,7 +72,7 @@ In priority order.
 
 - [ ] **Railway:** Create infra resources.
 - [ ] **Worker contributions:** let a Worker's bindings take contributions, or add a bundle resource, so the router can drop its own build script.
-- [ ] **Deployer:** Once Notation has queues, watch builds through a queue of Workers Builds events instead of the `BuildWatch` alarm. Events carry the build's uuid and arrive within seconds, so the deployer no longer polls or matches commit hashes. The deployer subscribes each outpost Worker when it creates it, and maps each Artifacts commit to its repo, commit and container in KV. A build that never starts still needs a timeout.
+- [ ] **Deployer:** Once Notation has queues, watch builds through a queue of Workers Builds events instead of the `OutpostDeployment` alarm. Events carry the build's uuid and arrive within seconds, so the deployer no longer polls or matches commit hashes. The deployer subscribes each outpost Worker when it creates it, and maps each Artifacts commit to its repo, commit and container in KV. A build that never starts still needs a timeout.
 - [ ] Make `factory infra down` safer. Show what it will delete, ask for confirmation, and take `--dry-run` and `--yes`. List the resources it doesn't delete, and open each one's delete page, including the GitHub App's settings page, as the docs say. It only prints the App's link today.
 - [ ] Add `factory repo uninstall`, which opens the App's installation settings and waits for the router to drop the repo. Add `factory infra up --prune`, which deletes the containers of uninstalled repos.
 

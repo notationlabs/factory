@@ -1,6 +1,6 @@
 import { defineResource } from "@notation/resource";
 import * as v from "valibot";
-import { askForBuildsToken } from "../lib/builds-token.ts";
+import { askForBuildsToken, verifyUserToken } from "../lib/builds-token.ts";
 
 type BuildsTokenApi = {
   Key: { TokenId: string };
@@ -11,8 +11,8 @@ type BuildsTokenApi = {
 
 /**
  * A user API token that the deployer builds outpost Workers with, since the
- * Workers Builds API refuses account tokens. Create asks you for it in the
- * browser.
+ * Workers Builds API refuses account tokens. Create takes it from
+ * `CLOUDFLARE_BUILDS_TOKEN`, or else asks you for it in the browser.
  */
 export const BuildsToken = defineResource<BuildsTokenApi>({
   type: "cloudflare/builds/BuildsToken",
@@ -41,7 +41,11 @@ export const BuildsToken = defineResource<BuildsTokenApi>({
     Value: { propertyType: "credential", value: v.string() },
   } as const)
   .defineOperations({
-    create: async ({ AccountId, Name }) => askForBuildsToken({ name: Name, accountId: AccountId }),
+    create: async ({ AccountId, Name }) => {
+      const token = process.env.CLOUDFLARE_BUILDS_TOKEN;
+      if (token) return { TokenId: await verifyUserToken(token), Value: token };
+      return askForBuildsToken({ name: Name, accountId: AccountId });
+    },
     rotateManually: {
       Value: "Roll the token on https://dash.cloudflare.com/profile/api-tokens, or create another.",
     },

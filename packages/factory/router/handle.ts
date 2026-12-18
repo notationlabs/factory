@@ -113,10 +113,10 @@ export type RouterStore = {
   /** Where the router keeps each session's record, by its session ID. Without it, runs get no session ID, and replies no footer. */
   sessions?: SessionStore;
   /**
-   * Deploys each change with `redeployRepo`, one at a time, until all are
-   * done, without the time limit of a request. A new call replaces the
-   * changes that are left. Without it, a sync deploys the repos in the
-   * background.
+   * Deploys each change with `redeployRepo`, without the time limit of a
+   * request, and retries those that throw. A new change of a repo replaces
+   * the repo's earlier one. Without it, the router deploys the repos in the
+   * background, and doesn't retry them.
    */
   queueDeploys?(changes: SourceChange[]): Promise<void>;
 };
@@ -859,7 +859,7 @@ const tokens = async (request: Request, store: RouterStore) => {
 /**
  * Shows a container image's build on the commit it was built from, through
  * the code host's channel, and logs it as the container's latest build
- * unless the log has a build of another commit.
+ * unless it's a late report of an older build.
  */
 const builds = async (request: Request, store: RouterStore) => {
   let body: BuildReportRequest;
@@ -889,11 +889,15 @@ const builds = async (request: Request, store: RouterStore) => {
 };
 
 const logBuild = async (store: RouterStore, repo: string, container: string, build: ContainerBuild) => {
-  const latest = await store.deploys?.build(repo, container);
-  // A deploy logs each build it starts as queued, after the builds before it.
-  // So a report for another commit is a late report of an older build.
-  if (latest && latest.ref !== build.ref) return;
-  await store.deploys?.putBuild(repo, container, build);
+  const log = store.deploys;
+  if (!log) return;
+  // A deploy that succeeds logs each build it starts as queued. A deploy that
+  // fails may have started builds that it didn't log, so a report for the last
+  // deploy's commit counts too. Any other report is a late one, of an older
+  // build.
+  const latest = await log.build(repo, container);
+  if (latest && latest.ref !== build.ref && (await log.status(repo))?.ref !== build.ref) return;
+  await log.putBuild(repo, container, build);
 };
 
 /** Writes a check, and logs a failure instead of throwing it. The App may not have the checks permission yet. */
@@ -918,6 +922,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  *    reports each build's progress to `/builds`.
  * 4. After a deploy that succeeds, the log drops the builds of containers
  *    that the outpost no longer has.
+ * If reading `.factory/` or deploying it throws, this shows the error on the
+ * repo and then throws it, so that the caller can retry.
  */
 const redeploy = async (
   change: SourceChange,
@@ -926,7 +932,8 @@ const redeploy = async (
   deployer: RemoteDeployer,
   store: RouterStore,
 ) => {
-  const { repo, ref } = change;
+  const { repo } = change;
+  let { ref } = change;
   const log = store.deploys;
   if (change.removed) {
     await deployer.remove(repo);
@@ -935,13 +942,17 @@ const redeploy = async (
   }
   const at = () => new Date().toISOString();
   let status: FactoryStatus;
+  let failure: { error: unknown } | undefined;
   if (!allowsRepo(allow, repo)) {
     await deployer.remove(repo);
     status = { state: "failed", error: `The hub doesn't serve ${repo}: the code host's allow list doesn't include it.`, at: at() };
   } else {
     try {
-      status = await deployer.deploy(repo, await channel.read(repo, FACTORY_DIR, ref));
+      const files = await channel.read(repo, FACTORY_DIR, ref);
+      ref = files.ref;
+      status = await deployer.deploy(repo, files);
     } catch (error) {
+      failure = { error };
       status = { state: "failed", ref, error: message(error), at: at() };
     }
   }
@@ -957,6 +968,7 @@ const redeploy = async (
     if (outpost) await log.pruneBuilds(repo, Object.keys(outpost.containers));
   }
   console.log(JSON.stringify({ repo, ...status }));
+  if (failure) throw failure.error;
 };
 
 /** Deploys the outposts of the repos a delivery changed. Only the code host's connection reads repos. */
@@ -972,7 +984,8 @@ const source = async (
   }
   const { deployer } = store;
   if (!deployer) return json(200, { ignored: "no deployer" });
-  await later(store, redeployEach(changes, codeHost.allow ?? [], channel, deployer, store));
+  if (store.queueDeploys) await store.queueDeploys(changes);
+  else await later(store, redeployEach(changes, codeHost.allow ?? [], channel, deployer, store));
   return json(202, { connection: key, deploying: changes.map((c) => c.repo) });
 };
 
@@ -999,21 +1012,25 @@ const redeployEach = async (
   }
 };
 
-/** Deploys one repo's outpost again, as a source change through the code host's channel would. Logs an error instead of throwing it. */
+/**
+ * Deploys one repo's outpost again, as a source change through the code
+ * host's channel would. Throws if the deploy should be retried. A config
+ * that's at fault doesn't throw.
+ */
 export const redeployRepo = async (change: SourceChange, store: RouterStore) => {
   const codeHost = store.config.codeHost;
   const channel = codeHostChannel(store)?.channel;
   const { deployer } = store;
   if (!codeHost || !channel || !deployer) return;
-  await redeployEach([change], codeHost.allow ?? [], channel, deployer, store);
+  await redeploy(change, codeHost.allow ?? [], channel, deployer, store);
 };
 
 /**
  * Deploys every repo again:
  * 1. Has the code host's channel list the repos that the hub can read, and
  *    keeps those that the code host's allow list includes.
- * 2. Deploys each of them again from its default branch, one at a time,
- *    through `queueDeploys` if the store has it.
+ * 2. Deploys each of them again from its default branch, through
+ *    `queueDeploys` if the store has it, or else one at a time.
  * 3. Removes the outposts of the other deployed repos.
  */
 const syncRepos = async (store: RouterStore) => {

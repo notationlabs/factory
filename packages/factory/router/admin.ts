@@ -25,6 +25,8 @@ export type DeployLog = {
   put(repo: string, status: FactoryStatus): Promise<void>;
   /** Removes the repo's deploy and its builds. */
   remove(repo: string): Promise<void>;
+  /** The status of the repo's last deploy. */
+  status(repo: string): Promise<FactoryStatus | undefined>;
   build(repo: string, container: string): Promise<ContainerBuild | undefined>;
   putBuild(repo: string, container: string, build: ContainerBuild): Promise<void>;
   /** Removes the repo's builds of containers other than `containers`. */

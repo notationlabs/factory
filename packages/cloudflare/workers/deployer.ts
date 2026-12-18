@@ -2,18 +2,18 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { deploy, evaluateOutpost, worktree } from "@notation/factory/deployer";
 import type { ReleaseRequest, ShellRequest } from "@notation/factory";
 import { allowsRepo, type OutpostConfig, outpostKey, type Run, type SourceFiles } from "@notation/factory/router";
-import type { BuildWatch } from "./build-watch.ts";
 import { loaderContext } from "./loader.ts";
 import type { DeployerService } from "./outpost-api.ts";
 import runnerModules from "factory:runner-modules";
-import { deployOutposts, outpostAccess, type OutpostsEnv, postRun, verifyRun } from "./outposts.ts";
+import type { OutpostDeployment } from "./outpost-deployment.ts";
+import { outpostAccess, outpostSources, type OutpostsEnv, postRun, verifyRun } from "./outposts.ts";
 import { listInstances, openShell, releaseShell, verifyOutpostRequest } from "./shell.ts";
 import type { DurableObjectNamespace, R2Bucket, SecretsStoreSecret, WorkerLoader } from "./types.ts";
 
 type Env = OutpostsEnv & {
   LOADER: WorkerLoader;
   FACTORY_BUCKET: R2Bucket;
-  BUILDS: DurableObjectNamespace<BuildWatch>;
+  OUTPOSTS: DurableObjectNamespace<OutpostDeployment>;
 } & Record<string, unknown>;
 
 /** The KV key of the `.factory/` files that a repo's outpost was deployed from. */
@@ -32,6 +32,7 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
 
   #context() {
     const kv = this.env.FACTORY_KV;
+    const deployment = (repo: string) => this.env.OUTPOSTS.get(this.env.OUTPOSTS.idFromName(repo.toLowerCase()));
     return {
       ...loaderContext(this.env.LOADER),
       putOutpost: async (
@@ -41,19 +42,15 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
         ref: string,
         executables: string[] = [],
       ) => {
-        const started = await deployOutposts(this.env, repo, outpost, files, executables);
+        const started = await deployment(repo).deploy(repo, ref, await outpostSources(this.env, repo, outpost, files, executables));
         await kv.put(filesKey(repo), JSON.stringify(files));
         await kv.put(outpostKey(repo), JSON.stringify(outpost));
-        if (started.length) {
-          const watch = this.env.BUILDS.get(this.env.BUILDS.idFromName("builds"));
-          await watch.watch(started.map((build) => ({ ...build, repo, ref })));
-        }
-        return started.map((build) => build.container);
+        return started;
       },
       getFiles: async (repo: string) =>
         ((await kv.get(filesKey(repo), "json")) ?? undefined) as Record<string, string> | undefined,
       deleteOutpost: async (repo: string) => {
-        await deployOutposts(this.env, repo, undefined, {});
+        await deployment(repo).destroy(repo);
         await kv.delete(outpostKey(repo));
         await kv.delete(filesKey(repo));
       },
@@ -139,4 +136,4 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
   }
 }
 
-export { BuildWatch } from "./build-watch.ts";
+export { OutpostDeployment } from "./outpost-deployment.ts";

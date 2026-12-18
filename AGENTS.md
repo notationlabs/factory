@@ -24,6 +24,8 @@ pnpm typecheck
 pnpm test
 ```
 
+`pnpm test:e2e` tests outposts on a real Cloudflare account. Run it when you change how outposts are deployed. [Cloudflare builds](docs/internals/cloudflare-builds.md#end-to-end-tests) says what it needs.
+
 The docs site depends on a private repo over SSH, which outpost containers can't clone, and neither check needs it.
 
 Tests use `node:test` and sit next to the code they test, as `*.test.ts`.

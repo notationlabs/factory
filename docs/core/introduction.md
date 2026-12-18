@@ -31,18 +31,31 @@ const claudeAccount = new claude.Account("claude", {
   }),
 });
 
+const stateToken = new sources.Env("state-token", {
+  config: { key: "NOTATION_STATE_TOKEN", track: "scrypt" },
+});
+
 new cloudflare.Deployer("deployer", {
   router,
   vault,
+  state: {
+    name: "acme-factory-state",
+    token: vault.secret({ id: "state-token", value: stateToken.credentials.value }),
+  },
   accounts: [claudeAccount],
 });
 ```
 
 ```ts [notation.config.ts]
+import * as cloudflare from "@notation/cloudflare/services";
 import { defineConfig } from "@notation/core/config";
+import { sources } from "@notation/std/stateless";
+
+const stateToken = new sources.Env("state-token", { config: { key: "NOTATION_STATE_TOKEN" } });
 
 export default defineConfig({
   app: "acme-factory",
+  state: cloudflare.stateStore({ name: "acme-factory-state", token: stateToken.credentials.value }),
   entry: "factory.infra.ts",
   defaultStage: "prod",
 });

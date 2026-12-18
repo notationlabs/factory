@@ -1,5 +1,29 @@
 import { cloudflare, cloudflareOrNone } from "./cloudflare-api.ts";
 
+/** The code of an outpost Worker until its first build deploys. `postRun` recognises its response. */
+const PLACEHOLDER = `export default { fetch: () => new Response("building", { status: 503 }) };`;
+
+/** The Worker's tag, if the Worker exists. Workers Builds identifies a Worker by its tag, which is the same for all of its versions. */
+export const getWorkerTag = async (token: string, accountId: string, worker: string) =>
+  (
+    await cloudflareOrNone<{ default_environment: { script: { tag: string } } }>(
+      token,
+      "GET",
+      `/accounts/${accountId}/workers/services/${worker}`,
+    )
+  )?.default_environment.script.tag;
+
+/** Uploads the placeholder as the Worker `worker`, and resolves to its tag. */
+export const createPlaceholder = async (token: string, accountId: string, worker: string, compatibilityDate: string) => {
+  const form = new FormData();
+  form.append(
+    "metadata",
+    new Blob([JSON.stringify({ main_module: "placeholder.js", compatibility_date: compatibilityDate })], { type: "application/json" }),
+  );
+  form.append("placeholder.js", new Blob([PLACEHOLDER], { type: "application/javascript+module" }), "placeholder.js");
+  return (await cloudflare<{ tag: string }>(token, "PUT", `/accounts/${accountId}/workers/scripts/${worker}`, form)).tag;
+};
+
 type Application = { id: string; name: string };
 
 // Cloudflare refuses a container application's name with `--`, so the
@@ -18,6 +42,11 @@ const deleteApplication = (token: string, accountId: string, application: Applic
  */
 export const deleteOutpostWorker = async (token: string, accountId: string, worker: string) => {
   await cloudflareOrNone(token, "DELETE", `/accounts/${accountId}/workers/scripts/${worker}?force=true`);
+  await deleteContainerApplications(token, accountId, worker);
+};
+
+/** Deletes the container application of the outpost Worker `worker`. */
+export const deleteContainerApplications = async (token: string, accountId: string, worker: string) => {
   const name = collapse(worker);
   for (const application of await applications(token, accountId)) {
     if (application.name === name || application.name.startsWith(`${name}-`)) {

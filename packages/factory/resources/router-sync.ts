@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout } from "node:timers/promises";
 import { resource } from "@notation/resource";
 import * as v from "valibot";
 import { SYNC_HEADER, signSync } from "../router/sync.ts";
@@ -33,10 +34,15 @@ const routerSyncSchema = routerSync.defineSchema({
 
 const sync = async (url: string, syncKey: string) => {
   const target = new URL("/sync", url);
-  const response = await fetch(target, {
-    method: "POST",
-    headers: { [SYNC_HEADER]: await signSync(syncKey, target.origin) },
-  });
+  const post = async () =>
+    fetch(target, { method: "POST", headers: { [SYNC_HEADER]: await signSync(syncKey, target.origin) } });
+  let response = await post();
+  // The platform may answer 404 for a while after it creates the router. The router itself always has this route.
+  for (let attempt = 1; response.status === 404 && attempt < 30; attempt++) {
+    await response.body?.cancel();
+    await setTimeout(2000);
+    response = await post();
+  }
   if (!response.ok) {
     throw new Error(
       `The router's sync at ${url} failed with ${response.status}: ${await response.text()}`,

@@ -51,7 +51,7 @@ stateDiagram-v2
 When a webhook hits `/webhook/<key>`, the router delegates signature checks and parsing to the connection's channel Worker:
 
 - **Rejected or ignored** – Invalid signatures return 401; unhandled events or self-replies from the connection's App return 200 and start nothing.
-- **Source changes** – Pushes to the default branch and App installation changes trigger `redeployEach` against the code host's `allow` list.
+- **Source changes** – Pushes to the default branch and App installation changes deploy the repos that the code host's `allow` list includes. On Cloudflare, each repo has a `RepoSync` object, which deploys it and tries a deploy that fails up to 8 times over about an hour.
 - **Accepted events** – Only triggers matching the channel, event, and scope whose author check returns `"allowed"` become pending dispatches.
 
 Before responding 202, the router calls `store.inbox.receive(record)`. Because `DeliveryInbox` uses `idFromName("<connection>/<id>")` and checks whether a record exists, duplicate platform deliveries return 200 without creating duplicate runs.
@@ -68,7 +68,7 @@ Before responding 202, the router calls `store.inbox.receive(record)`. Because `
 
 A session ID is 6 characters, taken from a SHA-256 hash of the repo, the conversation and the agent. Two dispatches for the same session get the same ID without a lock. If another session already holds the ID, the router hashes again with an attempt number. `store.sessions.get(id)` returns the session's record. If the store fails, the run starts without a session ID, and its reply gets no footer. On Cloudflare, KV keeps a session's record for 30 days after a dispatch last wrote it, and lists a repo's sessions from keys under `session-repos/<repo>/`.
 
-If an outpost container is still on its initial build, its placeholder Worker returns HTTP 503. On the first wait, `waitForBuild` posts a booting notice to the thread and schedules the next alarm 30 seconds later (`BUILD_POLL_MS`). Subsequent alarms skip token minting while `BuildWatch` reports a queued or active build.
+If an outpost container is still on its initial build, its placeholder Worker returns HTTP 503. On the first wait, `waitForBuild` posts a booting notice to the thread and schedules the next alarm 30 seconds later (`BUILD_POLL_MS`). Subsequent alarms skip token minting while `OutpostDeployment` reports a queued or active build.
 
 `advance` and `watch` wait on the deployer and the channels, and a restart or replay can save the record during that wait. So the alarm saves the result of `mergeRecord`. The alarm only changes pending and dispatched dispatches, and a restart or replay only changes failed and lost ones, so the two never change the same dispatch.
 

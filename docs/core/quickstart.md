@@ -7,7 +7,7 @@ Deploy a Notation Factory hub on Cloudflare, subscribe a GitHub repository, and 
 In a new hub repository, install the hub dependencies:
 
 ```bash [Terminal]
-@pm.dev("@notation/cli @notation/core @notation/std @notation/factory @notation/factory-cloudflare @notation/factory-github @notation/factory-claude")
+@pm.dev("@notation/cli @notation/cloudflare @notation/core @notation/std @notation/factory @notation/factory-cloudflare @notation/factory-github @notation/factory-claude")
 ```
 
 Declare your Notation project config and hub resources:
@@ -15,10 +15,15 @@ Declare your Notation project config and hub resources:
 ::code-group
 
 ```ts [notation.config.ts]
+import * as cloudflare from "@notation/cloudflare/services";
 import { defineConfig } from "@notation/core/config";
+import { sources } from "@notation/std/stateless";
+
+const stateToken = new sources.Env("state-token", { config: { key: "NOTATION_STATE_TOKEN" } });
 
 export default defineConfig({
   app: "acme-factory",
+  state: cloudflare.stateStore({ name: "acme-factory-state", token: stateToken.credentials.value }),
   entry: "factory.infra.ts",
   defaultStage: "prod",
 });
@@ -47,23 +52,34 @@ const claudeAccount = new claude.Account("claude", {
   }),
 });
 
+const stateToken = new sources.Env("state-token", {
+  config: { key: "NOTATION_STATE_TOKEN", track: "scrypt" },
+});
+
 new cloudflare.Deployer("deployer", {
   router,
   vault,
+  state: {
+    name: "acme-factory-state",
+    token: vault.secret({ id: "state-token", value: stateToken.credentials.value }),
+  },
   accounts: [claudeAccount],
 });
 ```
 
 ::
 
-Generate a Claude OAuth token with `claude setup-token`, export your Cloudflare and Claude credentials, and deploy the hub:
+Generate a Claude OAuth token with `claude setup-token`, and a state token with `openssl rand -hex 32`. Save the state token, since every later deploy needs the same one. Export them with your Cloudflare credentials, and deploy the hub:
 
 ```bash [Terminal]
 export CLOUDFLARE_ACCOUNT_ID="your-cloudflare-account-id"
 export CLOUDFLARE_API_TOKEN="your-cloudflare-api-token"
 export CLAUDE_CODE_OAUTH_TOKEN="your-claude-oauth-token"
+export NOTATION_STATE_TOKEN="your-state-token"
 factory infra up
 ```
+
+The first deploy creates the state store that `notation.config.ts` names. Notation saves the store's URL in the file, so commit the change.
 
 On the first deploy, Factory opens your browser twice: first to confirm creating the GitHub App and obtain its numeric App ID, and second to paste a Cloudflare user API token for Workers Builds. See [Cloudflare Provider](./cloudflare.md).
 

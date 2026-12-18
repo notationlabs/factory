@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { OutpostConfig } from "../contracts/outpost.ts";
-import { type DeployerContext, deploy } from "./index.ts";
+import { type DeployerContext, deploy, InvalidOutpost } from "./index.ts";
 
 const previous: OutpostConfig = { channels: {}, containers: {}, policies: {}, agents: {}, triggers: {} };
 
@@ -47,4 +47,15 @@ test("a repo with no infra.ts loses its outpost, even with the CLI's config.ts",
   assert.equal(status.state, "failed");
   assert.match(status.error!, /no \.factory\/infra\.ts/);
   assert.equal("acme/api" in stored, false);
+});
+
+test("a deploy fails for good when the config is at fault, and throws when the platform is", async () => {
+  const { ctx } = context(async () => ({}));
+  const source = { ref: "abc", files: { "infra.ts": "" } };
+  const putOutpost = (error: Error) => async () => {
+    throw error;
+  };
+  const status = await deploy("acme/api", source, { ...ctx, putOutpost: putOutpost(new InvalidOutpost("no such image")) });
+  assert.equal(status.error, "no such image");
+  await assert.rejects(deploy("acme/api", source, { ...ctx, putOutpost: putOutpost(new Error("timeout")) }), /timeout/);
 });

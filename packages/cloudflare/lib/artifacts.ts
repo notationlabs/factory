@@ -52,13 +52,11 @@ const listRepos = async (token: string, accountId: string, namespace: string) =>
   return repos;
 };
 
-/** The repo `name` in `namespace`, which this creates if it doesn't exist. */
-export const ensureRepo = async (token: string, accountId: string, namespace: string, name: string): Promise<Repo> => {
-  const path = namespacePath(accountId, namespace);
-  const found = await cloudflareOrNone<Repo>(token, "GET", `${path}/repos/${encodeURIComponent(name)}`);
-  if (found) return found;
-  return cloudflare<Repo>(token, "POST", `${path}/repos`, { name, default_branch: "main" });
-};
+export const getRepo = (token: string, accountId: string, namespace: string, name: string) =>
+  cloudflareOrNone<Repo>(token, "GET", `${namespacePath(accountId, namespace)}/repos/${encodeURIComponent(name)}`);
+
+export const createRepo = (token: string, accountId: string, namespace: string, name: string) =>
+  cloudflare<Repo>(token, "POST", `${namespacePath(accountId, namespace)}/repos`, { name, default_branch: "main" });
 
 export const deleteRepo = (token: string, accountId: string, namespace: string, name: string) =>
   cloudflareOrNone(token, "DELETE", `${namespacePath(accountId, namespace)}/repos/${encodeURIComponent(name)}`);

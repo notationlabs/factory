@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { deferredOutputRef, type OutputRef, ResourceGroup } from "@notation/resource";
+import { type OutputRef, ResourceGroup } from "@notation/resource";
 import {
   type Account,
   bindingName,
@@ -7,14 +7,15 @@ import {
   type OutpostSecret,
   reposOverlap,
   scopedName,
+  type VaultSecret,
 } from "@notation/factory";
+import { type sqlite, stateOrigin } from "@notation/core/config";
 import { kvJson } from "@notation/cloudflare/kv";
 import {
   $durableObject,
   addBindings,
   json,
   type Worker,
-  type WorkerGroup,
   worker,
   workerLoader,
 } from "@notation/cloudflare/workers";
@@ -81,10 +82,22 @@ export type DeployerConfig = v.InferInput<typeof deployerConfig>;
 export type DeployerOptions = DeployerConfig & {
   router: Router;
   vault: Vault;
+  /**
+   * Where Notation keeps the state of the outposts that the deployer
+   * deploys. Pass the name and token of a Notation state store on the router's
+   * Cloudflare account, such as the one in `notation.config.ts`, or the URL of
+   * a store that's elsewhere. `sqlite()` keeps the state in the deployer's own
+   * Durable Objects, and is meant for tests.
+   */
+  state: (({ name: string } | { url: string }) & { token: VaultSecret }) | ReturnType<typeof sqlite>;
   accounts?: Account[];
   /** Secrets for the containers of the repos that each one allows. */
   secrets?: OutpostSecret[];
 };
+
+/** The workers.dev URL of the Worker `name` on the router's account. */
+const workerUrl = (router: Router, name: string) =>
+  router.url.map((url) => `https://${name}.${new URL(url).host.split(".").slice(1).join(".")}`);
 
 /** A module whose default export is Factory's default outpost Dockerfile. */
 const dockerfileModule = () =>
@@ -105,24 +118,6 @@ const runnerModulesModule = (id: string, accounts: Account[], router: Router) =>
   if (router.codeHost.runner) modules["code-host.ts"] = router.codeHost.runner;
   return `export default ${JSON.stringify(modules)};`;
 };
-
-const workerRegistration = Symbol.for("@notation/cloudflare/WorkerDeclaration");
-
-/**
- * A ref to the generated name of a Worker from `worker()`. Notation builds
- * the Worker's script once the infra modules have loaded, and has no public
- * API for its name yet, so this reads Notation's registration of the Worker.
- */
-const scriptNameRef = (declaration: Worker) =>
-  deferredOutputRef({
-    resourceId: `worker:${declaration.id}`,
-    key: "ScriptName",
-    resolve: () => {
-      const entry = (declaration as unknown as Record<symbol, { build(): WorkerGroup } | undefined>)[workerRegistration];
-      if (!entry) throw new Error(`The Worker ${declaration.id} has no registration in @notation/cloudflare.`);
-      return entry.build().script;
-    },
-  }) as OutputRef<string>;
 
 /**
  * Throws if a container could get two values for one env var: two secrets
@@ -149,9 +144,9 @@ const OUTPOST_PREFIX_MAX_LENGTH = 50;
 
 /**
  * `new cloudflare.Deployer(...)`: a Worker that evaluates outposts' configs.
- * For each repo's container, it commits the container's source to an
- * Artifacts repo, and Workers Builds builds the image and deploys an outpost
- * Worker that hosts the container. It builds with a user API token, which
+ * For each repo's container, it uses Notation to create an Artifacts repo with
+ * the container's source. Workers Builds then builds the image and deploys an
+ * outpost Worker that hosts the container. It builds with a user API token, which
  * deploy asks you for once, and reports each build to the router. It binds
  * the root key, the accounts' secrets and the outpost secrets. Destroying it deletes the outpost
  * Workers and their container applications.
@@ -169,11 +164,11 @@ export class Deployer
   readonly buildsToken: BuildsTokenInstance;
   /** Holds the builds token's value. */
   readonly buildsTokenSecret: CloudflareSecret;
-  readonly worker: Worker;
+  readonly worker: Worker & { readonly scriptName: OutputRef<string> };
 
   constructor(
     id: string,
-    { router, vault, accounts = [], secrets = [], ...config }: DeployerOptions,
+    { router, vault, state, accounts = [], secrets = [], ...config }: DeployerOptions,
   ) {
     const {
       regions,
@@ -232,10 +227,11 @@ export class Deployer
         [R2_BINDING]: router.bucket,
         // Runs outposts' configs, each in an isolate with no network.
         LOADER: workerLoader(),
-        // Polls Workers Builds for the builds that the deployer starts. The
-        // class is a stand-in: Notation reads only its name, and the
-        // deployer's bundle exports the real one.
-        BUILDS: $durableObject({ id: `${id}-builds`, class: class BuildWatch {} }),
+        // Deploys each repo's outpost, and follows its builds. The class is a
+        // stand-in: Notation reads only its name, and the deployer's bundle
+        // exports the real one. The id still says `builds`, since existing hubs
+        // have it and Notation refuses to change a namespace's id.
+        OUTPOSTS: $durableObject({ id: `${id}-builds`, class: class OutpostDeployment {} }),
         FACTORY_ROOT_KEY: router.rootKey.secret,
         CLOUDFLARE_BUILDS_TOKEN: this.buildsTokenSecret.secret,
         OUTPOST_SETTINGS_KEY: json(settingsKey),
@@ -260,9 +256,10 @@ export class Deployer
           accountId,
           namespace: this.namespace.outputRef("Name"),
           prefix,
-          deployer: scriptNameRef(this.worker),
+          deployer: this.worker.scriptName,
           router: router.url,
-          routerWorker: scriptNameRef(router.worker),
+          routerWorker: router.worker.scriptName,
+          state: state === "sqlite" ? state : { url: "url" in state ? stateOrigin(state.url) : workerUrl(router, state.name) },
           compatibilityDate: COMPATIBILITY_DATE,
           sleepAfter,
           maxInstances,
@@ -273,11 +270,15 @@ export class Deployer
     );
     this.add(
       new OutpostWorkers(`outposts:${id}-outposts`, {
-        config: { AccountId: accountId, Prefix: prefix, Deployer: scriptNameRef(this.worker) },
+        config: { AccountId: accountId, Prefix: prefix, Deployer: this.worker.scriptName },
       }),
     );
     // The router hands the deployer the repos that a push or an install changed.
     addBindings(router.worker, { [DEPLOYER_BINDING]: this.worker });
+    if (state !== "sqlite") {
+      assertCloudflareSecret(state.token);
+      addBindings(this.worker, { FACTORY_STATE_TOKEN: state.token.secret });
+    }
     for (const account of accounts) {
       for (const [name, secret] of Object.entries(account.secrets)) {
         assertCloudflareSecret(secret);

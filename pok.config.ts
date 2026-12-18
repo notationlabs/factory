@@ -15,7 +15,9 @@ export default defineConfig({
   pmScripts: true,
   plugins: [
     release({
-      // Lockstep: every package moves to the same version.
+      // `pok changeset` records changes and `pok version` consumes them.
+      // Lockstep comes from the `fixed` group in .changeset/config.json.
+      changesets: true,
       packages: [
         published("factory", "pnpm build:sdk"),
         published("cloudflare", "pnpm build:outpost"),

@@ -69,10 +69,6 @@ A trigger doesn't build the push that came before it, so the deployer starts the
 
 `RepoSync` tries a deploy that fails up to 8 times, over about an hour. Each failure shows on the repo. A config that can't be deployed, such as one that names a missing image, isn't tried again until the next push.
 
-## Upgrading an older hub
-
-Older hubs kept the names of each repo's outpost Workers in KV, under `outpost-workers/<repo>`. On a repo's first deploy, Notation takes those Workers over, deletes the ones of removed containers, and builds the others once more. The deployer then deletes the KV entry. [Upgrade an existing hub](../core/cloudflare.md#upgrade-an-existing-hub) has the steps for the operator.
-
 ## Cleanup and idle sleep
 
 Removing a repo destroys its Notation deployment. `factory infra down` doesn't use the outposts' state. It deletes each Worker whose name starts with the deployer's prefix, and the Artifacts namespace.

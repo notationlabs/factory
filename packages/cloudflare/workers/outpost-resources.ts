@@ -191,20 +191,14 @@ export const outpostResources = (
       delete: async ({ Id }) => void (await deleteTrigger(token, accountId, Id)),
     });
 
-  /** Declares a Worker and its repo without a source, which is enough for Notation to take over or delete them. */
-  const declareWorker = (name: string) => {
+  const declareOutpost = ({ worker: name, hash }: ContainerSource) => {
     const repo = new Repo(`repo:${name}`, { config: { Name: name } });
     const worker = new Worker(`worker:${name}`, { config: { Name: name } });
     worker.dependOn(repo);
-    return { repo, worker };
-  };
-
-  const declareOutpost = ({ worker: name, hash }: ContainerSource) => {
-    const { repo, worker } = declareWorker(name);
     const config = { Worker: name, RepoId: repo.outputRef("Id"), Tag: worker.outputRef("Tag") };
     const source = new Source(`source:${name}`, { config: { ...config, Hash: hash } });
     new Trigger(`trigger:${name}`, { config }).dependOn(source);
   };
 
-  return { registry: createResourceRegistry([Repo, Worker, Source, Trigger]), declareWorker, declareOutpost };
+  return { registry: createResourceRegistry([Repo, Worker, Source, Trigger]), declareOutpost };
 };

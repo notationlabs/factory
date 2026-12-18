@@ -29,15 +29,12 @@ export const OutpostSettingsSchema = v.object({
   router: v.string(),
   /** The router Worker's name, which outpost Workers bind to reach the hub's services. */
   routerWorker: v.string(),
-  /**
-   * The Notation state store of outposts, or "sqlite" for the deployer's own
-   * storage. It's missing from settings that were written before it existed.
-   */
-  state: v.optional(v.union([v.literal("sqlite"), v.object({ url: v.string() })])),
+  /** The Notation state store of outposts, or "sqlite" for the deployer's own storage. */
+  state: v.union([v.literal("sqlite"), v.object({ url: v.string() })]),
   compatibilityDate: v.string(),
   sleepAfter: v.string(),
-  /** How many containers each outpost Worker runs at once. Settings from before it existed get 5. */
-  maxInstances: v.optional(v.number(), 5),
+  /** How many containers each outpost Worker runs at once. */
+  maxInstances: v.number(),
   regions: v.optional(v.array(v.string())),
   /** The keys that may connect to outpost containers over SSH. */
   authorizedKeys: v.optional(v.array(AuthorizedKeySchema)),

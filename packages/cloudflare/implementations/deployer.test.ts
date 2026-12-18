@@ -30,3 +30,30 @@ test("the deployer finds a state store by name on the router's workers.dev domai
   assert.deepEqual(await stateSetting({ url: "https://state.example.com/" }), { url: "https://state.example.com" });
   assert.equal(await stateSetting(undefined), "sqlite");
 });
+
+test("the router's sync waits for the deployer's settings and Worker, since the deploys it starts read them", async () => {
+  process.env.CLOUDFLARE_ACCOUNT_ID ??= "acc";
+  const { resources } = await collectResourceGraph(
+    () => {
+      const vault = new cloudflare.Vault("vault");
+      const router = new cloudflare.Router("router", { vault });
+      router.codeHost = { runner: "" } as typeof router.codeHost;
+      new cloudflare.Deployer("deployer", { router, vault, state: sqlite() });
+    },
+    { scope: { app: "factory", stage: "test" } },
+  );
+  const byId = new Map(resources.map((r) => [r.id, r]));
+  const sync = resources.find(({ id }) => id.endsWith("router-sync"))!;
+  // Every resource that the sync waits for, directly or not.
+  const waits = new Set<string>();
+  const visit = (r: (typeof resources)[number]) => {
+    for (const dep of r.getDependencies()) {
+      if (waits.has(dep.id)) continue;
+      waits.add(dep.id);
+      visit(byId.get(dep.id) ?? dep);
+    }
+  };
+  visit(sync);
+  assert.ok([...waits].some((id) => id.includes("deployer-outpost-settings")));
+  assert.ok([...waits].some((id) => id.includes("deployer") && /script/i.test(byId.get(id)?.type ?? "")));
+});

@@ -68,12 +68,6 @@ const REPORT_TTL_MS = 5 * 60 * 1000;
 /** How long to wait before a failed build starts again, in case a short outage at Cloudflare made it fail. */
 const RETRY_DELAY_MS = 2 * 60 * 1000;
 
-/**
- * The KV key of the names of a repo's outpost Workers, by container id. Only
- * outposts that were deployed before Notation kept their state have it.
- */
-const legacyWorkersKey = (repo: string) => `outpost-workers/${repo.toLowerCase()}`;
-
 const buildUrl = (accountId: string, worker: string, uuid: string) =>
   `https://dash.cloudflare.com/${accountId}/workers/services/view/${worker}/production/builds/${uuid}`;
 
@@ -126,9 +120,7 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
     return this.#exclusive(async () => {
       // A sync calls this for every repo that has no outpost. Most never had
       // one, so this returns before it connects to the state store.
-      const deployed = (await this.ctx.storage.get("repo")) ?? (await this.env.FACTORY_KV.get(legacyWorkersKey(repo)));
-      if (!deployed) return;
-      await this.ctx.storage.put("repo", repo);
+      if (!(await this.ctx.storage.get("repo"))) return;
       await this.#reconcile(repo);
       await this.#deliver();
       // The alarm sends the failed reports again. It reads them from storage,
@@ -141,31 +133,18 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
 
   async #reconcile(repo: string, ref = "", sources?: ContainerSource[]) {
     const settings = await settingsOf(this.env);
-    const { registry, declareWorker, declareOutpost } = outpostResources({
+    const { registry, declareOutpost } = outpostResources({
       token: await this.env.CLOUDFLARE_BUILDS_TOKEN.get(),
       settings,
       kv: this.env.FACTORY_KV,
       sources: new Map(sources?.map((source) => [source.worker, source])),
       publications: this.#publisher(ref, sources ?? []),
     });
-    const store = await this.#store(settings);
     const deploymentId = `${settings.prefix}:${repo.toLowerCase()}`;
-
-    // Notation deletes only the resources in its state, which has none of the
-    // Workers that were deployed before Notation kept it. Declaring them once
-    // adds them to the state. The second `reconcile` can then delete those of
-    // removed containers.
-    if (!(await this.ctx.storage.get("adopted"))) {
-      const legacy = (await this.env.FACTORY_KV.get(legacyWorkersKey(repo), "json")) as Record<string, string> | null;
-      if (legacy) await reconcile(store, deploymentId, registry, () => Object.values(legacy).forEach(declareWorker));
-      await this.ctx.storage.put("adopted", true);
-      if (legacy) await this.env.FACTORY_KV.delete(legacyWorkersKey(repo));
-    }
-    await reconcile(store, deploymentId, registry, sources && (() => sources.forEach(declareOutpost)));
+    await reconcile(await this.#store(settings), deploymentId, registry, sources && (() => sources.forEach(declareOutpost)));
   }
 
   async #store({ state }: OutpostSettings): Promise<StateStore> {
-    if (!state) throw new Error("The deployer has no state store for outposts. Set its `state` option, and run `factory infra up`.");
     if (state === "sqlite") return { storage: this.ctx.storage as Extract<StateStore, { storage: unknown }>["storage"] };
     if (!this.env.FACTORY_STATE_TOKEN) throw new Error("The deployer has no token for its state store. Run `factory infra up`.");
     return { url: state.url, token: await this.env.FACTORY_STATE_TOKEN.get() };

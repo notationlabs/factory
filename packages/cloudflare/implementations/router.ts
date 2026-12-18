@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type OutputRef, ResourceGroup } from "@notation/resource";
+import { type BaseResource, type OutputRef, ResourceGroup } from "@notation/resource";
 import type { CodeHost } from "@notation/factory";
 import {
   bindingName,
@@ -65,6 +65,12 @@ export class Router extends ResourceGroup implements RouterContract {
   readonly worker: Worker & { readonly scriptName: OutputRef<string> };
   readonly url: OutputRef<string>;
   readonly store: KVJsonGroup<typeof RouterConfigSchema>;
+  /**
+   * Calls the router's `/sync` at the end of each deploy, which deploys every
+   * repo again. A part of the hub that those deploys read makes the sync
+   * depend on it, with `dependOn`.
+   */
+  readonly sync: BaseResource;
   /** The bundle of each provider's channel, which its connections share. */
   readonly #channelBundles = new Map<
     string,
@@ -140,7 +146,7 @@ export class Router extends ResourceGroup implements RouterContract {
       }),
     );
 
-    this.add(
+    this.sync = this.add(
       new RouterSync(`${id}-sync`, {
         config: {
           Url: this.url,

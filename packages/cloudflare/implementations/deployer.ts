@@ -246,7 +246,7 @@ export class Deployer
         OUTPOST_SECRETS: json(outpostSecrets.map(({ name, binding, allowedRepos }) => ({ name, binding, allowedRepos }))),
       }),
     });
-    this.add(
+    const settings = this.add(
       kvJson({
         id: `${id}-outpost-settings`,
         namespace: router.kv,
@@ -273,6 +273,9 @@ export class Deployer
         config: { AccountId: accountId, Prefix: prefix, Deployer: this.worker.scriptName },
       }),
     );
+    // The sync deploys every repo, so it waits for these settings, which wait
+    // for the deployer's Worker. Otherwise the deploys read the last deploy's settings.
+    router.sync.dependOn(settings.value);
     // The router hands the deployer the repos that a push or an install changed.
     addBindings(router.worker, { [DEPLOYER_BINDING]: this.worker });
     if (state !== "sqlite") {

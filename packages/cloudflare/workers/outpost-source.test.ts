@@ -81,6 +81,7 @@ test("an outpost Worker binds the router's service gateway, and names its repo a
     routerWorker: "factory-router",
     compatibilityDate: "2026-10-12",
     sleepAfter: "10m",
+    state: "sqlite" as const,
     maxInstances: 5,
   };
   const image = imageSource(container, {}, accounts, DOCKERFILE);

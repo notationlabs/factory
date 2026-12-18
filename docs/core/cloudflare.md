@@ -91,36 +91,6 @@ The store keeps the hub and each repo's outpost in separate Durable Objects, so 
 
 Both also take `sqlite()` from `@notation/core/config`. Don't use it in production. In `notation.config.ts` it keeps the hub's state in a local file, `.notation/workflows.db`, so only that machine can deploy the hub. In the deployer it keeps the outposts' state in the deployer's own Durable Objects.
 
-### Upgrade an existing hub
-
-Hubs from before the `state` option keep the hub's state in `.notation/workflows.db`. Notation doesn't move state between stores. If you change the hub's `state` to a remote store, Notation loses track of the hub that's running, and creates a new one next to it.
-
-1. Set `state: sqlite()` in `notation.config.ts`, and keep the hub's `.notation/workflows.db`.
-2. Create a remote store for the outposts from a config of its own:
-
-   ```ts [outposts-state.config.ts]
-   import * as cloudflare from "@notation/cloudflare/services";
-   import { defineConfig } from "@notation/core/config";
-   import { sources } from "@notation/std/stateless";
-
-   const stateToken = new sources.Env("state-token", { config: { key: "NOTATION_STATE_TOKEN" } });
-
-   export default defineConfig({
-     app: "acme-factory-state",
-     entry: "factory.infra.ts",
-     defaultStage: "prod",
-     state: cloudflare.stateStore({ name: "acme-factory-state", token: stateToken.credentials.value }),
-   });
-   ```
-
-   ```bash [Terminal]
-   npx notation state deploy --config outposts-state.config.ts
-   ```
-
-3. Pass the store's name and token to the deployer as `state: { name, token }`, and run `factory infra up`.
-
-The deployer takes over the outposts that the hub already has, and builds each container once more.
-
 ### Change the outposts' store
 
 You can point the deployer at another store. The next deploy of each repo finds its outpost's resources by name, records them in the new store, and builds each container once more. A container that you remove before that deploy stays in Cloudflare, so deploy each outpost once before you remove containers from it.

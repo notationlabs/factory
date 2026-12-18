@@ -4,7 +4,7 @@ import * as v from "valibot";
 import { createRepo, deleteRepo, getRepo, repoToken } from "../lib/artifacts.ts";
 import { cancelBuild, createTrigger, deleteTrigger, getTrigger, listBuilds, registerBuildToken } from "../lib/builds.ts";
 import { CloudflareApiError } from "../lib/cloudflare-api.ts";
-import { createPlaceholder, deleteOutpostWorker, getWorkerTag } from "../lib/outpost-workers.ts";
+import { createPlaceholder, deleteContainerApplications, deleteOutpostWorker, getWorkerTag } from "../lib/outpost-workers.ts";
 import type { OutpostSettings } from "./outpost-settings.ts";
 import { pushSource } from "./source-commit.ts";
 import type { KVNamespace } from "./types.ts";
@@ -126,7 +126,12 @@ export const outpostResources = (
     .defineSchema({ Name: key, Tag: assigned } as const)
     .defineOperations({
       find: async ({ Name }) => ({ Tag: found(await getWorkerTag(token, accountId, Name), `Worker ${Name}`) }),
-      create: async ({ Name }) => ({ Tag: await createPlaceholder(token, accountId, Name, compatibilityDate) }),
+      create: async ({ Name }) => {
+        // A Worker that was deleted outside Factory leaves its container
+        // application, and Wrangler won't give that to the new Worker.
+        await deleteContainerApplications(token, accountId, Name);
+        return { Tag: await createPlaceholder(token, accountId, Name, compatibilityDate) };
+      },
       read: async ({ Name, Tag }) => {
         const tag = await getWorkerTag(token, accountId, Name);
         found(tag === Tag ? tag : undefined, `Worker ${Name}`);

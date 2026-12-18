@@ -42,6 +42,11 @@ const deleteApplication = (token: string, accountId: string, application: Applic
  */
 export const deleteOutpostWorker = async (token: string, accountId: string, worker: string) => {
   await cloudflareOrNone(token, "DELETE", `/accounts/${accountId}/workers/scripts/${worker}?force=true`);
+  await deleteContainerApplications(token, accountId, worker);
+};
+
+/** Deletes the container application of the outpost Worker `worker`. */
+export const deleteContainerApplications = async (token: string, accountId: string, worker: string) => {
   const name = collapse(worker);
   for (const application of await applications(token, accountId)) {
     if (application.name === name || application.name.startsWith(`${name}-`)) {

@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { deleteWorker, image, outposts, resources, stage, startHub, stopHub, waitFor } from "./hub.ts";
+import { buildLog, deleteWorker, image, outposts, resources, stage, startHub, stopHub, waitFor } from "./hub.ts";
 
 // The tests run in order, and each starts from the outpost that the one before
 // it left. A build takes minutes, so an outpost for each test would be slow.
 
 let hub: Awaited<ReturnType<typeof startHub>>;
+
+/** Waits for the build, and fails with its log if it didn't succeed. */
+const succeeded = async (container: string, commit: Parameters<typeof hub.built>[1]) => {
+  const build = await hub.built(container, commit);
+  if (build.state !== "success") assert.fail(`The build of ${container} from ${commit} ended as ${build.state}: ${build.summary}\n${await buildLog(build)}`);
+};
 let stopped = false;
 
 before(async () => {
@@ -21,8 +27,7 @@ test("a new hub deploys the repo's outpost, and builds its container", async () 
   const status = await hub.deployed("first");
   assert.equal(status.state, "deployed", status.error);
   assert.deepEqual(status.builds, ["dev"]);
-  const build = await hub.built("dev", "first");
-  assert.equal(build.state, "success", build.summary);
+  await succeeded("dev", "first");
   const [worker, ...others] = await outposts();
   assert.deepEqual(others, []);
   assert.ok(await image(worker!));
@@ -44,18 +49,18 @@ test("a commit during a build replaces the build", async () => {
   const status = await hub.deployed("third");
   assert.equal(status.state, "deployed", status.error);
   assert.deepEqual(status.builds, ["dev"]);
-  assert.equal((await hub.built("dev", "third")).state, "success");
-  assert.notEqual(await image(worker!), before);
+  await succeeded("dev", "third");
+  // Cloudflare rolls the new image out to the container application after the build.
+  await waitFor("the new image", 5, async () => (await image(worker!)) !== before);
 });
 
-test("a container whose image doesn't build is reported as failed, and the other one stays", async () => {
-  const [worker] = await outposts();
-  const before = await image(worker!);
+test("a container whose image doesn't build is reported as failed, and the other one still builds", async () => {
   await hub.push("broken");
-  assert.deepEqual((await hub.deployed("broken")).builds, ["ci"]);
+  // Each container's build has all of `.factory/`, so the new file rebuilds `dev` too.
+  assert.deepEqual((await hub.deployed("broken")).builds, ["dev", "ci"]);
   assert.equal((await hub.built("ci", "broken")).state, "failure");
+  await succeeded("dev", "broken");
   assert.equal((await outposts()).length, 2);
-  assert.equal(await image(worker!), before);
 });
 
 test("a container that a commit removes is deleted", async () => {
@@ -71,7 +76,7 @@ test("an outpost Worker that was deleted by hand is created and built again", as
   await hub.push("first");
   const status = await hub.deployed("first");
   assert.equal(status.state, "deployed", status.error);
-  assert.equal((await hub.built("dev", "first")).state, "success");
+  await succeeded("dev", "first");
   assert.deepEqual(await outposts(), [worker]);
 });
 

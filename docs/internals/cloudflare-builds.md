@@ -79,6 +79,20 @@ Removing a repo destroys its Notation deployment. `factory infra down` doesn't u
 
 At runtime, `OutpostContainer` checks the runner status endpoint inside `onActivityExpired`, preventing idle sleep while active runs remain even after `sleepAfter` elapses.
 
+## End-to-end tests
+
+`pnpm test:e2e` deploys a hub to a real Cloudflare account, and tests its outposts there. The hub has the real router, deployer and state store. Its code host is `e2e/code-host.ts`, which serves the commits in `e2e/commits.ts` in place of GitHub, so the tests need no GitHub App. A test pushes a commit by sending its webhook to the router, and reads the deploy log and builds from the hub's KV.
+
+The tests need these variables:
+
+| Variable | What it is |
+| :--- | :--- |
+| `CLOUDFLARE_ACCOUNT_ID` | A Cloudflare account for tests |
+| `CLOUDFLARE_API_TOKEN` | An API token for that account |
+| `CLOUDFLARE_BUILDS_TOKEN` | A user API token with the permissions in [the Cloudflare page](../core/cloudflare.md) |
+
+Each run has its own stage, which is in the name of each of its resources, and deletes its hub at the end. A run takes about 15 minutes, since the tests wait for real builds. If a run is cut off, run it again with `E2E_STAGE` set to the stage that it printed. The tests then use that hub, and delete it at the end.
+
 ## Durable Objects and state
 
 The outpost Worker sends each run to the Durable Object named by `instanceName` in `packages/cloudflare/workers/outpost-api.ts`. The name is `worktree:<branch>` or `scratch:<conversation id>`. Each Durable Object has one container instance.

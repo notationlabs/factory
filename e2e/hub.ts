@@ -13,7 +13,7 @@ const variable = (name: string) => {
 
 const accountId = variable("CLOUDFLARE_ACCOUNT_ID");
 const token = variable("CLOUDFLARE_API_TOKEN");
-variable("CLOUDFLARE_BUILDS_TOKEN");
+const buildsToken = variable("CLOUDFLARE_BUILDS_TOKEN");
 
 /** Every resource of the run has this stage in its name. Set `E2E_STAGE` to use the hub of a run that was cut off. */
 export const stage = process.env.E2E_STAGE ?? randomBytes(4).toString("hex");
@@ -26,11 +26,11 @@ const webhookKey = secret("webhook");
 const account = `/accounts/${accountId}`;
 const get = <T>(path: string) => cloudflare<T>(token, "GET", `${account}${path}`);
 
-const notation = (command: string) =>
+const notation = (command: string, env: Record<string, string> = {}) =>
   new Promise<void>((resolve, reject) => {
     const child = spawn("bun", ["x", "--bun", "notation", command, "--stage", stage], {
       cwd: import.meta.dirname,
-      env: { ...process.env, E2E_STATE_STORE: stateStore, NOTATION_STATE_TOKEN: secret("state"), E2E_WEBHOOK_KEY: webhookKey },
+      env: { ...process.env, E2E_STATE_STORE: stateStore, NOTATION_STATE_TOKEN: secret("state"), E2E_WEBHOOK_KEY: webhookKey, ...env },
       stdio: ["ignore", "inherit", "inherit"],
     });
     child.on("error", reject);
@@ -109,6 +109,14 @@ export const startHub = async () => {
   };
 };
 
+/** The end of the log of the build that `build.url` links to. */
+export const buildLog = async (build: ContainerBuild) => {
+  const uuid = build.url?.split("/").at(-1);
+  if (!uuid) return "The build has no log.";
+  const { lines } = await cloudflare<{ lines: [number, string][] }>(buildsToken, "GET", `${account}/builds/builds/${uuid}/logs`);
+  return lines.slice(-40).map(([, line]) => line).join("\n");
+};
+
 /** The image that the container application of the outpost Worker `worker` runs. */
 export const image = async (worker: string) => {
   const name = worker.replace(/-{2,}/g, "-");
@@ -121,6 +129,7 @@ export const deleteWorker = (worker: string) => cloudflare(token, "DELETE", `${a
 
 /** Deletes the hub, and its state store, which Notation leaves in place. */
 export const stopHub = async () => {
-  await notation("destroy");
+  const { subdomain } = await get<{ subdomain: string }>("/workers/subdomain");
+  await notation("destroy", { E2E_STATE_URL: `https://${stateStore}.${subdomain}.workers.dev` });
   await cloudflareOrNone(token, "DELETE", `${account}/workers/scripts/${stateStore}?force=true`);
 };

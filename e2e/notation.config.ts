@@ -8,5 +8,10 @@ export default defineConfig({
   app: "factory-e2e",
   entry: "factory.infra.ts",
   defaultStage: "test",
-  state: cloudflare.stateStore({ name: process.env.E2E_STATE_STORE!, token: stateToken.credentials.value }),
+  state: cloudflare.stateStore({
+    name: process.env.E2E_STATE_STORE!,
+    // Deploy finds the store by its name, and creates it if it's missing. Destroy needs its URL.
+    url: process.env.E2E_STATE_URL || undefined,
+    token: stateToken.credentials.value,
+  }),
 });

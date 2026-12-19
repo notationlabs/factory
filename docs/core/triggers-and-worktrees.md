@@ -147,7 +147,7 @@ The router adds a footer to the end of each run's final reply. The footer is a c
 - **Worktree** is the branch, or `scratch`. **Commit** is the commit that the worktree is at when the run ends.
 - **Context** and **Run** come from the runtime's CLI. The footer leaves out a row that the runtime doesn't report. See each runtime's reference page for what it reports.
 - **Container** and **Instance** name the container and its instance, as `worktree:<branch>` or `scratch:<conversation>`.
-- **Session ID** is the session's short ID. See [Session IDs](#session-ids).
+- **Session ID** is the session's short ID. See [Session IDs](#live-replies-and-progress-session-ids).
 - **Resume** appears when a role grants `sessions:resume` on the repo, and **SSH** when a role grants `containers:ssh`. SSH names the conversation instead of the branch for a scratch worktree, and adds `--container` when the outpost has more than one container.
 
 The router adds the footer, not the agent. It removes `@`, `[` and `]` from the text that the runner reports, so they can't mention anyone or make a link. If the reply is longer than GitHub allows, the reply is cut and the footer is kept whole. A silent run, and a run that was skipped because an earlier run read its messages, get no footer.

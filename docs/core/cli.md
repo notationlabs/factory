@@ -46,7 +46,7 @@ export default {
 | :--- | :--- |
 | `githubApps` | Maps each GitHub connection name in `.factory/infra.ts` to its numeric App ID |
 | `repo` | Explicit `owner/name` override when the git `origin` remote points elsewhere |
-| `hub` | The hub's router URL, which `factory container ssh` and `factory container resume` call. See [Finding the hub](#finding-the-hub) |
+| `hub` | The hub's router URL, which `factory container ssh` and `factory container resume` call. See [Finding the hub](#container-commands-finding-the-hub) |
 
 The remote deployer evaluates `.factory/infra.ts` and ignores `.factory/config.ts`. Set `repo` when `.factory/` lives inside a subdirectory rather than the git repository root.
 
@@ -97,7 +97,7 @@ Sign in to the hub whose router is at `<url>`, and cache the session. The comman
 factory infra sign-in <url>
 ```
 
-The container commands ask each hub that you are signed in to whether it serves the repository. See [Finding the hub](#finding-the-hub).
+The container commands ask each hub that you are signed in to whether it serves the repository. See [Finding the hub](#container-commands-finding-the-hub).
 
 ### `factory infra down`
 
@@ -135,7 +135,7 @@ Exits with a non-zero code when the repository's last outpost deploy failed.
 
 ## Container commands
 
-Run `factory container` commands inside an outpost repository, or anywhere with `--repo`. They need a role on the hub that grants `containers:ssh` or `sessions:resume` on the repository. See [`Access`](../reference/github.md#access).
+Run `factory container` commands inside an outpost repository, or anywhere with `--repo`. They need a role on the hub that grants `containers:ssh` or `sessions:resume` on the repository. See [`Access`](../reference/github.md#hub-classes-access).
 
 ### `factory container ssh`
 
@@ -152,7 +152,7 @@ factory container ssh [--repo <owner/name>] [--container <name>]
 | `--container` | The container. Needed only when the outpost has more than one |
 | `--branch` | Picks the instance of the branch's worktree |
 | `--conversation` | Picks the instance of the conversation's scratch worktree. Can't be used with `--branch` |
-| `--hub` | The hub's router URL. See [Finding the hub](#finding-the-hub) |
+| `--hub` | The hub's router URL. See [Finding the hub](#container-commands-finding-the-hub) |
 | `-- <cmd...>` | Runs `<cmd...>` instead of a shell. The CLI exits with its exit code |
 
 Without `--branch` or `--conversation`, the CLI lists the container's instances that have run at least once, marks the running ones, and asks which one to use. An instance is named `worktree:<branch>` or `scratch:<conversation>`.

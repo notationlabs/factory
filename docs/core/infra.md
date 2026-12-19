@@ -68,7 +68,7 @@ Each component has a distinct responsibility in the hub:
 | `Connection` | Registers a GitHub App webhook feed and bot identity with the router |
 | `CodeHost` | Defines allowed repositories and mints scoped installation tokens for runs |
 | `Account` | Supplies runtime credentials injected into containers listing that runtime |
-| `Access` | Declares roles: which GitHub users, teams or collaborators may use which admin commands, on which repos. See [`Access`](../reference/github.md#access) |
+| `Access` | Declares roles: which GitHub users, teams or collaborators may use which admin commands, on which repos. See [`Access`](../reference/github.md#hub-classes-access) |
 
 Each repository then declares its own triggers, containers, policies, and agents in `.factory/infra.ts`. See [Declaring Outposts](./outposts.md).
 

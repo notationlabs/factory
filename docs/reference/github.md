@@ -77,7 +77,7 @@ new github.Access("access", {
 
 Each role has three fields:
 
-- `who` takes the same author sets as a trigger's `from`. See [Author sets](#author-sets-from). `collaborators()` matches people with write access to the repo that the request is about.
+- `who` takes the same author sets as a trigger's `from`. See [Author sets](#outpost-classes-and-selectors-author-sets-from). `collaborators()` matches people with write access to the repo that the request is about.
 - `can` lists permissions from the table below.
 - `repos` takes the same `{ owner, repo? }` patterns as `CodeHost`'s `allow`. Without `repos`, the role covers every repo that the hub serves.
 

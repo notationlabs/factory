@@ -75,7 +75,7 @@ Reads `gh variable get FACTORY_STATUS --repo <repo>` and prints the latest deplo
 
 ## `factory container`
 
-Run `factory container` commands inside an outpost repository, or anywhere with `--repo`. Each call uses the admin session, and the routes are described in [Container Access](../internals/container-access.md).
+Run `factory container` commands inside an outpost repository, or anywhere with `--repo`. Each call uses the admin session.
 
 ### `factory container ssh`
 

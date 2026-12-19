@@ -201,6 +201,8 @@ If a container fails during a run, the work up to the last save is kept. The nex
 └── bin/                                 # Token-reading CLI wrappers such as gh, ephemeral
 ```
 
+::table{stack=false}
+
 | Data | Persists across sleep |
 | :--- | :--- |
 | Branch and scratch worktree git bundles | Yes, committed on top of `HEAD` excluding gitignored files and `origin` commits |
@@ -209,5 +211,7 @@ If a container fails during a run, the work up to the last save is kept. The nex
 | Bare repository clones | No, re-cloned and fetched from `origin` on container wake |
 | Gitignored untracked files | No, directories such as `node_modules` are excluded from the git bundle |
 | Startup files, tokens, and wrappers | No, rewritten from `.factory/` and fresh router tokens on each run |
+
+::
 
 If you rely on dependencies such as `node_modules`, have the agent run install commands or check whether dependencies are present when resuming after a sleep. Next, see [Agents](./agents.md) to configure runtimes, prompts, and per-agent isolation.

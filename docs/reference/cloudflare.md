@@ -104,9 +104,13 @@ The id is the service's name, which must pass `isServiceName`. The constructor t
 
 ## Environment variables
 
+::table{stack=false}
+
 | Variable | Required by |
 | :--- | :--- |
 | `CLOUDFLARE_ACCOUNT_ID` | `Deployer` when `accountId` option is omitted |
 | `CLOUDFLARE_API_TOKEN` | Artifacts namespace and outpost Worker cleanup |
+
+::
 
 `CLOUDFLARE_API_TOKEN` requires `Artifacts Edit`, `Workers Scripts Edit`, and `Containers Edit` permissions.

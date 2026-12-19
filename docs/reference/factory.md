@@ -132,6 +132,8 @@ Exports marked hub-only below are omitted when `@notation/factory` resolves unde
 
 Runs the container HTTP server exposing `POST /runs`, returning `202`, and `GET /status`, returning `{ active }`. Honors optional environment variables:
 
+::table{stack=false}
+
 | Environment variable | Default |
 | :--- | :--- |
 | `FACTORY_RUNNER_PORT` | `8080` |
@@ -141,5 +143,7 @@ Runs the container HTTP server exposing `POST /runs`, returning `202`, and `GET 
 | `FACTORY_TOKEN_REFRESH_MS` | `1800000` |
 | `FACTORY_PROGRESS_INTERVAL_MS` | `10000` |
 | `FACTORY_CLOCK_INTERVAL_MS` | `60000` |
+
+::
 
 Millisecond intervals default to 30 minutes for token refresh, 10 seconds for progress updates, and 60 seconds for clock updates.

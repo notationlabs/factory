@@ -2,6 +2,20 @@
 
 Notation Factory runs coding agents in remote containers triggered by events in your GitHub repositories. Declare your organization's shared hub once, then connect individual repositories as outposts with their own containers, agent profiles, and permissions.
 
+- :yes Starts an agent from a GitHub issue, or from a comment that mentions it
+- :yes Works on each issue in its own branch and git worktree
+- :yes Posts progress and the agent's reply on the issue
+- :yes Gives each agent a GitHub token with only the permissions you grant
+
+::facts
+
+- Version: :version
+- Licence: MIT
+- Hub runs on: [Cloudflare](./cloudflare.md)
+- Source: [GitHub](https://github.com/notationlabs/factory)
+
+::
+
 ## The hub
 
 An organization deploys one shared hub in `factory.infra.ts` alongside its Notation project config:
@@ -112,16 +126,20 @@ When a collaborator comments `@claude` on an issue, Factory checks out the named
 
 Deploy the hub with `factory infra up`, then run `factory repo install` inside each repository you want to serve. Once subscribed, pushing updates under `.factory/` on the default branch rebuilds and updates that repository's outpost automatically. See [Quickstart](./quickstart.md).
 
-## Supported packages
+## Supported tools
 
-Factory separates the CLI, core contracts, hub provider, GitHub integration, and agent runtimes into dedicated packages:
+Each tool has its own package. [Installation](./installation.md#package-summary) lists which ones the hub and the outposts need.
 
-| Package | Role |
-| :--- | :--- |
-| `@notation/factory` | Core outpost resources, secret declarations, and plugin contracts |
-| `@notation/factory-cli` | The `factory` command-line tool for hubs and repositories |
-| `@notation/factory-cloudflare` | Hub router, deployer, vault, and container hosting on Cloudflare |
-| `@notation/factory-github` | GitHub App connections, issue triggers, code host, and policies |
-| `@notation/factory-claude` | Claude Code account, runtime installer, and agent config |
-| `@notation/factory-cursor` | Cursor Agent account, runtime installer, and agent config |
-| `@notation/factory-droid` | Droid account, runtime installer, and agent config |
+::table{open stack}
+
+| Tool | Package | Used for |
+| :--- | :--- | :--- |
+| :logo{name=github} [GitHub](../reference/github.md) | `@notation/factory-github` | Triggers, replies and repository tokens |
+| :logo{name=claude} [Claude Code](../reference/claude.md) | `@notation/factory-claude` | Coding agent |
+| :logo{name=cursor} [Cursor](../reference/cursor.md) | `@notation/factory-cursor` | Coding agent |
+| :logo{src="../logos/droid.svg"} [Droid](../reference/droid.md) | `@notation/factory-droid` | Coding agent |
+| :logo{name=cloudflare} [Cloudflare](./cloudflare.md) | `@notation/factory-cloudflare` | The hub and its containers |
+
+::
+
+`@notation/factory` has the core resources, and `@notation/factory-cli` has the `factory` command.

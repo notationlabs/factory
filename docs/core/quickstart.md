@@ -152,6 +152,24 @@ git add .factory && git commit -m "Add Factory outpost" && git push
 
 ## 3. Subscribe the repository
 
+Before you subscribe, check that:
+
+::box{green}
+
+- [ ] `.factory/config.ts` has the App ID that `factory infra up` printed, not `123456`
+
+  :tint[The ID is also on the App's settings page on GitHub.]
+
+- [ ] GitHub shows `.factory/infra.ts` on the default branch of `acme/webapp`
+
+  :tint[If not, push the commit above.]
+
+- [ ] `acme/webapp` belongs to the owner of the App, `acme`
+
+  :tint[If not, make the App public under **Advanced** on its settings page.]
+
+::
+
 From the root of `acme/webapp`, run `factory repo install`:
 
 ```bash [Terminal]

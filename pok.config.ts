@@ -24,6 +24,7 @@ export default defineConfig({
         published("github"),
         published("slack"),
         published("claude"),
+        published("codex"),
         published("cursor"),
         published("droid"),
         published("railway"),

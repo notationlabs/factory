@@ -57,7 +57,7 @@ While streaming CLI output, `replies` throttles `POST /relay` edits to every 10 
 
 Each update passes the router-signed `ReplyMessage` ID so progress overwrites the same comment throughout the run.
 
-The final relay carries a `report`: the runtime's name, the runtime's session ID, the model that the CLI reported, the worktree's `HEAD` commit, the run's duration, and the `stats` that the runtime's `parse` returned. The router records the session ID and builds the reply footer from the report. A skipped run's note carries no report.
+The final relay carries a `report`: the runtime's name, the runtime's session ID, the model and effort that the CLI reported, the worktree's `HEAD` commit, the run's duration, and the `stats` that the runtime's `parse` returned. The router records the session ID and builds the reply footer from the report. A skipped run's note carries no report.
 
 If the final relay fails with a network error or a 5xx status, the runner tries it again after 10 seconds, doubling the wait each time, up to 5 times in total (`FINISH_ATTEMPTS`). If it still fails, or the router refuses it because the run is lost, the runner saves the session again with the `seen` hashes from before the run. The next run then gets the run's messages again.
 

@@ -738,9 +738,8 @@ const sessionRecord = async (store: RouterStore, ticket: ReplyTicket, report: Ru
 };
 
 /**
- * The footer of a run's last reply. The agent's model and effort come from
- * the outpost config as it is now, and its mention from the selector of the
- * run's trigger.
+ * The footer of a run's last reply. The router uses the current outpost
+ * config for settings the CLI omitted and the trigger selector for the mention.
  */
 const footerOf = async (
   store: RouterStore,

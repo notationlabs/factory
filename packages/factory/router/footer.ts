@@ -80,7 +80,7 @@ export const replyFooter = ({ session, agent, mention, report = {}, resume, ssh 
   const rows: [string, string | undefined][] = [
     ["Harness", runtime && `${runtime}${version ? ` ${version}` : ""}`],
     ["Model", plain(report.model) ?? plain(agent?.model)],
-    ["Effort", capitalized(plain(agent?.effort))],
+    ["Effort", capitalized(plain(report.effort) ?? plain(agent?.effort))],
     ["Worktree", branch !== undefined ? plain(branch) : "scratch"],
     ["Commit", commit?.slice(0, 7)],
     [

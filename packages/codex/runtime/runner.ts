@@ -1,9 +1,12 @@
-import { glob } from "node:fs/promises";
+import { glob, open } from "node:fs/promises";
+import { join } from "node:path";
 import type { AgentEntry, RuntimeRunner } from "@notation/factory";
 
 type Event = {
   type: string;
   thread_id?: string;
+  timestamp?: string;
+  payload?: { model?: string; effort?: string };
   item?: { type: string; text?: string; phase?: string; command?: string; tool?: string; arguments?: unknown };
   error?: { message?: string };
 };
@@ -28,6 +31,14 @@ const options = (agent: AgentEntry) => {
   return args;
 };
 
+const transcriptPaths = async (dir: string, id: string) => {
+  const paths: string[] = [];
+  for await (const path of glob("????/??/??/rollout-*.jsonl", { cwd: dir })) {
+    if (path.endsWith(`-${id}.jsonl`)) paths.push(path);
+  }
+  return paths;
+};
+
 const codex: RuntimeRunner = {
   command: "codex",
   name: "Codex",
@@ -49,12 +60,30 @@ const codex: RuntimeRunner = {
     },
   },
   transcripts: "sessions",
-  transcriptPaths: async (dir, id) => {
-    const paths: string[] = [];
-    for await (const path of glob("????/??/??/rollout-*.jsonl", { cwd: dir })) {
-      if (path.endsWith(`-${id}.jsonl`)) paths.push(path);
+  transcriptPaths,
+  transcriptSettings: async (dir, id, startedAt) => {
+    let settings: { model: string; effort?: string } | undefined;
+    let latest = startedAt;
+    for (const path of await transcriptPaths(dir, id)) {
+      const file = await open(join(dir, path));
+      try {
+        for await (const line of file.readLines()) {
+          if (!line.includes('"turn_context"')) continue;
+          const event = readEvent(line);
+          if (event?.type !== "turn_context" || !event.timestamp) continue;
+          // Resumed sessions include earlier turns, even when this run failed before choosing a model.
+          const time = Date.parse(event.timestamp);
+          if (!Number.isFinite(time) || time < latest) continue;
+          const { model, effort } = event.payload ?? {};
+          if (typeof model !== "string" || !model) continue;
+          latest = time;
+          settings = { model, ...(typeof effort === "string" && { effort }) };
+        }
+      } finally {
+        await file.close();
+      }
     }
-    return paths;
+    return settings;
   },
   args: async ({ agent }) => ["exec", "--json", ...options(agent)],
   interactive: (id, agent) => ({

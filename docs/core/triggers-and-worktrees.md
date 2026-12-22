@@ -143,7 +143,7 @@ The router adds a footer to the end of each run's final reply. The footer is a c
 
 - **Agent** is the trigger's mention, or the agent's ID.
 - **Harness** is the runtime's name and version.
-- **Model** is the model that the CLI reported, or the agent's `model`. **Effort** is the agent's `effort`.
+- **Model** and **Effort** show the settings the CLI reported. For each setting the CLI omits, Factory uses the value from the agent config if set.
 - **Worktree** is the branch, or `scratch`. **Commit** is the commit that the worktree is at when the run ends.
 - **Context** and **Run** come from the runtime's CLI. The footer leaves out a row that the runtime doesn't report. See each runtime's reference page for what it reports.
 - **Container** and **Instance** name the container and its instance, as `worktree:<branch>` or `scratch:<conversation>`.

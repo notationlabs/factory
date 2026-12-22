@@ -6,7 +6,7 @@ allowBuilds:
   sharp: false
   # The docs framework ships no dist/; its prepare script builds it after clone.
   # pnpm only matches the full locked specifier, so update the commit here when the lockfile pin moves.
-  "@notation/docs@git+ssh://git@github.com/djgrant/docs.git#9b19b945c04aa81df20208c21e9cd975394a09a4&path:/packages/docs": true
+  "@notation/docs@git+ssh://git@github.com/djgrant/docs.git#43c185f173a6988e623d23a31bd7c9e57dfea630&path:/packages/docs": true
 minimumReleaseAgeExclude:
   - '@notation/*'
   - '@pokit/*'

@@ -151,7 +151,7 @@ file="$dir/rollout-2026-12-22T10-00-00-thread1.jsonl"
 case "$*" in
   *resume*) test -s "$file" ;;
 esac
-echo event >> "$file"
+node -p 'JSON.stringify({ timestamp: new Date(), type: "turn_context", payload: { model: "selected", effort: "high" } })' >> "$file"
 echo '{"type":"thread.started","thread_id":"thread1"}'
 echo '{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"done"}}'
 echo '{"type":"turn.completed"}'
@@ -592,7 +592,10 @@ test("a Codex follow-up restores the dated transcript and resumes the same threa
   rmSync(home, { recursive: true });
   rmSync(join(data, "sessions", "github-acme-api-303", "assistant.json"));
   await send("carry on");
-  assert.equal((await nextReply()).text, "done");
+  const reply = await nextReply();
+  assert.equal(reply.text, "done");
+  assert.equal(reply.report?.model, "selected");
+  assert.equal(reply.report?.effort, "high");
   assert.match(lastCall()[2]!, /resume thread1$/);
   const connect = (lease: string, seed: string) => attach({
     lease,

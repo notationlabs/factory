@@ -93,3 +93,9 @@ test("the footer's text outside code spans can't mention anyone or make a link",
   assert.match(footer, /\| Harness \| team x\(https:\/\/evil\.test\) v1 \|/);
   assert.match(footer, /\| Model \| m \|/);
 });
+
+test("the footer shows the CLI's model and effort when the agent leaves both unset", () => {
+  const footer = replyFooter({ session, agent: { runtime: "codex" }, report: { model: "selected", effort: "high" } });
+  assert.ok(footer?.includes("| Model | selected |"));
+  assert.ok(footer?.includes("| Effort | High |"));
+});

@@ -58,6 +58,7 @@ export type RunReport = {
   runtime?: string;
   sessionId?: string;
   model?: string;
+  effort?: string;
   commit?: string;
   ms?: number;
   stats?: RunStats;

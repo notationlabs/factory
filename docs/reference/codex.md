@@ -67,4 +67,6 @@ The runtime installs the full Linux CLI package in `/opt/codex` and links `/usr/
 
 ## Runs and follow-ups
 
+Factory reads the model and reasoning effort from the latest `turn_context` entry for the current run. The final reply shows these settings even when you let the CLI choose them. Codex omits the model from its progress events, so it only appears in the final footer.
+
 Factory passes `--dangerously-bypass-approvals-and-sandbox` to both `codex exec --json` and `codex resume`. The container provides isolation. Codex can write to the bare Git clone outside the worktree, push commits and run `gh` without prompting. Only let trusted users trigger runs. Codex sends commentary to the progress comment and the completed answer to the thread. Later mentions resume the thread by ID. Use [`factory container resume`](./cli.md#factory-container-resume) to open it interactively.

@@ -81,6 +81,8 @@ export type RuntimeRunner = {
   transcripts: string;
   /** Returns paths relative to the transcript directory for CLIs that group sessions by date. */
   transcriptPaths?(dir: string, sessionId: string): Promise<string[]>;
+  /** Reads the model and effort for this run from the session transcript. startedAt is in Unix milliseconds. */
+  transcriptSettings?(dir: string, sessionId: string, startedAt: number): Promise<{ model: string; effort?: string } | undefined>;
   /** A vault secret the CLI refreshes in a file relative to its config directory. */
   credential?: { env: string; file: string; valid(value: string): boolean };
   /** The CLI's arguments for a run. */

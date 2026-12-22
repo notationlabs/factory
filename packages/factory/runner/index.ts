@@ -1477,6 +1477,7 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
     const stopSaving = saves.during();
     try {
       const credential = await openCredential(adapter, configDir, process.env, { signal: lost, progress });
+      const startedAt = Date.now();
       const result = await runAgent(
         adapter,
         run,
@@ -1496,6 +1497,17 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
       if (result.error) credential?.signal.throwIfAborted();
       sessionId = result.sessionId ?? sessionId;
       if (result.stats) report.stats = result.stats;
+      if (sessionId && adapter.transcriptSettings) {
+        try {
+          const settings = await adapter.transcriptSettings(transcripts, sessionId, startedAt);
+          if (settings) {
+            report.model = settings.model;
+            report.effort = settings.effort;
+          }
+        } catch (error) {
+          log({ run: run.id, state: "reading transcript settings failed", error: message(error) });
+        }
+      }
       // A lost run's session keeps the messages it had seen before the run, so the restarted run gets them again.
       if (!lost.aborted) {
         read.before = sessionSeen;

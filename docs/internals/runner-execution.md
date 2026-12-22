@@ -26,6 +26,20 @@ Before launching the agent CLI, `writeTokens` atomically writes each policy toke
 
 While the agent runs up to the 2-hour `RUN_TIMEOUT_MS` limit, a 30-minute timer posts `TokenTicket` requests to `/tokens` and rotates those token files before GitHub's 1-hour expiry.
 
+## Account credentials
+
+When a runtime declares `credential`, the runner asks the Cloudflare deployer for a lease through `POST http://runner.factory/credential`. The deployer uses an `AccountCredential` Durable Object per account secret name. It compares the digest of the container’s secret with the current vault value on each request. Replacing the secret invalidates the old lease and starts a new login on the next acquisition.
+
+If the account is busy or the hub is temporarily unavailable, a headless run posts a progress message and retries for up to two hours. An interactive request returns HTTP 409 immediately for a busy account and makes up to three attempts for a temporary failure. The runner stops immediately on HTTP 403 or 410.
+
+The runner reuses the lease ID on each attempt so it can recover a grant whose response was lost. If it gives up without knowing whether the hub granted the lease, it asks the hub to release that ID.
+
+The runner writes the login under the agent’s config directory with mode `0600`. It renews the lease every 20 seconds and sends any refreshed login. If the CLI is still writing the file, the runner renews without sending it and checks again on the next renewal. The hub stores the login separately from worktree and session archives.
+
+HTTP 403 or 410 stops the CLI immediately. For temporary failures the runner retries while another request can finish within 75 seconds of the last successful lease request. After 90 seconds, another container can take over. Until that happens, the hub still accepts a refresh from the previous owner.
+
+On exit the runner tries up to three times to release the account. If the hub stays unavailable, the runner posts the agent’s answer with a warning and keeps any unsaved refresh in the agent’s config directory. Before the next run there, the runner retries the upload under the original lease. If another container has taken over, the hub rejects that upload. Losing the instance before a refresh reaches the hub can require a [new login](../reference/codex.md#login-refresh-and-replacement).
+
 ## Prompt construction and injection defense
 
 When a run leaves the queue, `readThread` fetches the full thread live from `POST /messages`. If the router can't be reached or answers with a 5xx status, the runner waits 5 seconds and asks again, up to 3 times in all. The router's own requests to GitHub are retried as well, so a brief failure between Cloudflare and GitHub doesn't fail the run.

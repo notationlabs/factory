@@ -1,5 +1,6 @@
 import { Container, Trigger } from "@notation/factory";
 import * as claude from "@notation/factory-claude";
+import * as codex from "@notation/factory-codex";
 import * as cursor from "@notation/factory-cursor";
 import * as droid from "@notation/factory-droid";
 import * as github from "@notation/factory-github";
@@ -12,7 +13,7 @@ const code = new github.Policy("code", {
 
 const dev = new Container("dev", {
   image: "./Dockerfile",
-  runtimes: [claude.runtime, cursor.runtime, droid.runtime],
+  runtimes: [claude.runtime, codex.runtime, cursor.runtime, droid.runtime],
   policies: [code],
 });
 
@@ -30,7 +31,11 @@ const cursorCoder = new cursor.Agent("cursor-coder", {
   model: "grok-4.7-medium-fast",
 });
 
-const agents = { claude: claudeCoder, droid: droidCoder, cursor: cursorCoder };
+const codexCoder = new codex.Agent("codex-coder", {
+  effort: "medium",
+});
+
+const agents = { claude: claudeCoder, codex: codexCoder, droid: droidCoder, cursor: cursorCoder };
 
 for (const [name, agent] of Object.entries(agents)) {
   const mention = `@${name}`;

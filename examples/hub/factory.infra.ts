@@ -1,5 +1,6 @@
 import * as claude from "@notation/factory-claude";
 import * as cloudflare from "@notation/factory-cloudflare";
+import * as codex from "@notation/factory-codex";
 import * as droid from "@notation/factory-droid";
 import * as github from "@notation/factory-github";
 import { sqlite } from "@notation/core/config";
@@ -33,6 +34,17 @@ const claudeAccount = new claude.Account("claude", {
   }),
 });
 
+const codexAuth = new sources.Env("codex-auth", {
+  config: { key: "CODEX_AUTH_JSON", track: "scrypt" },
+});
+
+const codexAccount = new codex.Account("codex", {
+  auth: vault.secret({
+    id: "codex-auth",
+    value: codexAuth.credentials.value,
+  }),
+});
+
 const droidKey = new sources.Env("factory-api-key", {
   config: { key: "FACTORY_API_KEY", track: "scrypt" },
 });
@@ -50,6 +62,6 @@ new cloudflare.Deployer("deployer", {
   // For this test hub only. In production, pass the name and token of a remote
   // state store.
   state: sqlite(),
-  accounts: [claudeAccount, droidAccount],
+  accounts: [claudeAccount, codexAccount, droidAccount],
   regions: ["WEUR"],
 });

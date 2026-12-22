@@ -61,6 +61,10 @@ Runs `claude -p --output-format stream-json --verbose --dangerously-skip-permiss
 
 When `CLAUDE_CODE_OAUTH_TOKEN` is bound on the container, Factory exports it through `CLAUDE_ENV_FILE` so subcommands launched by the agent remain authenticated. See [Claude reference](../reference/claude.md) for account setup.
 
+### `codex.Agent`
+
+Use `new codex.Agent("codex-coder", { effort: "medium" })` with `codex.runtime`. You can specify a model, reasoning effort, system prompt and files. [Register the ChatGPT login](../reference/codex.md#register-the-account) in the hub’s vault.
+
 ### `cursor.Agent`
 
 Runs `agent -p --output-format stream-json --force --trust --sandbox disabled --disable-auto-update`:
@@ -107,6 +111,7 @@ Factory isolates each agent's runtime configuration directory under `/data/agent
 | Runtime | Isolated directory and environment variable |
 | :--- | :--- |
 | `claude` | `/data/agents/<agent>/.claude` via `CLAUDE_CONFIG_DIR` |
+| `codex` | `/data/agents/<agent>/.codex` via `CODEX_HOME` |
 | `cursor` | `/data/agents/<agent>/.cursor` via `CURSOR_CONFIG_DIR` |
 | `droid` | `/data/agents/<agent>/.factory` via `FACTORY_HOME_OVERRIDE` |
 
@@ -118,7 +123,7 @@ Both `Container` and `Agent` accept a `files` map targeting paths under `~/`. Be
 
 | Target path | Destination on disk |
 | :--- | :--- |
-| Runtime config paths | Written to `/data/agents/<agent>/<configDir>/` for `.claude`, `.cursor`, or `.factory` |
+| Runtime config paths | Written to `/data/agents/<agent>/<configDir>/` for `.claude`, `.codex`, `.cursor`, or `.factory` |
 | Claude home config | `~/.claude.json` redirects to `/data/agents/<agent>/.claude/.claude.json` |
 | All other home paths | Written to `/data/home/` and shared across all agents in the container |
 

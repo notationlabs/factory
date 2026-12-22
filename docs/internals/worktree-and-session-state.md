@@ -62,6 +62,7 @@ Runtimes that support relocating their configuration directory isolate state per
 | Runtime | Config environment variable |
 | :--- | :--- |
 | `claude` | `CLAUDE_CONFIG_DIR` |
+| `codex` | `CODEX_HOME` |
 | `cursor` | `CURSOR_CONFIG_DIR` |
 | `droid` | `FACTORY_HOME_OVERRIDE` |
 

@@ -1,3 +1,4 @@
+import type { CredentialRequest, CredentialResult } from "./credentials.ts";
 import type { ShellRefusal } from "@notation/factory";
 import type { Attach, AttachResult, Run } from "@notation/factory/router";
 
@@ -11,6 +12,7 @@ export type DeployerService = {
   credentials(runtimes: string[], repo: string): Promise<Record<string, string>>;
   /** The source of the hub's runner module at `path`, such as `runtimes/claude.ts`, or null if it has none. */
   runnerModule(path: string): Promise<string | null>;
+  credential(request: CredentialRequest): Promise<CredentialResult>;
   getState(container: string, key: string): Promise<ReadableStream | null>;
   /** Stores `length` bytes of `body`. */
   putState(container: string, key: string, body: ReadableStream | null, length: number): Promise<void>;

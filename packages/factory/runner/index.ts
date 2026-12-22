@@ -947,7 +947,8 @@ const ACCOUNT_RETRY_MS = Number(process.env.FACTORY_ACCOUNT_RETRY_MS ?? 2000);
 // Stop the CLI before the hub's 90-second lease allows another container to take over.
 const ACCOUNT_DEADLINE_MS = 75_000;
 
-class AccountLeaseLost extends Error {}
+class AccountRequestRejected extends Error {}
+class AccountLeaseLost extends AccountRequestRejected {}
 
 /** Only the container holding the account lease can run the CLI and save its refreshed login. */
 const openCredential = async (
@@ -969,13 +970,17 @@ const openCredential = async (
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name, version, lease: owner, action, value }),
-      signal: AbortSignal.timeout(ACCOUNT_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(action === "acquire" && !run ? 3000 : ACCOUNT_REQUEST_TIMEOUT_MS),
     });
     if (response.status === 409 && action === "acquire") return undefined;
     if (response.status === 403 || response.status === 410) {
       throw new AccountLeaseLost(`The hub refused the ${adapter.name} account lease (HTTP ${response.status}).`);
     }
-    if (!response.ok) throw new Error(`The hub couldn't ${action} the ${adapter.name} account lease (HTTP ${response.status}).`);
+    if (!response.ok) {
+      const text = `The hub couldn't ${action} the ${adapter.name} account lease (HTTP ${response.status}).`;
+      if (response.status < 500 && response.status !== 408 && response.status !== 429) throw new AccountRequestRejected(text);
+      throw new Error(text);
+    }
     return response.text();
   };
 
@@ -1007,20 +1012,42 @@ const openCredential = async (
     await rm(pendingPath, { force: true });
   }
 
-  const started = Date.now();
-  let acquiredAt = started;
-  let saved = await request("acquire");
-  if (saved === undefined) {
-    if (!run) throw new Refusal(409, `Another session is using the ${adapter.name} account.`);
-    run.progress.message(`Waiting for another session to release the ${adapter.name} account.`);
-    while (saved === undefined) {
-      if (Date.now() - started >= RUN_TIMEOUT_MS) throw new Error(`Timed out waiting for the ${adapter.name} account.`);
-      await delay(ACCOUNT_RETRY_MS, undefined, { signal: run.signal });
-      acquiredAt = Date.now();
-      saved = await request("acquire");
+  const acquire = async () => {
+    const deadline = Date.now() + RUN_TIMEOUT_MS;
+    let uncertain = false;
+    try {
+      for (let attempt = 1; ; attempt++) {
+        run?.signal.throwIfAborted();
+        const acquiredAt = Date.now();
+        if (acquiredAt >= deadline) throw new Error(`Timed out waiting for the ${adapter.name} account.`);
+        let saved: string | undefined;
+        try {
+          saved = await request("acquire");
+          uncertain = false;
+        } catch (error) {
+          if (error instanceof AccountRequestRejected) throw error;
+          // A lost response can hide a grant. Retry with the same lease so the hub recognizes its owner.
+          uncertain = true;
+          if (!run && attempt >= 3) throw error;
+        }
+        if (saved !== undefined) {
+          if (attempt > 1) run?.progress.message(`The ${adapter.name} account is available. Starting the run.`);
+          return { saved, acquiredAt };
+        }
+        if (!run && !uncertain) throw new Refusal(409, `Another session is using the ${adapter.name} account.`);
+        if (attempt === 1) {
+          run?.progress.message(uncertain
+            ? `Waiting for the hub to grant access to the ${adapter.name} account.`
+            : `Waiting for another session to release the ${adapter.name} account.`);
+        }
+        await delay(run ? ACCOUNT_RETRY_MS : 250, undefined, { signal: run?.signal });
+      }
+    } catch (error) {
+      if (uncertain && !(error instanceof AccountLeaseLost)) await request("release").catch(() => {});
+      throw error;
     }
-    run.progress.message(`The ${adapter.name} account is available. Starting the run.`);
-  }
+  };
+  let { saved, acquiredAt } = await acquire();
 
   const temporary = `${path}.${lease}`;
   try {

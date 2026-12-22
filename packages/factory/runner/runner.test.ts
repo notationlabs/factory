@@ -126,7 +126,7 @@ echo "{\\"type\\":\\"result\\",\\"result\\":\\"done\\",\\"session_id\\":\\"$sess
 const login = (token: string) => JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: "test", refresh_token: token } });
 const authStore = new Map();
 const accountRequests: CredentialRequest[] = [];
-const accountFailures: Record<CredentialRequest["action"], number[]> = { acquire: [], renew: [], release: [] };
+const accountFailures: Record<CredentialRequest["action"], (number | "disconnect")[]> = { acquire: [], renew: [], release: [] };
 
 const FAKE_CODEX = `#!/bin/sh
 set -e
@@ -341,7 +341,7 @@ before(async () => {
         const body: CredentialRequest = JSON.parse(Buffer.concat(chunks).toString());
         accountRequests.push(body);
         const failure = accountFailures[body.action].shift();
-        if (failure) {
+        if (typeof failure === "number") {
           response.statusCode = failure;
           return response.end();
         }
@@ -349,6 +349,7 @@ before(async () => {
           get: async (key) => authStore.get(key),
           put: async (key, value) => { authStore.set(key, value); },
         }, login("original"), body);
+        if (failure === "disconnect") return response.destroy();
         response.statusCode = status;
         return response.end(value);
       }
@@ -621,15 +622,50 @@ const sendAccountRun = (issue: number, body: string) => {
   }));
 };
 
-test("a waiting run explains the delay and starts once the account is free", async () => {
+for (const { failures, notice, issue } of [
+  { failures: [409, 503], notice: /Waiting for another session to release the Codex account/, issue: 304 },
+  { failures: ["disconnect"], notice: /Waiting for the hub to grant access to the Codex account/, issue: 309 },
+] as const) {
+  test(`a run retries with the same lease after ${failures.join(" then ")}`, async () => {
+    authStore.clear();
+    accountRequests.length = 0;
+    accountFailures.acquire = [...failures];
+    await sendAccountRun(issue, "wait for account");
+    assert.match((await nextReply()).text, notice);
+    const started = await nextReply();
+    const final = started.done ? started : await nextReply();
+    assert.equal(final.text, "done");
+    const attempts = accountRequests.filter((r) => r.action === "acquire");
+    assert.equal(attempts.length, failures.length + 1);
+    assert.equal(new Set(accountRequests.map((r) => r.lease)).size, 1);
+    assert.equal(authStore.get("credential").owner, undefined);
+  });
+}
+
+test("a refused account fails immediately without polling", async () => {
   authStore.clear();
-  accountFailures.acquire = [409, 409];
-  await sendAccountRun(304, "wait for account");
-  assert.match((await nextReply()).text, /Waiting for another session to release the Codex account/);
-  const started = await nextReply();
-  const final = started.done ? started : await nextReply();
-  assert.equal(final.text, "done");
-  assert.equal(accountFailures.acquire.length, 0);
+  accountRequests.length = 0;
+  accountFailures.acquire = [403];
+  await sendAccountRun(310, "refused");
+  assert.match((await nextReply()).text, /The run failed: .*HTTP 403/);
+  assert.deepEqual(accountRequests.map((r) => r.action), ["acquire"]);
+});
+
+test("interactive resume releases a grant after exhausting retries even if the first response was lost", async () => {
+  authStore.clear();
+  accountRequests.length = 0;
+  accountFailures.acquire = ["disconnect", 503, 503];
+  const response = await attach({
+    lease: "retry-login",
+    env: { CODEX_AUTH_JSON: login("original") },
+    worktree: { branch: "issue-1" },
+    session: { conversation: "github:acme/api#311", agent: { id: "assistant", runtime: "codex" }, runtimeSession: "thread1" },
+  });
+  assert.equal(response.status, 500);
+  assert.match(await response.text(), /HTTP 503/);
+  assert.deepEqual(accountRequests.map((r) => r.action), ["acquire", "acquire", "acquire", "release"]);
+  assert.equal(new Set(accountRequests.map((r) => r.lease)).size, 1);
+  assert.equal(authStore.get("credential").owner, undefined);
 });
 
 test("a temporary release failure retries without adding a warning to the answer", async () => {

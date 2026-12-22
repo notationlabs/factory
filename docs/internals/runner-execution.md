@@ -26,6 +26,14 @@ Before launching the agent CLI, `writeTokens` atomically writes each policy toke
 
 While the agent runs up to the 2-hour `RUN_TIMEOUT_MS` limit, a 30-minute timer posts `TokenTicket` requests to `/tokens` and rotates those token files before GitHub's 1-hour expiry.
 
+## Account credentials
+
+When a runtime declares `credential`, the runner asks the Cloudflare deployer for a lease through `POST http://runner.factory/credential`. The deployer uses an `AccountCredential` Durable Object per account secret name. It compares the digest of the container’s secret with the current vault value on each request. Replacing the secret invalidates the old lease and starts a new login on the next acquisition.
+
+The runner writes the current login under the agent’s config directory with mode `0600`. Every 20 seconds it renews the lease and sends any refreshed file to the hub. It saves again on exit and removes the local file. The Durable Object stores the refreshed login separately from worktree and session archives.
+
+A headless run waits for the previous holder to release the account. An interactive request gets HTTP 409 if the account is busy. If renewal fails, the runner stops the CLI. If the container disappears, the lease expires after 90 seconds. A crash before a refresh reaches the hub can require a [new login](../reference/codex.md#login-refresh-and-replacement).
+
 ## Prompt construction and injection defense
 
 When a run leaves the queue, `readThread` fetches the full thread live from `POST /messages`. If the router can't be reached or answers with a 5xx status, the runner waits 5 seconds and asks again, up to 3 times in all. The router's own requests to GitHub are retried as well, so a brief failure between Cloudflare and GitHub doesn't fail the run.

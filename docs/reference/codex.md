@@ -1,30 +1,52 @@
 # `@notation/factory-codex`
 
-Run Codex CLI with a ChatGPT subscription. The hub installs Codex in the container image. An operator signs in directly on each running instance.
+Run Codex CLI with a ChatGPT subscription. Register the login once in the hub's vault. Factory supplies it to containers that list `codex.runtime`.
 
-## Register the runtime
+## Register the account
 
-Install `@notation/factory-codex` in the hub and add the account to the deployer's `accounts` array.
+Create a dedicated login on the machine you deploy the hub from. Use a private directory outside the repository. Keep this profile for Factory so another CLI session cannot refresh the same login.
+
+```bash [Terminal]
+login_dir="$HOME/.factory-codex-login"
+mkdir -p -m 700 "$login_dir"
+CODEX_HOME="$login_dir" codex login -c 'cli_auth_credentials_store="file"'
+export CODEX_AUTH_JSON="$(cat "$login_dir/auth.json")"
+```
+
+Choose ChatGPT when prompted. Treat the entire file as a secret. Keep it out of version control, logs, and outpost files.
+
+Install `@notation/factory-codex` in the hub. Add the account to the deployer's `accounts` array and deploy the hub with `CODEX_AUTH_JSON` set.
 
 ```ts [factory.infra.ts]
 import * as codex from "@notation/factory-codex";
+import { sources } from "@notation/std/resources";
 
-const codexAccount = new codex.Account("codex");
+const codexAuth = new sources.Env("codex-auth", {
+  config: { key: "CODEX_AUTH_JSON", track: "scrypt" },
+});
+
+const codexAccount = new codex.Account("codex", {
+  auth: vault.secret({
+    id: "codex-auth",
+    value: codexAuth.credentials.value,
+  }),
+});
 ```
-
-The account registers the installer and runner without sending credentials to the hub.
 
 ## Configure the outpost
 
+Add `codex.runtime` to the container that runs the agent. For example, to share a container with Claude Code, include both runtimes.
+
 ```ts [.factory/infra.ts]
 import { Container } from "@notation/factory";
+import * as claude from "@notation/factory-claude";
 import * as codex from "@notation/factory-codex";
 
-const container = new Container("codex", { runtimes: [codex.runtime] });
+const dev = new Container("dev", { runtimes: [claude.runtime, codex.runtime] });
 const agent = new codex.Agent("codex-coder", { effort: "medium" });
 ```
 
-Use this container and agent in a [trigger](../core/triggers-and-worktrees.md). Restrict triggers to trusted collaborators. Code running as the container user can read the login file. Keep other runtimes in separate containers and review untrusted code before running it.
+Use the container and agent in a [trigger](../core/triggers-and-worktrees.md). This repository accepts `@codex` from collaborators in issues and issue comments.
 
 | Option | Effect |
 | :--- | :--- |
@@ -33,18 +55,11 @@ Use this container and agent in a [trigger](../core/triggers-and-worktrees.md). 
 | `systemPrompt` | Reads a file relative to `.factory/` and puts it before the thread messages on stdin. |
 | `files` | Maps home paths to files under `.factory/`. Factory routes `~/.codex/` to the agent's own `CODEX_HOME`. |
 
-## Sign in
+## Login refresh and replacement
 
-For this repository's issue 42, run the following command from the checkout. Replace `42` with the issue number.
+Codex refreshes its own login. The Cloudflare hub stores the refreshed file separately from transcripts so a fresh container can continue with the latest credentials. While a run or interactive session uses the account, other Codex runs on the same account wait. Close an interactive session to let queued runs proceed.
 
-```bash [Terminal]
-factory container ssh --container codex --branch issue-42 -- \
-  sh -c 'export CODEX_HOME=/data/agents/codex-coder/.codex && mkdir -p "$CODEX_HOME" && codex login --device-auth'
-```
-
-Follow the instructions in your terminal to sign in to ChatGPT. Keep the device code private. Once the command exits, mention `@codex` in the issue. If you already tried before signing in, post a new mention.
-
-Each issue runs on its own instance. Sign in again when Factory replaces an instance. Factory archives the thread's transcript under `CODEX_HOME/sessions` and leaves `auth.json` on the instance. Never commit it or put it in the outpost's `files` map. See [OpenAI's guidance on automation](https://developers.openai.com/codex/noninteractive/).
+To replace the login, create a fresh login in another private directory, update `CODEX_AUTH_JSON`, and redeploy the hub. Restart containers that still have the old environment. To revoke access, revoke the login with the provider and remove the account from the hub. See [how Factory coordinates refreshes](../internals/runner-execution.md#account-credentials).
 
 ## Runs and follow-ups
 

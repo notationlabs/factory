@@ -1,5 +1,4 @@
-import { glob, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { glob } from "node:fs/promises";
 import type { AgentEntry, RuntimeRunner } from "@notation/factory";
 
 type Event = {
@@ -21,15 +20,8 @@ const readEvent = (line: string): Event | undefined => {
 const message = (event?: Event) =>
   event?.type === "item.completed" && event.item?.type === "agent_message" ? event.item.text : undefined;
 
-const options = async (agent: AgentEntry, configDir: string) => {
-  // Keep JSON parse errors out of the thread. They can include part of a token.
-  const signedIn = await readFile(join(configDir, "auth.json"), "utf8")
-    .then((text) => JSON.parse(text)?.auth_mode === "chatgpt")
-    .catch(() => false);
-  if (!signedIn) {
-    throw new Error(`Sign in over Factory SSH with CODEX_HOME=${configDir} codex login --device-auth, then retry.`);
-  }
-  const args = ["-c", 'forced_login_method="chatgpt"'];
+const options = (agent: AgentEntry) => {
+  const args = ["-c", 'forced_login_method="chatgpt"', "-c", 'cli_auth_credentials_store="file"'];
   if (typeof agent.model === "string") args.push("--model", agent.model);
   if (typeof agent.effort === "string") args.push("-c", `model_reasoning_effort="${agent.effort}"`);
   return args;
@@ -40,6 +32,21 @@ const codex: RuntimeRunner = {
   name: "Codex",
   configDir: ".codex",
   configEnv: (dir) => ({ CODEX_HOME: dir }),
+  credential: {
+    env: "CODEX_AUTH_JSON",
+    file: "auth.json",
+    valid(value) {
+      try {
+        const auth = JSON.parse(value);
+        return auth?.auth_mode === "chatgpt" && ["access_token", "refresh_token"].every(
+          (key) => typeof auth.tokens?.[key] === "string" && auth.tokens[key].length > 0,
+        );
+      } catch {
+        // JSON parse errors can include part of a token.
+        return false;
+      }
+    },
+  },
   transcripts: "sessions",
   transcriptPaths: async (dir, id) => {
     const paths: string[] = [];
@@ -48,11 +55,11 @@ const codex: RuntimeRunner = {
     }
     return paths;
   },
-  args: async ({ agent }, { configDir }) => [
-    "exec", "--json", "--sandbox", "workspace-write", ...(await options(agent, configDir)),
+  args: async ({ agent }) => [
+    "exec", "--json", "--sandbox", "workspace-write", ...options(agent),
   ],
-  interactive: async (id, agent, { configDir }) => ({
-    argv: ["codex", "resume", id, ...(await options(agent, configDir))],
+  interactive: (id, agent) => ({
+    argv: ["codex", "resume", id, ...options(agent)],
   }),
   message: (line) => {
     const event = readEvent(line);

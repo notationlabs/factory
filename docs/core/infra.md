@@ -72,7 +72,7 @@ Each component has a distinct responsibility in the hub:
 
 Each repository then declares its own triggers, containers, policies, and agents in `.factory/infra.ts`. See [Declaring Outposts](./outposts.md).
 
-Register an `Account` on the deployer for each runtime. The hub supplies its installer, runner and any account secrets. For Codex, [sign in on the instance](../reference/codex.md#sign-in). To add support for another provider, channel, or runtime, see [Plugin Overview](../authoring/plugins.md).
+Register an `Account` on the deployer for each runtime. The hub supplies its installer, runner and any account secrets. To add support for another provider, channel, or runtime, see [Plugin Overview](../authoring/plugins.md).
 
 ## Hub configuration files
 

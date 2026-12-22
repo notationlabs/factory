@@ -63,7 +63,7 @@ When `CLAUDE_CODE_OAUTH_TOKEN` is bound on the container, Factory exports it thr
 
 ### `codex.Agent`
 
-Use `new codex.Agent("codex-coder", { effort: "medium" })` with `codex.runtime`. You can specify a model, reasoning effort, system prompt and files. [Sign in to ChatGPT](../reference/codex.md#sign-in) on the instance before triggering the agent.
+Use `new codex.Agent("codex-coder", { effort: "medium" })` with `codex.runtime`. You can specify a model, reasoning effort, system prompt and files. [Register the ChatGPT login](../reference/codex.md#register-the-account) in the hub’s vault.
 
 ### `cursor.Agent`
 

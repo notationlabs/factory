@@ -5,6 +5,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, w
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { constants, homedir, tmpdir } from "node:os";
 import { dirname, join, normalize, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { CodeHostRunner, RunStats, RuntimeRunner } from "../contracts/runner.ts";
 import type { ThreadMessage } from "../router/channel.ts";
@@ -939,6 +940,86 @@ const buildPrompt = (run: Run, messages: ThreadMessage[], seen: Seen | undefined
   return parts.join("\n\n");
 };
 
+/** Only the container holding the account lease can run the CLI and save its refreshed login. */
+const openCredential = async (
+  adapter: RuntimeRunner,
+  configDir: string,
+  env: Record<string, string | undefined>,
+  signal?: AbortSignal,
+) => {
+  const credential = adapter.credential;
+  if (!credential) return;
+  const { env: name, file, valid } = credential;
+  const seed = env[name];
+  if (!seed || !valid(seed)) throw new Error(`The hub needs a valid ${name} for ${adapter.name}.`);
+  const path = inside(configDir, file);
+  const version = createHash("sha256").update(seed).digest("hex");
+  const lease = crypto.randomUUID();
+  const request = async (action: "acquire" | "renew" | "release", value?: string) => {
+    const response = await fetch(`${MODULES_URL}/credential`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, version, lease, action, value }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (response.status === 409 && action === "acquire") return undefined;
+    if (!response.ok) throw new Error(`The hub refused the ${adapter.name} account lease (HTTP ${response.status}).`);
+    return response.text();
+  };
+
+  let saved: string | undefined;
+  while (saved === undefined) {
+    signal?.throwIfAborted();
+    saved = await request("acquire");
+    if (saved !== undefined) break;
+    if (!signal) throw new Refusal(409, `Another session is using the ${adapter.name} account.`);
+    await delay(2000, undefined, { signal });
+  }
+
+  const temporary = `${path}.${lease}`;
+  try {
+    if (!valid(saved)) throw new Error(`The stored ${adapter.name} login is invalid. Replace ${name} in the hub.`);
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFile(temporary, saved, { mode: 0o600, flag: "wx" });
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    await request("release");
+    throw error;
+  }
+
+  const lost = new AbortController();
+  const save = async (action: "renew" | "release") => {
+    const value = await readFile(path, "utf8").catch(() => "");
+    if (!valid(value)) {
+      if (action === "release") await request("release");
+      throw new Error(`${adapter.name} did not leave a valid login. Check ${name} in the hub.`);
+    }
+    await request(action, value === saved ? undefined : value);
+    saved = value;
+  };
+  let pending: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    if (pending || lost.signal.aborted) return;
+    pending = save("renew")
+      .catch((error) => lost.abort(error))
+      .finally(() => { pending = undefined; });
+  }, 20_000);
+  return {
+    signal: lost.signal,
+    async close() {
+      clearInterval(timer);
+      await pending;
+      try {
+        await save("release");
+      } finally {
+        await rm(path, { force: true });
+      }
+      lost.signal.throwIfAborted();
+    },
+  };
+};
+
 /**
  * Runs the run's agent in `cwd` with `prompt` on its stdin and the config
  * directory `configDir`, resuming the session `sessionId` if it's set.
@@ -976,6 +1057,7 @@ const runAgent = async (
       FACTORY_TOKEN_FILE: tokenFile(run),
       ...adapter.env,
       ...adapter.configEnv?.(configDir),
+      ...(adapter.credential && { [adapter.credential.env]: undefined }),
     },
     timeout: RUN_TIMEOUT_MS,
     input: adapter.input?.(context) ?? prompt,
@@ -1298,6 +1380,7 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
     );
     const stopSaving = saves.during();
     try {
+      const credential = await openCredential(adapter, configDir, process.env, lost);
       const result = await runAgent(
         adapter,
         run,
@@ -1306,8 +1389,8 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
         (id) => {
           sessionId = id;
         },
-        lost,
-      );
+        credential ? AbortSignal.any([lost, credential.signal]) : lost,
+      ).finally(() => credential?.close());
       sessionId = result.sessionId ?? sessionId;
       if (result.stats) report.stats = result.stats;
       // A lost run's session keeps the messages it had seen before the run, so the restarted run gets them again.
@@ -1727,6 +1810,7 @@ const attach = async (body: Attach): Promise<AttachResult> => {
     const freed = new Promise<void>((resolve) => (free = resolve));
     void worktreeLock(key, () => freed);
   }
+  let credential: Awaited<ReturnType<typeof openCredential>>;
   const unhold = () => {
     holds.delete(key);
     free();
@@ -1759,6 +1843,7 @@ const attach = async (body: Attach): Promise<AttachResult> => {
         notes.push(`Factory couldn't read the agent's system prompt: ${message(error)}`);
         return undefined;
       });
+      credential = await openCredential(adapter, configDir, body.env);
       const interactive = await adapter.interactive!(session.runtimeSession, session.agent, {
         cwd: worktree.path,
         dataDir: DATA,
@@ -1771,6 +1856,7 @@ const attach = async (body: Attach): Promise<AttachResult> => {
     // setpriv, and some runuser and su, keep root's HOME, USER and LOGNAME, so the file sets them for `factory`.
     await writeEnvFile({
       ...body.env,
+      ...(adapter?.credential && { [adapter.credential.env]: undefined }),
       HOME,
       USER: "factory",
       LOGNAME: "factory",
@@ -1779,6 +1865,7 @@ const attach = async (body: Attach): Promise<AttachResult> => {
     });
     const script = await writeLeaseScript(body.lease, worktree.path, command);
     const answer: AttachResult = { script, ...(notes.length && { notes }) };
+    credential?.signal.throwIfAborted();
     const lease: Lease = { answer };
     if (current && owner) {
       const saves = saver({ ...owner, id: `lease:${body.lease}` }, worktree, transcripts, () => current, adapter?.transcriptPaths);
@@ -1786,20 +1873,25 @@ const attach = async (body: Attach): Promise<AttachResult> => {
       lease.end = async () => {
         stopSaving();
         try {
-          await saves.final();
-        } catch (error) {
-          log({ lease: body.lease, state: "save failed", error: message(error) });
+          for (const result of await Promise.allSettled([saves.final(), credential?.close()])) {
+            if (result.status === "rejected") log({ lease: body.lease, state: "save failed", error: message(result.reason) });
+          }
         } finally {
           unhold();
         }
       };
     }
+    credential?.signal.addEventListener("abort", () => void release(body.lease, "account lease lost"), { once: true });
     leases.set(body.lease, lease);
     renew(body.lease, lease, body.ms);
     log({ lease: body.lease, repo: body.repo, worktree: body.worktree?.branch ?? "scratch", session: session?.runtimeSession, state: "attached" });
     return answer;
   } catch (error) {
-    unhold();
+    try {
+      await credential?.close();
+    } finally {
+      unhold();
+    }
     throw error;
   }
 };

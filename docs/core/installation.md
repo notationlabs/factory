@@ -56,7 +56,7 @@ Deploying a hub and subscribing repositories require local authentication for ea
 | `@notation/factory-github` | Authenticated `gh` CLI session or `GH_TOKEN` |
 | `@notation/factory-cloudflare` | `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` environment variables |
 | `@notation/factory-claude` | `CLAUDE_CODE_OAUTH_TOKEN` generated via `claude setup-token` |
-| `@notation/factory-codex` | [Sign in to ChatGPT](../reference/codex.md#sign-in) in each instance |
+| `@notation/factory-codex` | [`CODEX_AUTH_JSON`](../reference/codex.md#register-the-account) from a dedicated ChatGPT login |
 | `@notation/factory-cursor` | `CURSOR_API_KEY` from the Cursor dashboard |
 | `@notation/factory-droid` | `FACTORY_API_KEY` from Factory account settings |
 

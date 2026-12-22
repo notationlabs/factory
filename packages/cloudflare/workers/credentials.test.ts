@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { sha256 } from "../lib/sha256.ts";
+import { type CredentialRequest, updateCredential } from "./credentials.ts";
+
+const store = () => {
+  const records = new Map();
+  return {
+    get: async (key: string) => structuredClone(records.get(key)),
+    put: async (key: string, value: unknown) => { records.set(key, structuredClone(value)); },
+  };
+};
+
+const request = async (seed: string, lease: string): Promise<CredentialRequest> => ({
+  name: "AUTH", version: await sha256(seed), lease, action: "acquire",
+});
+
+test("another container waits for the login and receives the latest refresh", async () => {
+  const storage = store();
+  const a = await request("seed", "a");
+  const b = await request("seed", "b");
+  const send = (req: CredentialRequest, now: number) => updateCredential(storage, "seed", req, now);
+  assert.deepEqual(await send(a, 0), { status: 200, value: "seed" });
+  assert.deepEqual(await send(b, 1000), { status: 409 });
+  assert.deepEqual(await send({ ...a, action: "renew", value: "fresh" }, 60_000), { status: 204 });
+  assert.deepEqual(await send(b, 100_000), { status: 409 });
+  assert.deepEqual(await send(b, 160_000), { status: 200, value: "fresh" });
+  assert.deepEqual(await send({ ...a, action: "release", value: "stale" }, 161_000), { status: 410 });
+  assert.deepEqual(await send({ ...b, action: "release", value: "new" }, 162_000), { status: 204 });
+  assert.deepEqual(await send(a, 163_000), { status: 200, value: "new" });
+});
+
+test("replacing or removing the vault secret invalidates outstanding leases", async () => {
+  const storage = store();
+  const a = await request("old", "a");
+  const b = await request("replacement", "b");
+  await updateCredential(storage, "old", a);
+  await updateCredential(storage, "old", { ...a, action: "renew", value: "old refresh" });
+  assert.deepEqual(await updateCredential(storage, "", a), { status: 403 });
+  assert.deepEqual(await updateCredential(storage, "replacement", a), { status: 403 });
+  assert.deepEqual(await updateCredential(storage, "replacement", b), { status: 200, value: "replacement" });
+  assert.deepEqual(await updateCredential(storage, "replacement", { ...a, action: "release", value: "old" }), { status: 403 });
+});

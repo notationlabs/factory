@@ -81,6 +81,8 @@ export type RuntimeRunner = {
   transcripts: string;
   /** Returns paths relative to the transcript directory for CLIs that group sessions by date. */
   transcriptPaths?(dir: string, sessionId: string): Promise<string[]>;
+  /** A vault secret the CLI refreshes in a file relative to its config directory. */
+  credential?: { env: string; file: string; valid(value: string): boolean };
   /** The CLI's arguments for a run. */
   args(run: Run, context: RunContext): Promise<string[]>;
   /** What the runner writes to the CLI's stdin. Without it, the runner writes the prompt. */

@@ -5,6 +5,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { updateCredential } from "../../cloudflare/workers/credentials.ts";
 import type { ThreadMessage } from "../router/channel.ts";
 import type { Attach, AttachResult, Heartbeat, MessagesRequest, Relay, Run, TokenRequest } from "../router/run.ts";
 
@@ -122,10 +123,21 @@ esac
 echo "{\\"type\\":\\"result\\",\\"result\\":\\"done\\",\\"session_id\\":\\"$session\\"}"
 `;
 
+const login = (token: string) => JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: "test", refresh_token: token } });
+const authStore = new Map();
+
 const FAKE_CODEX = `#!/bin/sh
 set -e
 cat > "${calls}.prompt"
 printf '%s\\n' "$(pwd)" "$(gh)" "$*" >> "${calls}"
+test -z "$CODEX_AUTH_JSON"
+auth="$CODEX_HOME/auth.json"
+test "$(ls -l "$auth" | cut -c1-10)" = "-rw-------"
+case "$*" in
+  *resume*) test "$(cat "$auth")" = '${login("fresh")}' ;;
+  *) test "$(cat "$auth")" = '${login("original")}' ;;
+esac
+printf '%s' '${login("fresh")}' > "$auth"
 dir="$CODEX_HOME/sessions/2026/12/22"
 mkdir -p "$dir"
 file="$dir/rollout-2026-12-22T10-00-00-thread1.jsonl"
@@ -316,8 +328,16 @@ before(async () => {
   server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk) => chunks.push(chunk));
-    request.on("end", () => {
+    request.on("end", async () => {
       const { pathname } = new URL(request.url!, "http://test");
+      if (pathname === "/modules/credential") {
+        const { status, value } = await updateCredential({
+          get: async (key) => authStore.get(key),
+          put: async (key, value) => { authStore.set(key, value); },
+        }, login("original"), JSON.parse(Buffer.concat(chunks).toString()));
+        response.statusCode = status;
+        return response.end(value);
+      }
       if (pathname.startsWith("/modules/")) {
         const file = MODULES[pathname.slice("/modules/".length)];
         response.statusCode = file ? 200 : 404;
@@ -401,6 +421,7 @@ const startRunner = async () => {
       PATH: `${bin}:${process.env.PATH}`,
       HOME: home,
       FACTORY_DATA: data,
+      CODEX_AUTH_JSON: login("original"),
       FACTORY_TMP: tmp,
       FACTORY_TMP_SAVE_LIMIT: String(1024 * 1024),
       FACTORY_PROC_DIR: proc,
@@ -544,17 +565,36 @@ test("a Codex follow-up restores the dated transcript and resumes the same threa
   const id = "github:acme/api#303";
   const send = (text: string) => post(run({ id, message: say(id, text) }, { runtimes: ["codex"], agent }));
   const home = join(data, "agents", "assistant", ".codex");
-  mkdirSync(home, { recursive: true });
-  writeFileSync(join(home, "auth.json"), JSON.stringify({ auth_mode: "chatgpt" }));
+  assert.ok(!existsSync(join(home, "auth.json")));
   await send("fix it");
   assert.equal((await nextReply()).text, "done");
-  assert.equal(lastCall()[2], 'exec --json --sandbox workspace-write -c forced_login_method="chatgpt" --model gpt-5 -c model_reasoning_effort="medium"');
+  assert.equal(lastCall()[2], 'exec --json --sandbox workspace-write -c forced_login_method="chatgpt" -c cli_auth_credentials_store="file" --model gpt-5 -c model_reasoning_effort="medium"');
   assert.match(lastPrompt(), /You're running headless.*fix it/s);
-  rmSync(join(home, "sessions"), { recursive: true });
+  assert.ok(!existsSync(join(home, "auth.json")));
+  rmSync(home, { recursive: true });
   rmSync(join(data, "sessions", "github-acme-api-303", "assistant.json"));
   await send("carry on");
   assert.equal((await nextReply()).text, "done");
   assert.match(lastCall()[2]!, /resume thread1$/);
+  const connect = (lease: string, seed: string) => attach({
+    lease,
+    env: { CODEX_AUTH_JSON: seed },
+    worktree: { branch: "issue-1" },
+    session: { conversation: id, agent, runtimeSession: "thread1" },
+  });
+  const invalid = await connect("invalid", "sensitive-content");
+  assert.equal(invalid.status, 500);
+  assert.doesNotMatch(await invalid.text(), /sensitive-content/);
+  const response = await connect("login", login("original"));
+  assert.equal(response.status, 200);
+  const script = readFileSync(((await response.json()) as AttachResult).script, "utf8");
+  assert.ok(!script.includes("refresh_token"));
+  assert.doesNotMatch(readFileSync(join(data, "shell", "env"), "utf8"), /CODEX_AUTH_JSON/);
+  assert.equal(readFileSync(join(home, "auth.json"), "utf8"), login("fresh"));
+  writeFileSync(join(home, "auth.json"), login("interactive"));
+  assert.equal((await releaseLease("login")).status, 200);
+  assert.equal(authStore.get("credential").value, login("interactive"));
+  assert.ok(!existsSync(join(home, "auth.json")));
 });
 
 test("a cursor run invokes agent in print mode with the system prompt before the messages on stdin, and resumes its session", async () => {

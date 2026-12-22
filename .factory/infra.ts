@@ -13,7 +13,7 @@ const code = new github.Policy("code", {
 
 const dev = new Container("dev", {
   image: "./Dockerfile",
-  runtimes: [claude.runtime, cursor.runtime, droid.runtime],
+  runtimes: [claude.runtime, codex.runtime, cursor.runtime, droid.runtime],
   policies: [code],
 });
 
@@ -31,12 +31,6 @@ const cursorCoder = new cursor.Agent("cursor-coder", {
   model: "grok-4.7-medium-fast",
 });
 
-const codexDev = new Container("codex", {
-  image: "./Dockerfile",
-  runtimes: [codex.runtime],
-  policies: [code],
-});
-
 const codexCoder = new codex.Agent("codex-coder", {
   effort: "medium",
 });
@@ -44,19 +38,18 @@ const codexCoder = new codex.Agent("codex-coder", {
 const agents = { claude: claudeCoder, codex: codexCoder, droid: droidCoder, cursor: cursorCoder };
 
 for (const [name, agent] of Object.entries(agents)) {
-  const container = agent === codexCoder ? codexDev : dev;
   const mention = `@${name}`;
   const worktree = (event: { issue: { number: number } }) => `issue-${event.issue.number}`;
   new Trigger(`${name}-mention`, {
     event: gh.issueComment({ actions: ["created", "edited"], mention, from: github.collaborators() }),
     worktree,
     agent,
-    container,
+    container: dev,
   });
   new Trigger(`${name}-issue`, {
     event: gh.issue({ actions: ["opened", "edited"], mention, from: github.collaborators() }),
     worktree,
     agent,
-    container,
+    container: dev,
   });
 }

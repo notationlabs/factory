@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import codex from "./runner.ts";
 
@@ -20,14 +17,12 @@ test("only commentary goes to the progress comment, and only a completed turn ha
   });
 });
 
-test("interactive resume requires a ChatGPT login and keeps credentials out of arguments and errors", async (t) => {
-  const configDir = await mkdtemp(join(tmpdir(), "factory-login-"));
-  t.after(() => rm(configDir, { recursive: true }));
-  const resume = async () => codex.interactive!("abc", { id: "coder", runtime: "codex" }, { cwd: "/w", dataDir: "/data", configDir });
-  for (const auth of ['{"auth_mode":"apikey"}', 'secret']) {
-    await writeFile(join(configDir, "auth.json"), auth);
-    await assert.rejects(resume, /codex login --device-auth/);
+test("only a refreshable ChatGPT login can seed or replace the stored credentials", () => {
+  const credential = codex.credential!;
+  assert.equal(credential.env, "CODEX_AUTH_JSON");
+  assert.equal(credential.file, "auth.json");
+  for (const value of ["secret", '{"auth_mode":"apikey"}', '{"auth_mode":"chatgpt","tokens":{"access_token":"x"}}']) {
+    assert.equal(credential.valid(value), false);
   }
-  await writeFile(join(configDir, "auth.json"), '{"auth_mode":"chatgpt","tokens":{"access_token":"secret"}}');
-  assert.deepEqual(await resume(), { argv: ["codex", "resume", "abc", "-c", 'forced_login_method="chatgpt"'] });
+  assert.ok(credential.valid('{"auth_mode":"chatgpt","tokens":{"access_token":"x","refresh_token":"y"}}'));
 });

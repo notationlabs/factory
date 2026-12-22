@@ -1,5 +1,11 @@
 # @notation/factory
 
+## 0.11.3
+
+### Patch Changes
+
+- b081a8f: The final reply footer now shows the model and reasoning effort Codex used, even when the agent leaves those settings unset.
+
 ## 0.11.2
 
 ## 0.11.1

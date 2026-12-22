@@ -1,5 +1,12 @@
 # @notation/factory-codex
 
+## 0.11.2
+
+### Patch Changes
+
+- 1290843: Install the full Codex CLI package so Code Mode can run shell commands. Check that both helper programs start during the image build.
+  - @notation/factory@0.11.2
+
 ## 0.11.1
 
 ### Patch Changes

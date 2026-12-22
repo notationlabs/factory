@@ -737,7 +737,7 @@ const savedRecord = async (s: RouterStore) => {
   return { record: [...records.values()][0]!, store: { ...s, inbox }, watches };
 };
 
-test("a dispatch whose container's first image build hasn't finished waits for it, and its run replaces the waiting message", async () => {
+test("a dispatch whose container's image build hasn't finished waits for it, and its run replaces the waiting message", async () => {
   const replies: unknown[][] = [];
   const results = ["building", "building", "queued"] as const;
   const runs: Run[] = [];
@@ -788,7 +788,7 @@ test("a dispatch whose container's build fails replaces the waiting message with
   assert.equal(record.dispatches[0]!.state, "failed");
   assert.equal(replies.length, 2);
   assert.equal(replies[1]![1], "w1");
-  assert.match(replies[1]![0] as string, /`mention`: The first image build of container `dev` failed\. Workers Builds: fail\. The build's log: https:\/\/builds\/1/);
+  assert.match(replies[1]![0] as string, /`mention`: The image build of container `dev` failed\. Workers Builds: fail\. The build's log: https:\/\/builds\/1/);
   assert.match(replies[1]![0] as string, /`factory infra replay`/);
 
   // A settled delivery posts nothing more.

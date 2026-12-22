@@ -274,7 +274,7 @@ const selectorsOf = (outpost: OutpostConfig, provider: string, delivery: Deliver
  *    and of all the outpost's triggers on the provider, as the outpost has
  *    them now.
  *    Then it dispatches each due trigger with new tokens.
- * 3. A dispatch whose container's first image build hasn't finished waits
+ * 3. A dispatch whose container's image build hasn't finished waits
  *    for it. See `waitForBuild`. It isn't tried again while the deploy log
  *    says the build is queued or in progress, so it doesn't mint tokens
  *    for nothing.
@@ -351,7 +351,7 @@ const isBuilding = async (store: RouterStore, repo: string, container: string) =
 };
 
 /**
- * Has a dispatch wait for its container's first image build, and try again
+ * Has a dispatch wait for its container's image build, and try again
  * in `BUILD_POLL_MS`. The first time, it posts the waiting message to the
  * thread. Throws if the repo's last deploy says the build failed, or the
  * dispatch has waited `BUILD_WAIT_MS`.
@@ -368,10 +368,10 @@ const waitForBuild = async (
   if (build?.state === "failure" || build?.state === "cancelled") {
     const outcome = build.state === "failure" ? "failed" : "was cancelled";
     const details = [build.summary, build.url && `The build's log: ${build.url}`].filter(Boolean).join(" ");
-    throw new Error(`The first image build of container \`${container}\` ${outcome}.${details ? ` ${details}` : ""}`);
+    throw new Error(`The image build of container \`${container}\` ${outcome}.${details ? ` ${details}` : ""}`);
   }
   if (d.since !== undefined && now - d.since >= BUILD_WAIT_MS) {
-    throw new Error(`The first image build of container \`${container}\` didn't finish within ${BUILD_WAIT_MS / 3_600_000} hours.`);
+    throw new Error(`The image build of container \`${container}\` didn't finish within ${BUILD_WAIT_MS / 3_600_000} hours.`);
   }
   d.next = now + BUILD_POLL_MS;
   if (d.since !== undefined) return;
@@ -527,7 +527,7 @@ const sessionOf = async (
 
 /**
  * Starts one run of a matched trigger, and resolves to the run's container
- * if its first image build hasn't finished. Throws if the run can't start.
+ * if its image build hasn't finished. Throws if the run can't start.
  * 1. Checks that the outpost still has the trigger, and that it still
  *    matches the delivery and its author. Has the delivery's channel name
  *    the conversation.

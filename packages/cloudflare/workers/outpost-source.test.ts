@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import * as v from "valibot";
 import { AuthorizedKeySchema } from "./outpost-settings.ts";
@@ -20,6 +24,26 @@ test("a container with no image gets the default Dockerfile, with Factory's laye
   assert.equal(source["factory-runtimes/droid.sh"], undefined);
   assert.ok(source.Dockerfile!.startsWith(DOCKERFILE));
   assert.match(source.Dockerfile!, LAYERS);
+});
+
+test("a failed installer stops the image build before the next runtime can hide the failure", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-runtimes-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { source } = imageSource(
+    { ...container, runtimes: ["codex", "droid"], image: "./Dockerfile" },
+    { Dockerfile: DOCKERFILE },
+    { codex: { setup: "exit 17" }, droid: { setup: "echo installed-droid" } },
+    DOCKERFILE,
+  );
+  for (const id of ["codex", "droid"]) {
+    writeFileSync(join(dir, `${id}.sh`), source[`.factory/factory-runtimes/${id}.sh`]!);
+  }
+  const command = source.Dockerfile!.replaceAll("\\\n", " ").split("\n")
+    .find((line) => line.startsWith("RUN ") && line.includes("/tmp/factory-runtimes/"));
+  assert.ok(command);
+  const result = spawnSync("sh", ["-c", command.slice(4).replaceAll("/tmp/factory-runtimes", '"$1"'), "sh", dir], { encoding: "utf8" });
+  assert.equal(result.status, 17);
+  assert.doesNotMatch(result.stdout, /installed-droid/);
 });
 
 test("a container with no runtimes gets Factory's layers with no setups", () => {
@@ -49,6 +73,7 @@ test("a container with its own image and a runtime that has no setup leaves it t
   const { source } = imageSource({ ...container, image: "Dockerfile" }, { Dockerfile: "FROM debian" }, {}, DOCKERFILE);
   assert.equal(source[".factory/factory-runtimes/claude.sh"], undefined);
   assert.match(source.Dockerfile!, /lists no runtimes/);
+  assert.ok(source.Dockerfile!.includes(`ENV FACTORY_IMAGE_RUNTIMES=${encodeURIComponent(JSON.stringify(container.runtimes))}`));
 });
 
 test("a container with no image and a runtime that has no setup fails its deploy", () => {
@@ -92,6 +117,7 @@ test("an outpost Worker binds the router's service gateway, and names its repo a
   );
   assert.equal(config.vars.REPO, "acme/api");
   assert.equal(config.vars.CONTAINER, "dev");
+  assert.deepEqual(config.vars.RUNTIMES, container.runtimes);
 });
 
 test("a container with a custom size gets Wrangler's custom instance type", () => {

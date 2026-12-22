@@ -1,5 +1,13 @@
 # @notation/factory-cloudflare
 
+## 0.11.1
+
+### Patch Changes
+
+- 40c48ad: Wait for the running container image to include the agent's runtime during Cloudflare rollouts. Fail the build if any runtime installer fails.
+- Updated dependencies [40c48ad]
+  - @notation/factory@0.11.1
+
 ## 0.11.0
 
 ### Minor Changes

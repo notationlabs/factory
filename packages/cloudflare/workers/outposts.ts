@@ -115,8 +115,8 @@ export const outpostAccess = async (env: OutpostsEnv, repo: string, container: s
 
 /**
  * Posts `run` to the outpost Worker of its repo's container, signed with
- * the Worker's key. Resolves to "building" while the Worker is the
- * placeholder that stands until the image's first build deploys. Throws for
+ * the Worker's key. Resolves to "building" while the Worker is a
+ * placeholder or its config lacks the requested runtime. Throws for
  * any other failure, which the router doesn't retry, since the Worker may
  * already have queued the run.
  */

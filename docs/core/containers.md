@@ -147,7 +147,9 @@ Each container build reports progress on the pushed GitHub commit as a check nam
 
 When a build fails or is terminated, the deployer waits 2 minutes and starts it once more. Failures on Cloudflare's side, such as a timeout while pushing the image to the registry, often pass in that time. The deployer skips the retry if a newer source has been pushed, because that source is already building. If the second build also fails, the check reports `failure`.
 
-If an event triggers a run before the container's first image build completes, the router posts `> Booting container \`<container>\`...` on the thread and polls every 30 seconds for up to 3 hours before failing.
+If an event triggers a run before the outpost Worker has deployed with the requested runtime, the router posts `> Booting container \`<container>\`...` on the thread and polls every 30 seconds for up to 3 hours before failing.
+
+Cloudflare can still route requests to the previous image after the build check succeeds. If the running image lacks the requested runtime, the Worker posts a waiting message and checks again every minute for up to 30 minutes. Runs that need a runtime already in the image can start immediately.
 
 ## GitHub policies and token refresh
 

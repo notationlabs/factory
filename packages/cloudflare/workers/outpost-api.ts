@@ -127,3 +127,32 @@ export const within = async <T>(promise: Promise<T>, ms: number, reason: string)
     clearTimeout(timer);
   }
 };
+
+export class WaitingForImage extends Error {
+  constructor() {
+    super("The running image doesn't include the requested runtime.");
+  }
+}
+
+/** The Worker can reach the old image during a rollout. Only retry before POST, which may queue the run even if its response is lost. */
+export const handoffRun = async (
+  run: Pick<Run, "agent">,
+  request: (url: string, init: RequestInit) => Promise<Response>,
+  signal: AbortSignal,
+) => {
+  const status = await request("http://runner/status", { signal });
+  const body = await status.text();
+  if (!status.ok) throw new Error(`The runner refused the status check with status ${status.status}: ${body}`);
+  const { runtimes } = JSON.parse(body) as { runtimes?: string[] };
+  if (!runtimes?.includes(run.agent.runtime)) throw new WaitingForImage();
+
+  const response = await request("http://runner/runs", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(run),
+    signal,
+  });
+  // The container stays awake until the Worker reads the response body.
+  const result = await response.text();
+  if (!response.ok) throw new Error(`The runner refused the run with status ${response.status}: ${result}`);
+};

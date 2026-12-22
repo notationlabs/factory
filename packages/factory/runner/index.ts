@@ -27,6 +27,7 @@ import type {
   Tokens,
 } from "../router/run.ts";
 
+const imageRuntimes = process.env.FACTORY_IMAGE_RUNTIMES;
 const PORT = Number(process.env.FACTORY_RUNNER_PORT ?? 8080);
 const DATA = process.env.FACTORY_DATA ?? "/data";
 const HOME = homedir();
@@ -1202,11 +1203,11 @@ const exitReason = ({ code, signal }: Pick<Result, "code" | "signal">) => {
   return code === null ? `was stopped by ${name}` : `was stopped by ${name} (exit code ${code})`;
 };
 
-/** Throws if `command` isn't on the PATH, since the repo's image installs each runtime's CLI. */
+/** Checks the installed CLI before the runner restores the session or requests credentials. */
 const assertCommand = async (command: string, name: string) => {
   const found = await exec("sh", ["-c", `command -v ${command}`]);
   if (found.code !== 0) {
-    throw new Error(`The container's image has no \`${command}\`. Install ${name} in the image's Dockerfile.`);
+    throw new Error(`The container couldn't find \`${command}\` on PATH. Check the ${name} setup in the image build logs and rebuild the container.`);
   }
 };
 
@@ -2003,7 +2004,7 @@ const attach = async (body: Attach): Promise<AttachResult> => {
  * - `POST /runs` queues a run, and answers 202
  * - `POST /attach` gets the container ready for a connection (see `attach`)
  * - `POST /release` ends a connection's lease
- * - `GET /status` answers how many runs are running or queued, and how many leases the runner holds
+ * - `GET /status` reports the image's runtimes, active runs and leases
  */
 const server = createServer(async (request, response) => {
   try {
@@ -2029,7 +2030,10 @@ const server = createServer(async (request, response) => {
       await release(body.lease, "released");
       return send(response, 200, { ok: true });
     }
-    if (request.method === "GET" && pathname === "/status") return send(response, 200, { active: held.size, leases: leases.size });
+    if (request.method === "GET" && pathname === "/status") {
+      const runtimes = imageRuntimes && JSON.parse(decodeURIComponent(imageRuntimes));
+      return send(response, 200, { active: held.size, leases: leases.size, runtimes });
+    }
     return send(response, 404, { error: "not found" });
   } catch (error) {
     send(response, error instanceof Refusal ? error.status : 500, { error: message(error) });

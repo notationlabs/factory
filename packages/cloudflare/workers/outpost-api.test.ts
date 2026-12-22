@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { instanceName, isCapacityError, within } from "./outpost-api.ts";
+import { handoffRun, instanceName, isCapacityError, WaitingForImage, within } from "./outpost-api.ts";
 
 const conversation = { id: "acme/api#42" };
 
@@ -25,4 +25,33 @@ test("Cloudflare's errors for no free instance are capacity errors, and others a
 test("a handoff that hangs fails once its deadline passes, and one that answers in time resolves", async () => {
   await assert.rejects(within(new Promise(() => {}), 10, "The runner didn't answer."), /The runner didn't answer\./);
   assert.equal(await within(Promise.resolve(202), 10, "late"), 202);
+});
+
+test("a run waits through a rollout and reaches the new image once", async () => {
+  const run = { agent: { id: "bot", runtime: "codex" } };
+  const signal = new AbortController().signal;
+  const posts: unknown[] = [];
+  let runtimes: string[] | undefined;
+  const request = async (url: string, init: RequestInit) => {
+    if (url === "http://runner/status") return Response.json({ active: 0, leases: 0, runtimes });
+    assert.equal(url, "http://runner/runs");
+    assert.equal(init.method, "POST");
+    posts.push(JSON.parse(String(init.body)));
+    return new Response(null, { status: 202 });
+  };
+  await assert.rejects(handoffRun(run, request, signal), WaitingForImage);
+  runtimes = ["claude", "droid"];
+  await assert.rejects(handoffRun(run, request, signal), WaitingForImage);
+  assert.deepEqual(posts, []);
+  runtimes = ["codex", "droid"];
+  await handoffRun(run, request, signal);
+  assert.deepEqual(posts, [run]);
+});
+
+test("a lost handoff response isn't mistaken for a pending rollout", async () => {
+  const request = async (url: string) => {
+    if (url.endsWith("/status")) return Response.json({ runtimes: ["droid"] });
+    throw new Error("connection lost");
+  };
+  await assert.rejects(handoffRun({ agent: { id: "bot", runtime: "droid" } }, request, new AbortController().signal), /connection lost/);
 });

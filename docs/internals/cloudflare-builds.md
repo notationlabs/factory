@@ -56,7 +56,8 @@ Repository Dockerfiles only need project toolchains because `factoryLayers` appe
 
 - Switches to root and copies `bun` from `oven/bun:1-debian`.
 - Installs `git` and CA certificates if missing.
-- Executes each runtime setup script from `factory-runtimes/`.
+- Executes each runtime setup script from `factory-runtimes/` and stops the build if any script fails.
+- Records the container’s declared runtimes in `FACTORY_IMAGE_RUNTIMES` in the image. The Worker checks the runner’s `/status` response for the requested runtime before it posts a run.
 - Drops to the non-root `factory` user with `HOME=/data/home` and exposes port 8080.
 
 ## Build reports

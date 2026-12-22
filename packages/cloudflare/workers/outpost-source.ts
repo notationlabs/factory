@@ -36,7 +36,7 @@ ${
   runtimes === 0
     ? "# The container lists no runtimes."
     : `COPY factory-runtimes /tmp/factory-runtimes
-RUN for setup in /tmp/factory-runtimes/*.sh; do sh "$setup"; done \\
+RUN for setup in /tmp/factory-runtimes/*.sh; do echo "Installing $setup"; sh "$setup" || exit $?; done \\
  && rm -rf /tmp/factory-runtimes`
 }
 # Claude Code refuses --dangerously-skip-permissions as root, so the
@@ -112,7 +112,7 @@ export const imageSource = (
   const dir = container.image ? ".factory/" : "";
   const installed = setups.filter(({ setup }) => setup);
   for (const { id, setup } of installed) source[`${dir}factory-runtimes/${id}.sh`] = setup!;
-  source.Dockerfile = `${dockerfile.trimEnd()}${factoryLayers(installed.length)}`;
+  source.Dockerfile = `${dockerfile.trimEnd()}${factoryLayers(installed.length)}ENV FACTORY_IMAGE_RUNTIMES=${encodeURIComponent(JSON.stringify(container.runtimes))}\n`;
   return { source, image: "./Dockerfile", context };
 };
 
@@ -164,6 +164,7 @@ export const wranglerConfig = (
       WORKER_NAME: worker,
       REPO: repo,
       CONTAINER: id,
+      RUNTIMES: container.runtimes,
       SLEEP_AFTER: settings.sleepAfter,
       MAX_INSTANCES: String(settings.maxInstances),
     },

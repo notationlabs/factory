@@ -7,6 +7,7 @@ import {
   capacityFailure,
   capacityNotice,
   type DeployerService,
+  handoffRun,
   instanceName,
   instanceWorktree,
   isCapacityError,
@@ -18,6 +19,7 @@ import {
   type OutpostShellResult,
   shellCapacityFailure,
   STATE_INSTANCE,
+  WaitingForImage,
   within,
 } from "./outpost-api.ts";
 import { fromSender, SERVICE_SUFFIX } from "./services.ts";
@@ -37,6 +39,7 @@ type Env = {
   REPO: string;
   /** The container's id in the repo's outpost config. */
   CONTAINER: string;
+  RUNTIMES: string[];
   /** How long the container stays up with no run in progress, such as `"10m"`. */
   SLEEP_AFTER: string;
   /** The Worker's `max_instances`, as a string. */
@@ -50,7 +53,7 @@ type DurableObjectNamespace = {
   get(id: DurableObjectId): Pick<OutpostContainer, "run" | "noteInstance" | "instances" | "running" | "shell" | "release">;
 };
 
-/** A run that waits for its container. `since` is when the Worker took it, and `noticed` whether it posted `capacityNotice`. */
+/** A run that waits for its container. `since` is when the Worker took it, and `noticed` whether it posted a waiting message. */
 type PendingRun = { run: Run; since: number; noticed?: boolean };
 
 /** How old a signed run may be. */
@@ -248,11 +251,10 @@ export class OutpostContainer extends Container<Env> {
   }
 
   /**
-   * Starts the container and hands it the run. When Cloudflare has no
-   * instance for the container, such as when the Worker has
-   * `MAX_INSTANCES` containers running, the run tries again every
-   * `CAPACITY_RETRY_S` until `CAPACITY_WAIT_MS` has passed. It posts
-   * `capacityNotice` once, which the run's first reply replaces.
+   * Waits for a free instance with the requested runtime. While Cloudflare
+   * rolls out the image or has no capacity, try every `CAPACITY_RETRY_S`
+   * for up to `CAPACITY_WAIT_MS`. The run's first reply replaces the
+   * waiting message.
    * It posts the run's heartbeats until the runner takes the run, which
    * posts them from then on. The scheduled calls of `deliver` run one at a
    * time, so while it starts the container it also posts the heartbeats of
@@ -269,43 +271,40 @@ export class OutpostContainer extends Container<Env> {
     }
     const beating = setInterval(() => void this.beatPending(), HEARTBEAT_MS);
     let retrying = false;
+    let started = false;
     try {
       await this.startAndWaitForPorts({
         startOptions: { envVars: await this.env.DEPLOYER.credentials(run.runtimes, run.repo) },
         cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
       });
-      const handoff = async () => {
-        const response = await this.containerFetch("http://runner/runs", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(run),
-          signal: AbortSignal.timeout(HANDOFF_TIMEOUT_MS),
-        });
-        // `containerFetch` counts the request as in flight until its body is read,
-        // and the container never sleeps while a request is in flight.
-        return { response, body: await response.text() };
-      };
-      const { response, body } = await within(
-        handoff(),
+      started = true;
+      await within(
+        handoffRun(run, (url, init) => this.containerFetch(url, init), AbortSignal.timeout(HANDOFF_TIMEOUT_MS)),
         HANDOFF_TIMEOUT_MS,
         `The runner didn't answer within ${HANDOFF_TIMEOUT_MS / 1000} seconds.`,
       );
-      if (!response.ok) throw new Error(`The runner refused the run with status ${response.status}: ${body}`);
       console.log(JSON.stringify({ run: run.id, repo: run.repo, container: run.container, delivered: true }));
     } catch (error) {
       const max = Number(this.env.MAX_INSTANCES);
-      if (isCapacityError(error)) {
+      const rollout = error instanceof WaitingForImage;
+      if (rollout || (!started && isCapacityError(error))) {
         const waited = Date.now() - since;
         console.error(JSON.stringify({ run: run.id, waiting: true, ms: waited, error: message(error) }));
         if (waited < CAPACITY_WAIT_MS) {
-          const posted = noticed ? undefined : await relay(run, capacityNotice(run.container, max));
+          const notice = rollout
+            ? `> Waiting for Cloudflare to roll out the image with \`${run.agent.runtime}\` on \`${run.container}\`.`
+            : capacityNotice(run.container, max);
+          const posted = noticed ? undefined : await relay(run, notice);
           const next = posted ? { ...run, reply: { ...run.reply, message: posted } } : run;
           await this.ctx.storage.put(key, next);
           await this.schedule(CAPACITY_RETRY_S, "deliver", { run: next, since, noticed: true } satisfies PendingRun);
           retrying = true;
           return;
         }
-        await relay(run, capacityFailure(run.container, max), true);
+        const failure = rollout
+          ? `The image with ${run.agent.runtime} didn't reach ${run.container} within ${CAPACITY_WAIT_MS / 60_000} minutes. Check the container rollout.`
+          : capacityFailure(run.container, max);
+        await relay(run, failure, true);
       } else {
         console.error(JSON.stringify({ run: run.id, error: message(error) }));
         await relay(run, `The container \`${run.container}\` couldn't take the run: ${message(error)}`, true);
@@ -500,6 +499,7 @@ export default {
       return new Response("bad signature", { status: 401 });
     }
     const run = JSON.parse(body) as Run;
+    if (!env.RUNTIMES.includes(run.agent.runtime)) return new Response("building", { status: 503 });
     await env.OUTPOSTS.get(env.OUTPOSTS.idFromName(instanceName(run))).run(run);
     return new Response(null, { status: 202 });
   },

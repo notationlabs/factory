@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { updateCredential } from "../../cloudflare/workers/credentials.ts";
+import { type CredentialRequest, updateCredential } from "../../cloudflare/workers/credentials.ts";
 import type { ThreadMessage } from "../router/channel.ts";
 import type { Attach, AttachResult, Heartbeat, MessagesRequest, Relay, Run, TokenRequest } from "../router/run.ts";
 
@@ -125,6 +125,8 @@ echo "{\\"type\\":\\"result\\",\\"result\\":\\"done\\",\\"session_id\\":\\"$sess
 
 const login = (token: string) => JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: "test", refresh_token: token } });
 const authStore = new Map();
+const accountRequests: CredentialRequest[] = [];
+const accountFailures: Record<CredentialRequest["action"], number[]> = { acquire: [], renew: [], release: [] };
 
 const FAKE_CODEX = `#!/bin/sh
 set -e
@@ -137,7 +139,12 @@ case "$*" in
   *resume*) test "$(cat "$auth")" = '${login("fresh")}' ;;
   *) test "$(cat "$auth")" = '${login("original")}' ;;
 esac
+if grep -q 'pause during refresh' "${calls}.prompt"; then
+  printf '{' > "$auth"
+  sleep 0.6
+fi
 printf '%s' '${login("fresh")}' > "$auth"
+if grep -q 'pause during refresh' "${calls}.prompt"; then sleep 0.6; fi
 dir="$CODEX_HOME/sessions/2026/12/22"
 mkdir -p "$dir"
 file="$dir/rollout-2026-12-22T10-00-00-thread1.jsonl"
@@ -146,7 +153,7 @@ case "$*" in
 esac
 echo event >> "$file"
 echo '{"type":"thread.started","thread_id":"thread1"}'
-echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
+echo '{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"done"}}'
 echo '{"type":"turn.completed"}'
 `;
 
@@ -331,10 +338,17 @@ before(async () => {
     request.on("end", async () => {
       const { pathname } = new URL(request.url!, "http://test");
       if (pathname === "/modules/credential") {
+        const body: CredentialRequest = JSON.parse(Buffer.concat(chunks).toString());
+        accountRequests.push(body);
+        const failure = accountFailures[body.action].shift();
+        if (failure) {
+          response.statusCode = failure;
+          return response.end();
+        }
         const { status, value } = await updateCredential({
           get: async (key) => authStore.get(key),
           put: async (key, value) => { authStore.set(key, value); },
-        }, login("original"), JSON.parse(Buffer.concat(chunks).toString()));
+        }, login("original"), body);
         response.statusCode = status;
         return response.end(value);
       }
@@ -431,6 +445,8 @@ const startRunner = async () => {
       FACTORY_TOKEN_REFRESH_MS: "300",
       FACTORY_PROGRESS_INTERVAL_MS: "100",
       FACTORY_SAVE_INTERVAL_MS: "200",
+      FACTORY_ACCOUNT_RENEW_MS: "250",
+      FACTORY_ACCOUNT_RETRY_MS: "75",
       FACTORY_HEARTBEAT_INTERVAL_MS: "200",
       FACTORY_DONE_RETRY_MS: "50",
       FACTORY_FINISH_RETRY_MS: "50",
@@ -568,7 +584,7 @@ test("a Codex follow-up restores the dated transcript and resumes the same threa
   assert.ok(!existsSync(join(home, "auth.json")));
   await send("fix it");
   assert.equal((await nextReply()).text, "done");
-  assert.equal(lastCall()[2], 'exec --json --sandbox workspace-write -c forced_login_method="chatgpt" -c cli_auth_credentials_store="file" --model gpt-5 -c model_reasoning_effort="medium"');
+  assert.equal(lastCall()[2], 'exec --json --dangerously-bypass-approvals-and-sandbox -c forced_login_method="chatgpt" -c cli_auth_credentials_store="file" --model gpt-5 -c model_reasoning_effort="medium"');
   assert.match(lastPrompt(), /You're running headless.*fix it/s);
   assert.ok(!existsSync(join(home, "auth.json")));
   rmSync(home, { recursive: true });
@@ -588,6 +604,7 @@ test("a Codex follow-up restores the dated transcript and resumes the same threa
   const response = await connect("login", login("original"));
   assert.equal(response.status, 200);
   const script = readFileSync(((await response.json()) as AttachResult).script, "utf8");
+  assert.match(script, /--dangerously-bypass-approvals-and-sandbox/);
   assert.ok(!script.includes("refresh_token"));
   assert.doesNotMatch(readFileSync(join(data, "shell", "env"), "utf8"), /CODEX_AUTH_JSON/);
   assert.equal(readFileSync(join(home, "auth.json"), "utf8"), login("fresh"));
@@ -595,6 +612,75 @@ test("a Codex follow-up restores the dated transcript and resumes the same threa
   assert.equal((await releaseLease("login")).status, 200);
   assert.equal(authStore.get("credential").value, login("interactive"));
   assert.ok(!existsSync(join(home, "auth.json")));
+});
+
+const sendAccountRun = (issue: number, body: string) => {
+  const id = `github:acme/api#${issue}`;
+  return post(run({ id, message: say(id, body) }, {
+    runtimes: ["codex"], agent: { id: "assistant", runtime: "codex" },
+  }));
+};
+
+test("a waiting run explains the delay and starts once the account is free", async () => {
+  authStore.clear();
+  accountFailures.acquire = [409, 409];
+  await sendAccountRun(304, "wait for account");
+  assert.match((await nextReply()).text, /Waiting for another session to release the Codex account/);
+  const started = await nextReply();
+  const final = started.done ? started : await nextReply();
+  assert.equal(final.text, "done");
+  assert.equal(accountFailures.acquire.length, 0);
+});
+
+test("a temporary release failure retries without adding a warning to the answer", async () => {
+  authStore.clear();
+  accountFailures.release = [503];
+  await sendAccountRun(308, "retry release");
+  assert.equal((await nextReply()).text, "done");
+  assert.equal(authStore.get("credential").value, login("fresh"));
+  assert.equal(authStore.get("credential").owner, undefined);
+});
+
+test("a failed renewal and a partial login do not stop a running CLI", async () => {
+  authStore.clear();
+  accountRequests.length = 0;
+  accountFailures.renew = [503];
+  await sendAccountRun(305, "pause during refresh");
+  assert.equal((await nextReply()).text, "done");
+  const renewals = accountRequests.filter((r) => r.action === "renew");
+  assert.ok(renewals.length >= 3);
+  assert.ok(renewals.some((r) => r.value === undefined));
+  assert.ok(renewals.some((r) => r.value === login("fresh")));
+  assert.equal(authStore.get("credential").value, login("fresh"));
+});
+
+test("a rejected renewal stops the CLI without retrying a lost lease", async () => {
+  authStore.clear();
+  accountRequests.length = 0;
+  accountFailures.renew = [410];
+  await sendAccountRun(306, "pause during refresh");
+  assert.match((await nextReply()).text, /The run failed: .*HTTP 410/);
+  assert.deepEqual(accountRequests.map((r) => r.action), ["acquire", "renew"]);
+});
+
+test("an outage at release preserves the reply and retries the refresh before the next acquire", async () => {
+  authStore.clear();
+  accountRequests.length = 0;
+  accountFailures.release = [503, 503, 503];
+  await sendAccountRun(307, "finish during outage");
+  const reply = await nextReply();
+  assert.match(reply.text, /^done\n\n> Factory couldn't finish saving the Codex login/);
+  assert.doesNotMatch(reply.text, /refresh_token/);
+  const releases = accountRequests.filter((r) => r.action === "release");
+  assert.equal(releases.length, 3);
+  const path = join(data, "agents", "assistant", ".codex", `auth.json.pending-${releases[0]!.lease}`);
+  assert.equal(readFileSync(path, "utf8"), login("fresh"));
+  accountRequests.length = 0;
+  await sendAccountRun(307, "continue after outage");
+  assert.equal((await nextReply()).text, "done");
+  assert.deepEqual(accountRequests[0], releases[0]);
+  assert.equal(accountRequests[1]?.action, "acquire");
+  assert.ok(!existsSync(path));
 });
 
 test("a cursor run invokes agent in print mode with the system prompt before the messages on stdin, and resumes its session", async () => {

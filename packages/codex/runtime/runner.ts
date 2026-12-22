@@ -21,7 +21,8 @@ const message = (event?: Event) =>
   event?.type === "item.completed" && event.item?.type === "agent_message" ? event.item.text : undefined;
 
 const options = (agent: AgentEntry) => {
-  const args = ["-c", 'forced_login_method="chatgpt"', "-c", 'cli_auth_credentials_store="file"'];
+  // The container isolates the CLI. Git also needs the bare clone outside the worktree.
+  const args = ["--dangerously-bypass-approvals-and-sandbox", "-c", 'forced_login_method="chatgpt"', "-c", 'cli_auth_credentials_store="file"'];
   if (typeof agent.model === "string") args.push("--model", agent.model);
   if (typeof agent.effort === "string") args.push("-c", `model_reasoning_effort="${agent.effort}"`);
   return args;
@@ -55,9 +56,7 @@ const codex: RuntimeRunner = {
     }
     return paths;
   },
-  args: async ({ agent }) => [
-    "exec", "--json", "--sandbox", "workspace-write", ...options(agent),
-  ],
+  args: async ({ agent }) => ["exec", "--json", ...options(agent)],
   interactive: (id, agent) => ({
     argv: ["codex", "resume", id, ...options(agent)],
   }),

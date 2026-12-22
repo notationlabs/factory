@@ -57,10 +57,10 @@ Use the container and agent in a [trigger](../core/triggers-and-worktrees.md). T
 
 ## Login refresh and replacement
 
-Codex refreshes its own login. The Cloudflare hub stores the refreshed file separately from transcripts so a fresh container can continue with the latest credentials. While a run or interactive session uses the account, other Codex runs on the same account wait. Close an interactive session to let queued runs proceed.
+Codex refreshes its own login. The Cloudflare hub stores the refreshed file separately from transcripts so a fresh container can continue with the latest credentials. While a run or interactive session uses the account, other Codex runs on the same account post a waiting message and wait up to two hours. Close an interactive session to let queued runs proceed.
 
 To replace the login, create a fresh login in another private directory, update `CODEX_AUTH_JSON`, and redeploy the hub. Restart containers that still have the old environment. To revoke access, revoke the login with the provider and remove the account from the hub. See [how Factory coordinates refreshes](../internals/runner-execution.md#account-credentials).
 
 ## Runs and follow-ups
 
-Factory runs `codex exec --json --sandbox workspace-write`. Commands that require network access or writes outside the workspace can fail in this sandbox. Codex sends commentary to the progress comment and the completed answer to the thread. Later mentions resume the thread by ID. Use [`factory container resume`](./cli.md#factory-container-resume) to open it interactively.
+Factory passes `--dangerously-bypass-approvals-and-sandbox` to both `codex exec --json` and `codex resume`. The container provides isolation. Codex can write to the bare Git clone outside the worktree, push commits and run `gh` without prompting. Only let trusted users trigger runs. Codex sends commentary to the progress comment and the completed answer to the thread. Later mentions resume the thread by ID. Use [`factory container resume`](./cli.md#factory-container-resume) to open it interactively.

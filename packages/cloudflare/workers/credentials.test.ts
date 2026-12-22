@@ -41,3 +41,17 @@ test("replacing or removing the vault secret invalidates outstanding leases", as
   assert.deepEqual(await updateCredential(storage, "replacement", b), { status: 200, value: "replacement" });
   assert.deepEqual(await updateCredential(storage, "replacement", { ...a, action: "release", value: "old" }), { status: 403 });
 });
+
+test("the last owner can renew and release late, and retry a release whose response was lost", async () => {
+  const storage = store();
+  const a = await request("seed", "a");
+  const b = await request("seed", "b");
+  await updateCredential(storage, "seed", a, 0);
+  assert.deepEqual(await updateCredential(storage, "seed", { ...a, action: "renew" }, 95_000), { status: 204 });
+  assert.deepEqual(await updateCredential(storage, "seed", b, 96_000), { status: 409 });
+  const release = { ...a, action: "release", value: "fresh" } as const;
+  assert.deepEqual(await updateCredential(storage, "seed", release, 190_000), { status: 204 });
+  assert.deepEqual(await updateCredential(storage, "seed", release, 191_000), { status: 204 });
+  assert.deepEqual(await updateCredential(storage, "seed", b, 192_000), { status: 200, value: "fresh" });
+  assert.deepEqual(await updateCredential(storage, "seed", release, 193_000), { status: 410 });
+});

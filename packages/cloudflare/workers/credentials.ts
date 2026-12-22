@@ -16,6 +16,7 @@ type Stored = {
   value?: string;
   owner?: string;
   expires?: number;
+  released?: string;
 };
 
 type Storage = {
@@ -40,16 +41,21 @@ export async function updateCredential(
   if (action === "acquire") {
     if (active && current.owner !== lease) return { status: 409 };
   } else {
-    if (!active || current.owner !== lease) return { status: 410 };
+    // A release can reach the hub even if the runner never sees the response.
+    if (action === "release" && current.released === lease) return { status: 204 };
+    // Expiry permits a takeover. Until then the last owner can still save a refresh.
+    if (current.owner !== lease) return { status: 410 };
     if (value !== undefined) {
       if (typeof value !== "string" || !value || value.length > 65536) return { status: 400 };
       current.value = value;
     }
   }
   if (action === "release") {
+    current.released = lease;
     delete current.owner;
     delete current.expires;
   } else {
+    delete current.released;
     current.owner = lease;
     current.expires = now + 90_000;
   }

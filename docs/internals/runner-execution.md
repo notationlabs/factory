@@ -30,9 +30,13 @@ While the agent runs up to the 2-hour `RUN_TIMEOUT_MS` limit, a 30-minute timer 
 
 When a runtime declares `credential`, the runner asks the Cloudflare deployer for a lease through `POST http://runner.factory/credential`. The deployer uses an `AccountCredential` Durable Object per account secret name. It compares the digest of the container’s secret with the current vault value on each request. Replacing the secret invalidates the old lease and starts a new login on the next acquisition.
 
-The runner writes the current login under the agent’s config directory with mode `0600`. Every 20 seconds it renews the lease and sends any refreshed file to the hub. It saves again on exit and removes the local file. The Durable Object stores the refreshed login separately from worktree and session archives.
+A headless run posts a progress message when the account is busy and waits up to two hours. Interactive requests get HTTP 409 immediately.
 
-A headless run waits for the previous holder to release the account. An interactive request gets HTTP 409 if the account is busy. If renewal fails, the runner stops the CLI. If the container disappears, the lease expires after 90 seconds. A crash before a refresh reaches the hub can require a [new login](../reference/codex.md#login-refresh-and-replacement).
+The runner writes the login under the agent’s config directory with mode `0600`. It renews the lease every 20 seconds and sends any refreshed login. If the CLI is still writing the file, the runner renews without sending it and checks again on the next renewal. The hub stores the login separately from worktree and session archives.
+
+HTTP 403 or 410 stops the CLI immediately. For temporary failures the runner retries while another request can finish within 75 seconds of the last successful lease request. After 90 seconds, another container can take over. Until that happens, the hub still accepts a refresh from the previous owner.
+
+On exit the runner tries up to three times to release the account. If the hub stays unavailable, the runner posts the agent’s answer with a warning and keeps any unsaved refresh in the agent’s config directory. Before the next run there, the runner retries the upload under the original lease. If another container has taken over, the hub rejects that upload. Losing the instance before a refresh reaches the hub can require a [new login](../reference/codex.md#login-refresh-and-replacement).
 
 ## Prompt construction and injection defense
 

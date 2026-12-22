@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { constants, homedir, tmpdir } from "node:os";
-import { dirname, join, normalize, resolve } from "node:path";
+import { basename, dirname, join, normalize, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { CodeHostRunner, RunStats, RuntimeRunner } from "../contracts/runner.ts";
@@ -940,12 +940,21 @@ const buildPrompt = (run: Run, messages: ThreadMessage[], seen: Seen | undefined
   return parts.join("\n\n");
 };
 
+const ACCOUNT_REQUEST_TIMEOUT_MS = 10_000;
+const ACCOUNT_RENEW_MS = Number(process.env.FACTORY_ACCOUNT_RENEW_MS ?? 20_000);
+const ACCOUNT_RETRY_MS = Number(process.env.FACTORY_ACCOUNT_RETRY_MS ?? 2000);
+
+// Stop the CLI before the hub's 90-second lease allows another container to take over.
+const ACCOUNT_DEADLINE_MS = 75_000;
+
+class AccountLeaseLost extends Error {}
+
 /** Only the container holding the account lease can run the CLI and save its refreshed login. */
 const openCredential = async (
   adapter: RuntimeRunner,
   configDir: string,
   env: Record<string, string | undefined>,
-  signal?: AbortSignal,
+  run?: { signal: AbortSignal; progress: Progress },
 ) => {
   const credential = adapter.credential;
   if (!credential) return;
@@ -955,67 +964,126 @@ const openCredential = async (
   const path = inside(configDir, file);
   const version = createHash("sha256").update(seed).digest("hex");
   const lease = crypto.randomUUID();
-  const request = async (action: "acquire" | "renew" | "release", value?: string) => {
+  const request = async (action: "acquire" | "renew" | "release", value?: string, owner: string = lease) => {
     const response = await fetch(`${MODULES_URL}/credential`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name, version, lease, action, value }),
-      signal: AbortSignal.timeout(10_000),
+      body: JSON.stringify({ name, version, lease: owner, action, value }),
+      signal: AbortSignal.timeout(ACCOUNT_REQUEST_TIMEOUT_MS),
     });
     if (response.status === 409 && action === "acquire") return undefined;
-    if (!response.ok) throw new Error(`The hub refused the ${adapter.name} account lease (HTTP ${response.status}).`);
+    if (response.status === 403 || response.status === 410) {
+      throw new AccountLeaseLost(`The hub refused the ${adapter.name} account lease (HTTP ${response.status}).`);
+    }
+    if (!response.ok) throw new Error(`The hub couldn't ${action} the ${adapter.name} account lease (HTTP ${response.status}).`);
     return response.text();
   };
 
-  let saved: string | undefined;
-  while (saved === undefined) {
-    signal?.throwIfAborted();
-    saved = await request("acquire");
-    if (saved !== undefined) break;
-    if (!signal) throw new Refusal(409, `Another session is using the ${adapter.name} account.`);
-    await delay(2000, undefined, { signal });
+  const release = async (value?: string, owner: string = lease) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await request("release", value, owner);
+        return;
+      } catch (error) {
+        if (error instanceof AccountLeaseLost || attempt >= 3) throw error;
+        await delay(ACCOUNT_RETRY_MS);
+      }
+    }
+  };
+
+  // Retry a refresh left by an earlier outage under its original lease, before acquiring a new one.
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const prefix = `${basename(path)}.pending-`;
+  for (const entry of await readdir(dirname(path))) {
+    if (!entry.startsWith(prefix)) continue;
+    const pendingPath = join(dirname(path), entry);
+    const value = await readFile(pendingPath, "utf8");
+    if (!valid(value)) throw new Error(`The pending ${adapter.name} login is invalid.`);
+    try {
+      await release(value, entry.slice(prefix.length));
+    } catch (error) {
+      if (!(error instanceof AccountLeaseLost)) throw error;
+    }
+    await rm(pendingPath, { force: true });
+  }
+
+  const started = Date.now();
+  let acquiredAt = started;
+  let saved = await request("acquire");
+  if (saved === undefined) {
+    if (!run) throw new Refusal(409, `Another session is using the ${adapter.name} account.`);
+    run.progress.message(`Waiting for another session to release the ${adapter.name} account.`);
+    while (saved === undefined) {
+      if (Date.now() - started >= RUN_TIMEOUT_MS) throw new Error(`Timed out waiting for the ${adapter.name} account.`);
+      await delay(ACCOUNT_RETRY_MS, undefined, { signal: run.signal });
+      acquiredAt = Date.now();
+      saved = await request("acquire");
+    }
+    run.progress.message(`The ${adapter.name} account is available. Starting the run.`);
   }
 
   const temporary = `${path}.${lease}`;
   try {
+    run?.signal.throwIfAborted();
     if (!valid(saved)) throw new Error(`The stored ${adapter.name} login is invalid. Replace ${name} in the hub.`);
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFile(temporary, saved, { mode: 0o600, flag: "wx" });
     await rename(temporary, path);
   } catch (error) {
     await rm(temporary, { force: true });
-    await request("release");
+    await release();
     throw error;
   }
 
   const lost = new AbortController();
-  const save = async (action: "renew" | "release") => {
-    const value = await readFile(path, "utf8").catch(() => "");
-    if (!valid(value)) {
-      if (action === "release") await request("release");
-      throw new Error(`${adapter.name} did not leave a valid login. Check ${name} in the hub.`);
-    }
-    await request(action, value === saved ? undefined : value);
-    saved = value;
-  };
+  let closed = false;
   let pending: Promise<void> | undefined;
-  const timer = setInterval(() => {
-    if (pending || lost.signal.aborted) return;
-    pending = save("renew")
-      .catch((error) => lost.abort(error))
-      .finally(() => { pending = undefined; });
-  }, 20_000);
+  let timer: ReturnType<typeof setTimeout>;
+  const schedule = (ms: number) => {
+    if (closed) return;
+    timer = setTimeout(() => {
+      pending = renew();
+    }, ms);
+  };
+  const renew = async () => {
+    const sentAt = Date.now();
+    try {
+      // The CLI may be rewriting the file. Keep the lease and check it again next time.
+      const value = await readFile(path, "utf8").catch(() => "");
+      const changed = value !== saved && valid(value);
+      await request("renew", changed ? value : undefined);
+      if (changed) saved = value;
+      acquiredAt = sentAt;
+      schedule(ACCOUNT_RENEW_MS);
+    } catch (error) {
+      if (error instanceof AccountLeaseLost || Date.now() + ACCOUNT_RETRY_MS + ACCOUNT_REQUEST_TIMEOUT_MS >= acquiredAt + ACCOUNT_DEADLINE_MS) {
+        lost.abort(error);
+      } else {
+        schedule(ACCOUNT_RETRY_MS);
+      }
+    }
+  };
+  schedule(ACCOUNT_RENEW_MS);
   return {
     signal: lost.signal,
     async close() {
-      clearInterval(timer);
+      closed = true;
+      clearTimeout(timer);
       await pending;
+      const value = await readFile(path, "utf8").catch(() => "");
+      const changed = value !== saved && valid(value);
       try {
-        await save("release");
-      } finally {
-        await rm(path, { force: true });
+        if (lost.signal.reason instanceof AccountLeaseLost) throw lost.signal.reason;
+        await release(changed ? value : undefined);
+      } catch (error) {
+        if (changed && !(error instanceof AccountLeaseLost)) {
+          await rename(path, `${path}.pending-${lease}`);
+        } else {
+          await rm(path, { force: true });
+        }
+        throw error;
       }
-      lost.signal.throwIfAborted();
+      await rm(path, { force: true });
+      if (!valid(value)) throw new Error(`${adapter.name} did not leave a valid login. Check ${name} in the hub.`);
     },
   };
 };
@@ -1380,7 +1448,7 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
     );
     const stopSaving = saves.during();
     try {
-      const credential = await openCredential(adapter, configDir, process.env, lost);
+      const credential = await openCredential(adapter, configDir, process.env, { signal: lost, progress });
       const result = await runAgent(
         adapter,
         run,
@@ -1390,7 +1458,14 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
           sessionId = id;
         },
         credential ? AbortSignal.any([lost, credential.signal]) : lost,
-      ).finally(() => credential?.close());
+      ).finally(async () => {
+        try {
+          await credential?.close();
+        } catch (error) {
+          notes.push(`Factory couldn't finish saving the ${adapter.name} login. ${message(error)}`);
+        }
+      });
+      if (result.error) credential?.signal.throwIfAborted();
       sessionId = result.sessionId ?? sessionId;
       if (result.stats) report.stats = result.stats;
       // A lost run's session keeps the messages it had seen before the run, so the restarted run gets them again.

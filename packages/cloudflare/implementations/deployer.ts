@@ -232,6 +232,7 @@ export class Deployer
         // exports the real one. The id still says `builds`, since existing hubs
         // have it and Notation refuses to change a namespace's id.
         OUTPOSTS: $durableObject({ id: `${id}-builds`, class: class OutpostDeployment {} }),
+        CREDENTIALS: $durableObject({ id: `${id}-credentials`, class: class AccountCredential {} }),
         FACTORY_ROOT_KEY: router.rootKey.secret,
         CLOUDFLARE_BUILDS_TOKEN: this.buildsTokenSecret.secret,
         OUTPOST_SETTINGS_KEY: json(settingsKey),

@@ -20,6 +20,7 @@ During build time, `scripts/build-sdk.ts` bundles six workspace packages using t
 | `@notation/factory` | `Container`, `Policy`, `Trigger`, contracts |
 | `@notation/factory-github` | `Connection.get`, `Policy`, selectors |
 | `@notation/factory-claude` | `Agent`, `runtime` |
+| `@notation/factory-codex` | `Agent`, `runtime` |
 | `@notation/factory-cursor` | `Agent`, `runtime` |
 | `@notation/factory-droid` | `Agent`, `runtime` |
 | `@notation/factory-slack` | `Connection`, selectors |

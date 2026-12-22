@@ -1,7 +1,8 @@
-import { WorkerEntrypoint } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { deploy, evaluateOutpost, worktree } from "@notation/factory/deployer";
 import type { ReleaseRequest, ShellRequest } from "@notation/factory";
 import { allowsRepo, type OutpostConfig, outpostKey, type Run, type SourceFiles } from "@notation/factory/router";
+import { type CredentialRequest, type CredentialResult, updateCredential } from "./credentials.ts";
 import { loaderContext } from "./loader.ts";
 import type { DeployerService } from "./outpost-api.ts";
 import runnerModules from "factory:runner-modules";
@@ -14,6 +15,7 @@ type Env = OutpostsEnv & {
   LOADER: WorkerLoader;
   FACTORY_BUCKET: R2Bucket;
   OUTPOSTS: DurableObjectNamespace<OutpostDeployment>;
+  CREDENTIALS: DurableObjectNamespace<AccountCredential>;
 } & Record<string, unknown>;
 
 /** The KV key of the `.factory/` files that a repo's outpost was deployed from. */
@@ -116,6 +118,12 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
     return env;
   }
 
+  async credential(request: CredentialRequest): Promise<CredentialResult> {
+    if (!Object.values(this.env.ACCOUNTS).some((account) => account.secrets.includes(request.name))) return { status: 403 };
+    const store = this.env.CREDENTIALS;
+    return store.get(store.idFromName(request.name)).update(request);
+  }
+
   async runnerModule(path: string) {
     return Object.hasOwn(runnerModules, path) ? runnerModules[path]! : null;
   }
@@ -137,3 +145,13 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
 }
 
 export { OutpostDeployment } from "./outpost-deployment.ts";
+
+/** All containers using the same vault binding must take turns refreshing it. */
+export class AccountCredential extends DurableObject<Env> {
+  update(request: CredentialRequest): Promise<CredentialResult> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const seed = await (this.env[request.name] as SecretsStoreSecret).get();
+      return updateCredential(this.ctx.storage, seed, request);
+    });
+  }
+}

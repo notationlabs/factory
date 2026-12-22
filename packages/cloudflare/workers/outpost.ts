@@ -122,6 +122,10 @@ await import(${JSON.stringify(RUNNER_FILE)});
  */
 const runnerSource = async (request: Request, env: Env) => {
   const path = new URL(request.url).pathname.slice(1);
+  if (path === "credential" && request.method === "POST") {
+    const { status, value } = await env.DEPLOYER.credential(await request.json());
+    return new Response(value ?? null, { status, headers: { "cache-control": "no-store" } });
+  }
   const source = path === "runner.ts" ? runner : await env.DEPLOYER.runnerModule(path);
   if (source === null) return new Response("not found", { status: 404 });
   return new Response(source, { headers: { "content-type": "text/typescript" } });

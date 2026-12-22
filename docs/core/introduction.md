@@ -136,6 +136,7 @@ Each tool has its own package. [Installation](./installation.md#package-summary)
 | :--- | :--- | :--- |
 | :logo{name=github} [GitHub](../reference/github.md) | `@notation/factory-github` | Triggers, replies and repository tokens |
 | :logo{name=claude} [Claude Code](../reference/claude.md) | `@notation/factory-claude` | Coding agent |
+| [Codex](../reference/codex.md) | `@notation/factory-codex` | Coding agent |
 | :logo{name=cursor} [Cursor](../reference/cursor.md) | `@notation/factory-cursor` | Coding agent |
 | :logo{src="../logos/droid.svg"} [Droid](../reference/droid.md) | `@notation/factory-droid` | Coding agent |
 | :logo{name=cloudflare} [Cloudflare](./cloudflare.md) | `@notation/factory-cloudflare` | The hub and its containers |

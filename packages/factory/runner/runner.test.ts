@@ -5,6 +5,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { type CredentialRequest, updateCredential } from "../../cloudflare/workers/credentials.ts";
 import type { ThreadMessage } from "../router/channel.ts";
 import type { Attach, AttachResult, Heartbeat, MessagesRequest, Relay, Run, TokenRequest } from "../router/run.ts";
 
@@ -122,6 +123,40 @@ esac
 echo "{\\"type\\":\\"result\\",\\"result\\":\\"done\\",\\"session_id\\":\\"$session\\"}"
 `;
 
+const login = (token: string) => JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: "test", refresh_token: token } });
+const authStore = new Map();
+const accountRequests: CredentialRequest[] = [];
+const accountFailures: Record<CredentialRequest["action"], (number | "disconnect")[]> = { acquire: [], renew: [], release: [] };
+
+const FAKE_CODEX = `#!/bin/sh
+set -e
+cat > "${calls}.prompt"
+printf '%s\\n' "$(pwd)" "$(gh)" "$*" >> "${calls}"
+test -z "$CODEX_AUTH_JSON"
+auth="$CODEX_HOME/auth.json"
+test "$(ls -l "$auth" | cut -c1-10)" = "-rw-------"
+case "$*" in
+  *resume*) test "$(cat "$auth")" = '${login("fresh")}' ;;
+  *) test "$(cat "$auth")" = '${login("original")}' ;;
+esac
+if grep -q 'pause during refresh' "${calls}.prompt"; then
+  printf '{' > "$auth"
+  sleep 0.6
+fi
+printf '%s' '${login("fresh")}' > "$auth"
+if grep -q 'pause during refresh' "${calls}.prompt"; then sleep 0.6; fi
+dir="$CODEX_HOME/sessions/2026/12/22"
+mkdir -p "$dir"
+file="$dir/rollout-2026-12-22T10-00-00-thread1.jsonl"
+case "$*" in
+  *resume*) test -s "$file" ;;
+esac
+echo event >> "$file"
+echo '{"type":"thread.started","thread_id":"thread1"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"done"}}'
+echo '{"type":"turn.completed"}'
+`;
+
 // A fake Cursor Agent: like the fake Claude Code, but for Cursor's CLI and
 // its stream-json events. It fails, or writes messages before its result,
 // when the prompt says so. A subagent's text is nested in the task tool's
@@ -207,6 +242,7 @@ done
 /** The hub's runner modules, by the path the runner fetches them at. */
 const MODULES: Record<string, string> = {
   "runtimes/claude.ts": join(import.meta.dirname, "../../claude/runtime/runner.ts"),
+  "runtimes/codex.ts": join(import.meta.dirname, "../../codex/runtime/runner.ts"),
   "runtimes/cursor.ts": join(import.meta.dirname, "../../cursor/runtime/runner.ts"),
   "runtimes/droid.ts": join(import.meta.dirname, "../../droid/runtime/runner.ts"),
   "code-host.ts": join(import.meta.dirname, "../../github/runner/index.ts"),
@@ -277,6 +313,7 @@ before(async () => {
   mkdirSync(home);
   mkdirSync(tmp);
   writeFileSync(join(bin, "claude"), FAKE_CLAUDE, { mode: 0o755 });
+  writeFileSync(join(bin, "codex"), FAKE_CODEX, { mode: 0o755 });
   writeFileSync(join(bin, "agent"), FAKE_CURSOR, { mode: 0o755 });
   writeFileSync(join(bin, "droid"), FAKE_DROID, { mode: 0o755 });
   writeFileSync(join(bin, "gh"), FAKE_GH, { mode: 0o755 });
@@ -298,8 +335,24 @@ before(async () => {
   server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk) => chunks.push(chunk));
-    request.on("end", () => {
+    request.on("end", async () => {
       const { pathname } = new URL(request.url!, "http://test");
+      if (pathname === "/modules/credential") {
+        const body: CredentialRequest = JSON.parse(Buffer.concat(chunks).toString());
+        accountRequests.push(body);
+        const failure = accountFailures[body.action].shift();
+        if (typeof failure === "number") {
+          response.statusCode = failure;
+          return response.end();
+        }
+        const { status, value } = await updateCredential({
+          get: async (key) => authStore.get(key),
+          put: async (key, value) => { authStore.set(key, value); },
+        }, login("original"), body);
+        if (failure === "disconnect") return response.destroy();
+        response.statusCode = status;
+        return response.end(value);
+      }
       if (pathname.startsWith("/modules/")) {
         const file = MODULES[pathname.slice("/modules/".length)];
         response.statusCode = file ? 200 : 404;
@@ -383,6 +436,7 @@ const startRunner = async () => {
       PATH: `${bin}:${process.env.PATH}`,
       HOME: home,
       FACTORY_DATA: data,
+      CODEX_AUTH_JSON: login("original"),
       FACTORY_TMP: tmp,
       FACTORY_TMP_SAVE_LIMIT: String(1024 * 1024),
       FACTORY_PROC_DIR: proc,
@@ -392,6 +446,8 @@ const startRunner = async () => {
       FACTORY_TOKEN_REFRESH_MS: "300",
       FACTORY_PROGRESS_INTERVAL_MS: "100",
       FACTORY_SAVE_INTERVAL_MS: "200",
+      FACTORY_ACCOUNT_RENEW_MS: "250",
+      FACTORY_ACCOUNT_RETRY_MS: "75",
       FACTORY_HEARTBEAT_INTERVAL_MS: "200",
       FACTORY_DONE_RETRY_MS: "50",
       FACTORY_FINISH_RETRY_MS: "50",
@@ -519,6 +575,148 @@ test("a later run in the same conversation and worktree resumes its session", as
   await post(run({ id, message: say(id, "fix it") }));
   await nextReply();
   assert.match(lastCall()[2]!, /--resume s-issue-1/);
+});
+
+test("a Codex follow-up restores the dated transcript and resumes the same thread", async () => {
+  const agent = { id: "assistant", runtime: "codex", model: "gpt-5", effort: "medium" };
+  const id = "github:acme/api#303";
+  const send = (text: string) => post(run({ id, message: say(id, text) }, { runtimes: ["codex"], agent }));
+  const home = join(data, "agents", "assistant", ".codex");
+  assert.ok(!existsSync(join(home, "auth.json")));
+  await send("fix it");
+  assert.equal((await nextReply()).text, "done");
+  assert.equal(lastCall()[2], 'exec --json --dangerously-bypass-approvals-and-sandbox -c forced_login_method="chatgpt" -c cli_auth_credentials_store="file" --model gpt-5 -c model_reasoning_effort="medium"');
+  assert.match(lastPrompt(), /You're running headless.*fix it/s);
+  assert.ok(!existsSync(join(home, "auth.json")));
+  rmSync(home, { recursive: true });
+  rmSync(join(data, "sessions", "github-acme-api-303", "assistant.json"));
+  await send("carry on");
+  assert.equal((await nextReply()).text, "done");
+  assert.match(lastCall()[2]!, /resume thread1$/);
+  const connect = (lease: string, seed: string) => attach({
+    lease,
+    env: { CODEX_AUTH_JSON: seed },
+    worktree: { branch: "issue-1" },
+    session: { conversation: id, agent, runtimeSession: "thread1" },
+  });
+  const invalid = await connect("invalid", "sensitive-content");
+  assert.equal(invalid.status, 500);
+  assert.doesNotMatch(await invalid.text(), /sensitive-content/);
+  const response = await connect("login", login("original"));
+  assert.equal(response.status, 200);
+  const script = readFileSync(((await response.json()) as AttachResult).script, "utf8");
+  assert.match(script, /--dangerously-bypass-approvals-and-sandbox/);
+  assert.ok(!script.includes("refresh_token"));
+  assert.doesNotMatch(readFileSync(join(data, "shell", "env"), "utf8"), /CODEX_AUTH_JSON/);
+  assert.equal(readFileSync(join(home, "auth.json"), "utf8"), login("fresh"));
+  writeFileSync(join(home, "auth.json"), login("interactive"));
+  assert.equal((await releaseLease("login")).status, 200);
+  assert.equal(authStore.get("credential").value, login("interactive"));
+  assert.ok(!existsSync(join(home, "auth.json")));
+});
+
+const sendAccountRun = (issue: number, body: string) => {
+  const id = `github:acme/api#${issue}`;
+  return post(run({ id, message: say(id, body) }, {
+    runtimes: ["codex"], agent: { id: "assistant", runtime: "codex" },
+  }));
+};
+
+for (const { failures, notice, issue } of [
+  { failures: [409, 503], notice: /Waiting for another session to release the Codex account/, issue: 304 },
+  { failures: ["disconnect"], notice: /Waiting for the hub to grant access to the Codex account/, issue: 309 },
+] as const) {
+  test(`a run retries with the same lease after ${failures.join(" then ")}`, async () => {
+    authStore.clear();
+    accountRequests.length = 0;
+    accountFailures.acquire = [...failures];
+    await sendAccountRun(issue, "wait for account");
+    assert.match((await nextReply()).text, notice);
+    const started = await nextReply();
+    const final = started.done ? started : await nextReply();
+    assert.equal(final.text, "done");
+    const attempts = accountRequests.filter((r) => r.action === "acquire");
+    assert.equal(attempts.length, failures.length + 1);
+    assert.equal(new Set(accountRequests.map((r) => r.lease)).size, 1);
+    assert.equal(authStore.get("credential").owner, undefined);
+  });
+}
+
+test("a refused account fails immediately without polling", async () => {
+  authStore.clear();
+  accountRequests.length = 0;
+  accountFailures.acquire = [403];
+  await sendAccountRun(310, "refused");
+  assert.match((await nextReply()).text, /The run failed: .*HTTP 403/);
+  assert.deepEqual(accountRequests.map((r) => r.action), ["acquire"]);
+});
+
+test("interactive resume releases a grant after exhausting retries even if the first response was lost", async () => {
+  authStore.clear();
+  accountRequests.length = 0;
+  accountFailures.acquire = ["disconnect", 503, 503];
+  const response = await attach({
+    lease: "retry-login",
+    env: { CODEX_AUTH_JSON: login("original") },
+    worktree: { branch: "issue-1" },
+    session: { conversation: "github:acme/api#311", agent: { id: "assistant", runtime: "codex" }, runtimeSession: "thread1" },
+  });
+  assert.equal(response.status, 500);
+  assert.match(await response.text(), /HTTP 503/);
+  assert.deepEqual(accountRequests.map((r) => r.action), ["acquire", "acquire", "acquire", "release"]);
+  assert.equal(new Set(accountRequests.map((r) => r.lease)).size, 1);
+  assert.equal(authStore.get("credential").owner, undefined);
+});
+
+test("a temporary release failure retries without adding a warning to the answer", async () => {
+  authStore.clear();
+  accountFailures.release = [503];
+  await sendAccountRun(308, "retry release");
+  assert.equal((await nextReply()).text, "done");
+  assert.equal(authStore.get("credential").value, login("fresh"));
+  assert.equal(authStore.get("credential").owner, undefined);
+});
+
+test("a failed renewal and a partial login do not stop a running CLI", async () => {
+  authStore.clear();
+  accountRequests.length = 0;
+  accountFailures.renew = [503];
+  await sendAccountRun(305, "pause during refresh");
+  assert.equal((await nextReply()).text, "done");
+  const renewals = accountRequests.filter((r) => r.action === "renew");
+  assert.ok(renewals.length >= 3);
+  assert.ok(renewals.some((r) => r.value === undefined));
+  assert.ok(renewals.some((r) => r.value === login("fresh")));
+  assert.equal(authStore.get("credential").value, login("fresh"));
+});
+
+test("a rejected renewal stops the CLI without retrying a lost lease", async () => {
+  authStore.clear();
+  accountRequests.length = 0;
+  accountFailures.renew = [410];
+  await sendAccountRun(306, "pause during refresh");
+  assert.match((await nextReply()).text, /The run failed: .*HTTP 410/);
+  assert.deepEqual(accountRequests.map((r) => r.action), ["acquire", "renew"]);
+});
+
+test("an outage at release preserves the reply and retries the refresh before the next acquire", async () => {
+  authStore.clear();
+  accountRequests.length = 0;
+  accountFailures.release = [503, 503, 503];
+  await sendAccountRun(307, "finish during outage");
+  const reply = await nextReply();
+  assert.match(reply.text, /^done\n\n> Factory couldn't finish saving the Codex login/);
+  assert.doesNotMatch(reply.text, /refresh_token/);
+  const releases = accountRequests.filter((r) => r.action === "release");
+  assert.equal(releases.length, 3);
+  const path = join(data, "agents", "assistant", ".codex", `auth.json.pending-${releases[0]!.lease}`);
+  assert.equal(readFileSync(path, "utf8"), login("fresh"));
+  accountRequests.length = 0;
+  await sendAccountRun(307, "continue after outage");
+  assert.equal((await nextReply()).text, "done");
+  assert.deepEqual(accountRequests[0], releases[0]);
+  assert.equal(accountRequests[1]?.action, "acquire");
+  assert.ok(!existsSync(path));
 });
 
 test("a cursor run invokes agent in print mode with the system prompt before the messages on stdin, and resumes its session", async () => {
@@ -973,8 +1171,8 @@ test("the system prompt tells the agent how not to reply", async () => {
 
 test("a run of a runtime that the hub has no runner module for replies with the error", async () => {
   const id = "github:acme/api#4";
-  await post(run({ id, message: say(id, "go") }, { agent: { id: "coder", runtime: "codex" } }));
-  assert.match((await nextReply()).text, /The run failed: The runner can't run agents of the runtime codex: The hub has no runner module runtimes\/codex\.ts\./);
+  await post(run({ id, message: say(id, "go") }, { agent: { id: "coder", runtime: "missing" } }));
+  assert.match((await nextReply()).text, /The run failed: The runner can't run agents of the runtime missing: The hub has no runner module runtimes\/missing\.ts\./);
 });
 
 test("a failed run replies with the error, and its session has still seen the thread", async () => {

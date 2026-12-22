@@ -20,7 +20,7 @@ In your infrastructure repository (`factory.infra.ts` and `notation.config.ts`),
 @pm.dev("@notation/cli @notation/core @notation/std @notation/factory @notation/factory-cloudflare @notation/factory-github @notation/factory-claude")
 ```
 
-Add `@notation/factory-cursor` or `@notation/factory-droid` if your hub also provides accounts for Cursor Agent or Droid.
+For Codex, Cursor Agent or Droid, add the corresponding package from the table below.
 
 ## Outpost packages
 
@@ -43,6 +43,7 @@ Each package belongs to the hub, to outposts, or to both:
 | `@notation/factory-cloudflare` | Hub |
 | `@notation/factory-github` | Hub and outposts |
 | `@notation/factory-claude` | Hub and outposts |
+| `@notation/factory-codex` | Hub and outposts |
 | `@notation/factory-cursor` | Hub and outposts |
 | `@notation/factory-droid` | Hub and outposts |
 
@@ -55,6 +56,7 @@ Deploying a hub and subscribing repositories require local authentication for ea
 | `@notation/factory-github` | Authenticated `gh` CLI session or `GH_TOKEN` |
 | `@notation/factory-cloudflare` | `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` environment variables |
 | `@notation/factory-claude` | `CLAUDE_CODE_OAUTH_TOKEN` generated via `claude setup-token` |
+| `@notation/factory-codex` | [Sign in to ChatGPT](../reference/codex.md#sign-in) in each instance |
 | `@notation/factory-cursor` | `CURSOR_API_KEY` from the Cursor dashboard |
 | `@notation/factory-droid` | `FACTORY_API_KEY` from Factory account settings |
 

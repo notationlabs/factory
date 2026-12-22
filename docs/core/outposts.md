@@ -101,7 +101,7 @@ The deployer strips TypeScript types with Sucrase and evaluates `.factory/infra.
 | Local outpost files | Relative TypeScript and JavaScript modules resolve within `.factory/` |
 | Core package | `@notation/factory` omits hub-only exports such as `OutpostSecret` |
 | GitHub package | `@notation/factory-github` omits `CodeHost`, `OperatorAuth`, and `Connection` constructors |
-| Agent packages | Claude, Cursor, and Droid packages expose `Agent` and `runtime` only |
+| Agent packages | Claude, Codex, Cursor, and Droid packages provide `Agent` and `runtime` for outposts |
 
 Inside outposts, the GitHub package exposes only `Connection.get(name)` rather than connection constructors. Resource constructors still validate local invariants during evaluation – `Container` rejects duplicate runtimes, and `Trigger` rejects missing runtimes or setting `base` without a worktree function.
 

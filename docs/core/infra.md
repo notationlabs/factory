@@ -72,7 +72,7 @@ Each component has a distinct responsibility in the hub:
 
 Each repository then declares its own triggers, containers, policies, and agents in `.factory/infra.ts`. See [Declaring Outposts](./outposts.md).
 
-Every runtime used in an outpost needs a matching `Account` on the deployer so containers receive its credentials and, when using the default image, its setup script. To add support for another provider, channel, or runtime, see [Plugin Overview](../authoring/plugins.md).
+Register an `Account` on the deployer for each runtime. The hub supplies its installer, runner and any account secrets. For Codex, [sign in on the instance](../reference/codex.md#sign-in). To add support for another provider, channel, or runtime, see [Plugin Overview](../authoring/plugins.md).
 
 ## Hub configuration files
 
@@ -129,7 +129,7 @@ Use `OutpostSecret` from `@notation/factory` to pass repository-specific environ
 
 ## Multiple connections and accounts
 
-Declare multiple `github.Connection` resources to connect separate organizations or personal accounts, and pass multiple `Account` resources to support Claude Code, Cursor Agent, and Droid in the same hub:
+Declare multiple `github.Connection` resources to connect separate organizations or personal accounts, and pass multiple `Account` resources to support Claude Code, Codex, Cursor Agent, and Droid in the same hub:
 
 ```ts [factory.infra.ts]
 const orgGh = new github.Connection("acme-gh", { org: "acme", router });

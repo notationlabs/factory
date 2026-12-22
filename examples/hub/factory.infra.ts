@@ -1,5 +1,6 @@
 import * as claude from "@notation/factory-claude";
 import * as cloudflare from "@notation/factory-cloudflare";
+import * as codex from "@notation/factory-codex";
 import * as droid from "@notation/factory-droid";
 import * as github from "@notation/factory-github";
 import { sqlite } from "@notation/core/config";
@@ -50,6 +51,6 @@ new cloudflare.Deployer("deployer", {
   // For this test hub only. In production, pass the name and token of a remote
   // state store.
   state: sqlite(),
-  accounts: [claudeAccount, droidAccount],
+  accounts: [claudeAccount, new codex.Account("codex"), droidAccount],
   regions: ["WEUR"],
 });

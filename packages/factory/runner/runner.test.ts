@@ -122,6 +122,22 @@ esac
 echo "{\\"type\\":\\"result\\",\\"result\\":\\"done\\",\\"session_id\\":\\"$session\\"}"
 `;
 
+const FAKE_CODEX = `#!/bin/sh
+set -e
+cat > "${calls}.prompt"
+printf '%s\\n' "$(pwd)" "$(gh)" "$*" >> "${calls}"
+dir="$CODEX_HOME/sessions/2026/12/22"
+mkdir -p "$dir"
+file="$dir/rollout-2026-12-22T10-00-00-thread1.jsonl"
+case "$*" in
+  *resume*) test -s "$file" ;;
+esac
+echo event >> "$file"
+echo '{"type":"thread.started","thread_id":"thread1"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
+echo '{"type":"turn.completed"}'
+`;
+
 // A fake Cursor Agent: like the fake Claude Code, but for Cursor's CLI and
 // its stream-json events. It fails, or writes messages before its result,
 // when the prompt says so. A subagent's text is nested in the task tool's
@@ -207,6 +223,7 @@ done
 /** The hub's runner modules, by the path the runner fetches them at. */
 const MODULES: Record<string, string> = {
   "runtimes/claude.ts": join(import.meta.dirname, "../../claude/runtime/runner.ts"),
+  "runtimes/codex.ts": join(import.meta.dirname, "../../codex/runtime/runner.ts"),
   "runtimes/cursor.ts": join(import.meta.dirname, "../../cursor/runtime/runner.ts"),
   "runtimes/droid.ts": join(import.meta.dirname, "../../droid/runtime/runner.ts"),
   "code-host.ts": join(import.meta.dirname, "../../github/runner/index.ts"),
@@ -277,6 +294,7 @@ before(async () => {
   mkdirSync(home);
   mkdirSync(tmp);
   writeFileSync(join(bin, "claude"), FAKE_CLAUDE, { mode: 0o755 });
+  writeFileSync(join(bin, "codex"), FAKE_CODEX, { mode: 0o755 });
   writeFileSync(join(bin, "agent"), FAKE_CURSOR, { mode: 0o755 });
   writeFileSync(join(bin, "droid"), FAKE_DROID, { mode: 0o755 });
   writeFileSync(join(bin, "gh"), FAKE_GH, { mode: 0o755 });
@@ -519,6 +537,24 @@ test("a later run in the same conversation and worktree resumes its session", as
   await post(run({ id, message: say(id, "fix it") }));
   await nextReply();
   assert.match(lastCall()[2]!, /--resume s-issue-1/);
+});
+
+test("a Codex follow-up restores the dated transcript and resumes the same thread", async () => {
+  const agent = { id: "assistant", runtime: "codex", model: "gpt-5", effort: "medium" };
+  const id = "github:acme/api#303";
+  const send = (text: string) => post(run({ id, message: say(id, text) }, { runtimes: ["codex"], agent }));
+  const home = join(data, "agents", "assistant", ".codex");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "auth.json"), JSON.stringify({ auth_mode: "chatgpt" }));
+  await send("fix it");
+  assert.equal((await nextReply()).text, "done");
+  assert.equal(lastCall()[2], 'exec --json --sandbox workspace-write -c forced_login_method="chatgpt" --model gpt-5 -c model_reasoning_effort="medium"');
+  assert.match(lastPrompt(), /You're running headless.*fix it/s);
+  rmSync(join(home, "sessions"), { recursive: true });
+  rmSync(join(data, "sessions", "github-acme-api-303", "assistant.json"));
+  await send("carry on");
+  assert.equal((await nextReply()).text, "done");
+  assert.match(lastCall()[2]!, /resume thread1$/);
 });
 
 test("a cursor run invokes agent in print mode with the system prompt before the messages on stdin, and resumes its session", async () => {
@@ -973,8 +1009,8 @@ test("the system prompt tells the agent how not to reply", async () => {
 
 test("a run of a runtime that the hub has no runner module for replies with the error", async () => {
   const id = "github:acme/api#4";
-  await post(run({ id, message: say(id, "go") }, { agent: { id: "coder", runtime: "codex" } }));
-  assert.match((await nextReply()).text, /The run failed: The runner can't run agents of the runtime codex: The hub has no runner module runtimes\/codex\.ts\./);
+  await post(run({ id, message: say(id, "go") }, { agent: { id: "coder", runtime: "missing" } }));
+  assert.match((await nextReply()).text, /The run failed: The runner can't run agents of the runtime missing: The hub has no runner module runtimes\/missing\.ts\./);
 });
 
 test("a failed run replies with the error, and its session has still seen the thread", async () => {

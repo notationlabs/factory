@@ -24,7 +24,7 @@ The router receives events from each connection. The deployer provisions contain
 | `Vault`, `Router`, `Deployer`, `Service` | `factory-cloudflare` |
 | `Connection`, `Channel`, `CodeHost`, `Policy` | `factory-github` |
 | `OperatorAuth` | `factory-github` |
-| `Account`, `Agent`, `runtime` | `factory-claude`, `factory-cursor`, `factory-droid` |
+| `Account`, `Agent`, `runtime` | `factory-claude`, `factory-codex`, `factory-cursor`, `factory-droid` |
 
 An outpost's `.factory/infra.ts` does not name the hosting provider, so the hub can move between providers without changing repository configs. To add a service, see the [plugin authoring guide](docs/authoring/plugins.md).
 

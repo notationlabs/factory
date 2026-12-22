@@ -23,6 +23,9 @@ importers:
       '@notation/factory-cli':
         specifier: workspace:*
         version: link:packages/cli
+      '@notation/factory-codex':
+        specifier: workspace:*
+        version: link:packages/codex
       '@notation/factory-cursor':
         specifier: workspace:*
         version: link:packages/cursor
@@ -120,6 +123,9 @@ importers:
       '@notation/factory-cloudflare':
         specifier: workspace:*
         version: link:../../packages/cloudflare
+      '@notation/factory-codex':
+        specifier: workspace:*
+        version: link:../../packages/codex
       '@notation/factory-droid':
         specifier: workspace:*
         version: link:../../packages/droid
@@ -202,6 +208,19 @@ importers:
       memfs:
         specifier: 4.80.1
         version: 4.80.1
+      valibot:
+        specifier: ^1.1.0
+        version: 1.5.0(typescript@7.0.2)
+    devDependencies:
+      '@notation/factory':
+        specifier: workspace:*
+        version: link:../factory
+
+  packages/codex:
+    dependencies:
+      '@notation/resource':
+        specifier: 0.37.0
+        version: 0.37.0
       valibot:
         specifier: ^1.1.0
         version: 1.5.0(typescript@7.0.2)

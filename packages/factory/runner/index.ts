@@ -723,6 +723,18 @@ const loadRuntime = (id: string) =>
     throw new Error(`The runner can't run agents of the runtime ${id}: ${message(error)}`);
   });
 
+const projectTranscripts = async (transcripts: string, id: string) => {
+  const paths: string[] = [];
+  for (const project of await readdir(transcripts).catch(() => [])) {
+    for (const name of [`${id}.jsonl`, `${id}.settings.json`, id]) {
+      // Runtimes name the directories after the working directory, so
+      // they start with "-", which tar would read as an option.
+      if (existsSync(join(transcripts, project, name))) paths.push(`./${join(project, name)}`);
+    }
+  }
+  return paths;
+};
+
 /**
  * Saves the conversation's session to the state store: its transcript
  * files, as a tarball of their paths under the runtime's transcripts
@@ -730,15 +742,14 @@ const loadRuntime = (id: string) =>
  * messages. Returns the session and the transcripts' sizes and times, and
  * skips the upload if they are `previous`, which an earlier save returned.
  */
-const saveSession = async (run: SessionOwner, transcripts: string, session: Session, previous?: string) => {
-  const paths: string[] = [];
-  for (const project of await readdir(transcripts).catch(() => [])) {
-    for (const name of [`${session.id}.jsonl`, `${session.id}.settings.json`, session.id]) {
-      // Runtimes name the directories after the working directory, so
-      // they start with "-", which tar would read as an option.
-      if (existsSync(join(transcripts, project, name))) paths.push(`./${join(project, name)}`);
-    }
-  }
+const saveSession = async (
+  run: SessionOwner,
+  transcripts: string,
+  session: Session,
+  previous: string | undefined,
+  pathsFor = projectTranscripts,
+) => {
+  const paths = await pathsFor(transcripts, session.id);
   const stats = await Promise.all(paths.map((path) => stat(join(transcripts, path)).catch(() => undefined)));
   const saved = JSON.stringify([session, paths, stats.map((s) => s && [s.size, s.mtimeMs])]);
   if (saved === previous) return saved;
@@ -769,6 +780,7 @@ const saver = (
   worktree: Worktree,
   transcripts: string,
   session: () => Session | undefined,
+  pathsFor?: RuntimeRunner["transcriptPaths"],
 ) => {
   const last: { worktree?: string; session?: string; tmp?: string; tmpTooBig?: number } = {};
   let inflight: Promise<void> | undefined;
@@ -791,7 +803,7 @@ const saver = (
       const saving: Session = last.tmpTooBig === undefined ? rest : { ...rest, tmpTooBig: last.tmpTooBig };
       // The next run reads the session from disk if the container is still awake.
       await writeSession(run, saving);
-      last.session = await saveSession(run, transcripts, saving, last.session);
+      last.session = await saveSession(run, transcripts, saving, last.session, pathsFor);
     }
   };
   return {
@@ -1265,7 +1277,7 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
   let sessionId = session?.id;
   let sessionSeen = session?.seen ?? {};
   const current = () => (sessionId ? { id: sessionId, cwd: worktree.path, seen: sessionSeen } : undefined);
-  const saves = saver(run, worktree, transcripts, current);
+  const saves = saver(run, worktree, transcripts, current, adapter.transcriptPaths);
   try {
     await writeFiles([run.files, agentFiles(run)], {
       worktree: worktree.path,
@@ -1769,7 +1781,7 @@ const attach = async (body: Attach): Promise<AttachResult> => {
     const answer: AttachResult = { script, ...(notes.length && { notes }) };
     const lease: Lease = { answer };
     if (current && owner) {
-      const saves = saver({ ...owner, id: `lease:${body.lease}` }, worktree, transcripts, () => current);
+      const saves = saver({ ...owner, id: `lease:${body.lease}` }, worktree, transcripts, () => current, adapter?.transcriptPaths);
       const stopSaving = saves.during();
       lease.end = async () => {
         stopSaving();

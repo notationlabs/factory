@@ -35,6 +35,7 @@ The container runner loads `runtimes/<id>.ts` dynamically without `node_modules`
 | `command` | Required; CLI executable name verified on `PATH` |
 | `name` | Required; display name shown in error messages |
 | `configDir` | Required; relative config dotdir such as `".claude"` persisted across sleeps |
+| `transcriptPaths` | Optional. Return the session’s paths relative to the transcript directory when the CLI uses a different layout, such as dated rollout files. |
 | `transcripts` | Required; transcript subdirectory relative to `configDir`, such as `"projects"` |
 | `configEnv` | Recommended; returns env vars pointing the CLI at `/data/agents/<agent>/<configDir>` |
 | `homeFiles` | Optional; home filenames such as `[".claude.json"]` mirrored into `configDir` |

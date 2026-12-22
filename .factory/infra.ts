@@ -1,5 +1,6 @@
 import { Container, Trigger } from "@notation/factory";
 import * as claude from "@notation/factory-claude";
+import * as codex from "@notation/factory-codex";
 import * as cursor from "@notation/factory-cursor";
 import * as droid from "@notation/factory-droid";
 import * as github from "@notation/factory-github";
@@ -30,21 +31,32 @@ const cursorCoder = new cursor.Agent("cursor-coder", {
   model: "grok-4.7-medium-fast",
 });
 
-const agents = { claude: claudeCoder, droid: droidCoder, cursor: cursorCoder };
+const codexDev = new Container("codex", {
+  image: "./Dockerfile",
+  runtimes: [codex.runtime],
+  policies: [code],
+});
+
+const codexCoder = new codex.Agent("codex-coder", {
+  effort: "medium",
+});
+
+const agents = { claude: claudeCoder, codex: codexCoder, droid: droidCoder, cursor: cursorCoder };
 
 for (const [name, agent] of Object.entries(agents)) {
+  const container = agent === codexCoder ? codexDev : dev;
   const mention = `@${name}`;
   const worktree = (event: { issue: { number: number } }) => `issue-${event.issue.number}`;
   new Trigger(`${name}-mention`, {
     event: gh.issueComment({ actions: ["created", "edited"], mention, from: github.collaborators() }),
     worktree,
     agent,
-    container: dev,
+    container,
   });
   new Trigger(`${name}-issue`, {
     event: gh.issue({ actions: ["opened", "edited"], mention, from: github.collaborators() }),
     worktree,
     agent,
-    container: dev,
+    container,
   });
 }

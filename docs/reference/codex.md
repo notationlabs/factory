@@ -61,6 +61,10 @@ Codex refreshes its own login. The Cloudflare hub stores the refreshed file sepa
 
 To replace the login, create a fresh login in another private directory, update `CODEX_AUTH_JSON`, and redeploy the hub. Restart containers that still have the old environment. To revoke access, revoke the login with the provider and remove the account from the hub. See [how Factory coordinates refreshes](../internals/runner-execution.md#account-credentials).
 
+## Container image
+
+The runtime installs the full Linux CLI package in `/opt/codex` and links `/usr/local/bin/codex` to its entry point. The image build checks that `codex-code-mode-host` and `codex-exec-server` both start. If an older image reports a missing helper, update the hub's `@notation/factory-codex` package and deploy the hub to rebuild the outpost image.
+
 ## Runs and follow-ups
 
 Factory passes `--dangerously-bypass-approvals-and-sandbox` to both `codex exec --json` and `codex resume`. The container provides isolation. Codex can write to the bare Git clone outside the worktree, push commits and run `gh` without prompting. Only let trusted users trigger runs. Codex sends commentary to the progress comment and the completed answer to the thread. Later mentions resume the thread by ID. Use [`factory container resume`](./cli.md#factory-container-resume) to open it interactively.

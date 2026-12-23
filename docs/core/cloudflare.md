@@ -91,6 +91,14 @@ The store keeps the hub and each repo's outpost in separate Durable Objects, so 
 
 Both also take `sqlite()` from `@notation/core/config`. Don't use it in production. In `notation.config.ts` it keeps the hub's state in a local file, `.notation/workflows.db`, so only that machine can deploy the hub. In the deployer it keeps the outposts' state in the deployer's own Durable Objects.
 
+### Upgrade the store
+
+`factory infra up` doesn't upgrade an existing store. When a Factory release says that it needs a newer store, upgrade the store before you deploy the hub:
+
+1. Update the `@notation/*` packages in the hub.
+2. Run `notation state deploy`, which deploys the store's Worker from the installed packages and keeps its state.
+3. Run `factory infra up`.
+
 ### Change the outposts' store
 
 You can point the deployer at another store. The next deploy of each repo finds its outpost's resources by name, records them in the new store, and builds each container once more. A container that you remove before that deploy stays in Cloudflare, so deploy each outpost once before you remove containers from it.

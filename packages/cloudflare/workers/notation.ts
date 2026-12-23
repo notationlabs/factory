@@ -86,10 +86,22 @@ export const reconcile = async (
     }),
   });
   const ended = new EventEmitter();
+  // Durable parks a run that doesn't repeat its recorded steps when it
+  // resumes. A parked run never ends, so this stops the wait for it.
+  const diverged = new AbortController();
   const dispatcher = new ExecutionDispatcher(runtime, {
     logger,
     filter: { executionIds: [executionId] },
-    invoker: { workflowEndEmitter: ended, deliver: (event, delivery) => runner.run(event, { ...delivery, logger }) },
+    invoker: {
+      workflowEndEmitter: ended,
+      deliver: async (event, delivery) => {
+        const outcome = await runner.run(event, { ...delivery, logger });
+        if (outcome.status === "diverged") {
+          diverged.abort(new Error(`Notation's run stopped, because it didn't repeat its recorded steps when it resumed: ${outcome.message}`));
+        }
+        return outcome;
+      },
+    },
   });
   try {
     await runtime.executions.admit({
@@ -102,7 +114,7 @@ export const reconcile = async (
     // `ended` fires when the run ends, so the poll is only a fallback. The
     // interval is long because each poll is a request to the state store.
     const observer = createExecutionObserver(runtime.executions, { notifier: ended, pollInterval: 5_000 });
-    const outcome = await observer.wait(executionId);
+    const outcome = await observer.wait(executionId, { signal: diverged.signal });
     if (outcome?.status === "failed") throw outcome.error;
     if (outcome?.status !== "completed") throw new Error(`Notation's run ended as ${outcome?.status ?? "unknown"}.`);
   } finally {

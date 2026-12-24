@@ -43,6 +43,12 @@ export type Conversation = {
   event?: string;
   /** Whether the message that started the run asks for a new session, such as a GitHub comment that starts with `/new`. */
   newSession?: boolean;
+  /**
+   * Set when the message asks to compact the agent's session, such as a
+   * GitHub comment that starts with `/compact`. `focus` is what the message
+   * says to keep. The agent doesn't act on the message.
+   */
+  compact?: { focus?: string };
   /** What the conversation is, such as `GitHub issue`, for the runner's system prompt. */
   channel?: string;
   /** Text that the runner adds to its system prompt, such as which repo the conversation is in. */

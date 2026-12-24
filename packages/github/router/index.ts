@@ -2,6 +2,7 @@ import {
   type AuthorCheck,
   type Channel,
   type ChannelContext,
+  type Conversation,
   type Delivery,
   deriveKey,
   hmacHex,
@@ -212,10 +213,14 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const mentions = (body: string, mention: string) =>
   new RegExp(`(?<![\\w@.-])${escapeRegExp(mention)}(?![\\w-])`, "i").test(body);
 
-/** Whether a comment starts with the command `/new`, on its own or after `mention`. */
-const asksForNewSession = (body: string, mention?: string) => {
+/** What a comment asks for if it starts with the command `/new` or `/compact [focus]`, on its own or after `mention`. */
+const commandOf = (body: string, mention?: string): Pick<Conversation, "newSession" | "compact"> => {
   const own = mention ? `(?:${escapeRegExp(mention)}(?![\\w-])[\\s,:]*)?` : "";
-  return new RegExp(`^\\s*${own}/new(?!\\S)`, "i").test(body);
+  const [, name, rest = ""] = new RegExp(`^\\s*${own}/(new|compact)(?!\\S)([^]*)$`, "i").exec(body) ?? [];
+  if (!name) return {};
+  if (name.toLowerCase() === "new") return { newSession: true };
+  const focus = rest.trim();
+  return { compact: focus ? { focus } : {} };
 };
 
 type Selector = {
@@ -453,7 +458,7 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       return {
         id: `github:${thread.repo}#${thread.issue}`.toLowerCase(),
         ...(event ? { event } : { message: payload.comment ? String(payload.comment.id) : OPENING_POST }),
-        ...(payload.comment && asksForNewSession(delivery.data.body, mention) && { newSession: true }),
+        ...(payload.comment && commandOf(delivery.data.body, mention)),
         thread,
         channel: `GitHub ${kind}`,
         context: context(delivery.repo, kind, issue),

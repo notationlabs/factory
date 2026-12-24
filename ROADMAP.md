@@ -4,6 +4,7 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 
 ## Done
 
+- [x] **Compact a session from a comment.** A comment that starts with `/compact [focus]` compacts the agent's session, and the reply gives its size before and after. Claude Code takes `/compact` as a prompt. Codex and Droid compact over their JSON-RPC modes, so a runtime's `compact` can answer its CLI's output. Codex takes no focus, and Cursor Agent can't compact. Not yet tested live.
 - [x] **Find the hub from any directory.** `factory infra status` and `replay` call `--hub`, then the hub that a config file in the current directory names, then the only hub in `~/.config/notation-factory/sessions.json`, where `factory infra sign-in` saves it.
 - [x] **Start a new session from a comment.** A comment that starts with `/new`, on its own or after the agent's mention, starts a new session with the whole thread. The GitHub channel reads the command and sets `newSession` on the conversation, and the runner keeps the message's ID with the session, so a restart of the run resumes the new session. Not yet tested live.
 - [x] **Operators.** The router has admin routes under `/admin/`. An operator signs in with GitHub's web flow for the connection's App: the CLI listens on `http://127.0.0.1:47219/callback`, the GitHub channel exchanges the code with the App's client secret and reads the login and account ID, and the router checks them against `github.OperatorAuth`'s `users`, which lists logins or numeric account IDs, on sign-in and on each request, and returns an admin session that lasts 4 hours. The CLI caches the session per router in `~/.config/notation-factory/sessions.json`. A GitHub App that Factory creates keeps its client secret in the vault, as `<connection>-client-secret`, and has the callback URL. `factory infra status` lists each repo's last deploy and its containers' latest builds, which the router keeps in KV under their own keys, and the failed deliveries. `factory infra replay` replays every failed delivery, or the one it names. At the end of every deploy, `factory infra up` asks the router, with a request signed with the router's sync key, to deploy again every repo that the App can read and the code host's `allow` includes, one at a time, and to remove the outposts of the others. It doesn't sign the operator in, and doesn't wait. The sync key is a `RecordedKey` that Notation state records, apart from the root key. The CLI finds the router by `router` in `factory.config.ts`, and deploy prints the router's URL when it's new. `cloudflare.OperatorAuth` can't sign operators in yet. Not yet tested live.
@@ -39,8 +40,6 @@ These items have to be done before Factory's agents work on `notationlabs/factor
 
 In priority order.
 
-- [ ] **Sessions:**
-  - Let a comment start with `/compact [focus]` to compact the session and reply with its size before and after.
 - [ ] **Runner:**
   - Disable harness commit trailers. Optionally set a custom commit trailer.
   - Make the run timeout configurable, instead of the fixed 2 hours.

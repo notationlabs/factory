@@ -29,7 +29,7 @@ export type {
   Runtime,
   TriggerEntry,
 } from "./outpost.ts";
-export type { CodeHostRunner, Interactive, InteractiveContext, RunContext, RunStats, RuntimeOutput, RuntimeRunner, ToolCall } from "./runner.ts";
+export type { CodeHostRunner, Compaction, CompactCall, Interactive, InteractiveContext, RunContext, RunStats, RuntimeOutput, RuntimeRunner, ToolCall } from "./runner.ts";
 export {
   ACCESS_PERMISSIONS,
   type AccessPermission,

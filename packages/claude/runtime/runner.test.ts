@@ -86,3 +86,35 @@ test("interactive marks onboarding as done and the worktree as trusted, and keep
     projects: { "/w": { hasTrustDialogAccepted: true } },
   });
 });
+
+const compactCall = (focus?: string) =>
+  claude.compact!(
+    { agent: { id: "coder", runtime: "claude" } } as Parameters<NonNullable<typeof claude.compact>>[0],
+    { cwd: "/w", prompt: "", systemPrompt: "", dataDir: "/data", configDir: "/c" },
+    "s1",
+    focus,
+  );
+
+test("compact resumes the session with /compact, and reads the sizes from the compact_boundary event", async () => {
+  const call = await compactCall("keep the plan");
+  assert.equal(call.input, "/compact keep the plan");
+  assert.deepEqual(call.args.slice(-2), ["--resume", "s1"]);
+  assert.equal((await compactCall()).input, "/compact");
+  const result = { type: "result", result: "", session_id: "s1", num_turns: 0, total_cost_usd: 0.1 };
+  const boundary = { type: "system", subtype: "compact_boundary", session_id: "s1", compact_metadata: { trigger: "manual", pre_tokens: 20_367, post_tokens: 3990 } };
+  const output = call.parse(lines({ type: "system", subtype: "status", compact_result: "success" }, boundary, result));
+  assert.equal(output!.sessionId, "s1");
+  assert.deepEqual(output!.stats, { costUsd: 0.1 });
+  assert.deepEqual(output!.compaction, { before: 20_367, after: 3990, note: "The new size leaves out the system prompt and the tools." });
+});
+
+test("compact says why the session wasn't compacted", async () => {
+  const call = await compactCall();
+  const short = call.parse(lines({ type: "result", result: "Not enough messages to compact.", session_id: "s1" }));
+  assert.equal(short!.compaction, undefined);
+  assert.equal(short!.isError, undefined);
+  assert.equal(short!.result, "Not enough messages to compact.");
+  const failed = call.parse(lines({ type: "system", subtype: "status", compact_result: "failed", compact_error: "it broke" }, { type: "result", result: "" }));
+  assert.equal(failed!.isError, true);
+  assert.equal(failed!.result, "it broke");
+});

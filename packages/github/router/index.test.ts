@@ -333,6 +333,19 @@ test("a comment that starts with /new, on its own or after the agent's mention, 
   });
 });
 
+test("a comment that starts with /compact asks to compact the session, and the rest is its focus", async () => {
+  const mention = "@claude";
+  const compact = async (body: string) => {
+    const delivery = await accepted("issue_comment", { ...commentPayload, comment: { ...commentPayload.comment, body } });
+    return (await keyed.conversation!(delivery, { ...trigger, selector: selector({ from: collaborators, mention }) })).compact;
+  };
+  await withGithub({}, async () => {
+    assert.deepEqual(await compact("/compact"), {});
+    assert.deepEqual(await compact("@claude /compact keep the plan\nand the tests\n"), { focus: "keep the plan\nand the tests" });
+    for (const body of ["@claude please /compact", "/compacted", "/new /compact"]) assert.equal(await compact(body), undefined, body);
+  });
+});
+
 test("an issue's conversation names its opening post as the message that started the run", async () => {
   const opened = { action: "opened", repository: commentPayload.repository, issue: commentPayload.issue };
   await withGithub({}, async () => {

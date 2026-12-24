@@ -54,8 +54,32 @@ export type Interactive = { argv: string[]; env?: Record<string, string> };
  */
 export type InteractiveContext = Pick<RunContext, "cwd" | "dataDir" | "configDir"> & { systemPrompt?: string };
 
-/** What a runtime's CLI said at the end of a run. */
-export type RuntimeOutput = { result?: string; isError?: boolean; sessionId?: string; stats?: RunStats };
+/**
+ * What compacting a session did. `before` and `after` are the session's
+ * context in tokens, if the CLI reports them. `note` is a sentence that the
+ * reply adds, such as what `after` leaves out.
+ */
+export type Compaction = { before?: number; after?: number; note?: string };
+
+/**
+ * What a runtime's CLI said at the end of a run. `compaction` is set when
+ * the CLI compacted the session because of `compact`.
+ */
+export type RuntimeOutput = { result?: string; isError?: boolean; sessionId?: string; stats?: RunStats; compaction?: Compaction };
+
+/**
+ * How the runner has a CLI compact a session. The runner writes `input` to
+ * the CLI's stdin and closes it. With `respond`, stdin stays open, and the
+ * runner calls `respond` with each line of the CLI's output. It writes the
+ * text that `respond` returns, and closes stdin once it returns null.
+ * `parse` reads the output as `RuntimeRunner.parse` does.
+ */
+export type CompactCall = {
+  args: string[];
+  input: string;
+  respond?(line: string): string | null | undefined;
+  parse(stdout: string): RuntimeOutput | undefined;
+};
 
 /** How the runner runs a runtime's CLI: a runtime's runner module. */
 export type RuntimeRunner = {
@@ -91,6 +115,12 @@ export type RuntimeRunner = {
   input?(context: RunContext): string;
   /** The arguments that resume a session. */
   resume(sessionId: string): string[];
+  /**
+   * How to compact the session `sessionId`, for a run whose message asks for
+   * it. `focus` is what the message says to keep. Without `compact`, the
+   * runner replies that the CLI can't do it.
+   */
+  compact?(run: Run, context: RunContext, sessionId: string, focus?: string): Promise<CompactCall>;
   /**
    * The command that opens the CLI's interactive interface on `sessionId`,
    * for `factory container resume`. It passes the agent's model, effort and

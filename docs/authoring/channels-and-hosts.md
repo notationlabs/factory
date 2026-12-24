@@ -36,7 +36,7 @@ Export `channel(ctx: ChannelContext): Channel<E>` from a dedicated module path r
 | `receive` | Required; verifies signatures and returns `accepted`, `source`, `ignored`, or `rejected` |
 | `match` | Required; evaluates `selector.match` and returns an `AuthorCheck` or `undefined`, or a promise of one. Resolve every author set, such as a team, before answering; also gets the selectors of the outpost's triggers on all the provider's connections for the delivery's scope, which GitHub uses to tell when a comment mentions another agent |
 | `sync` | Required; updates the platform webhook URL and secret to point at `url` |
-| `conversation` | Required for runs; returns `Conversation` context and thread reference. Set `newSession` when the message that started the run asks for a new session, as a GitHub comment that begins with `/new` does |
+| `conversation` | Required for runs; returns `Conversation` context and thread reference. Set `newSession` when the message that started the run asks for a new session, as a GitHub comment that begins with `/new` does, and `compact`, with an optional `focus`, when it asks to compact the session |
 | `messages` | Required for runs; fetches ordered `ThreadMessage` entries for a thread |
 | `reply` | Optional; posts or edits replies with hidden agent markers when shared. `reply(thread, text, message?, footer?)` puts `footer` after `text`. If the post is too long for the platform, shorten `text` and keep `footer` whole |
 | `remove` | Optional; deletes a message that an earlier reply posted, when the agent ends a run with no reply. Without it, the router replaces the message with a short note |

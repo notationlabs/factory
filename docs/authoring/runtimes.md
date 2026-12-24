@@ -44,6 +44,7 @@ The container runner loads `runtimes/<id>.ts` dynamically without `node_modules`
 | `args` | Required; builds CLI flags for print mode, permissions, model, and system prompt |
 | `input` | Optional; overrides stdin payload when the CLI lacks a system prompt flag |
 | `resume` | Required; returns extra CLI arguments to resume a saved session ID |
+| `compact` | Optional; `compact(run, context, sessionId, focus?)` resolves to the call that compacts a session. See [Compacting a session](#implementing-runtimerunner-compacting-a-session). Without it, the runner replies that the runtime can't compact |
 | `interactive` | Optional; `interactive(sessionId, agent, { cwd, dataDir, configDir, systemPrompt? })` returns `{ argv, env? }`, or a promise of it: the command that opens the CLI's interactive interface on a session ID, for `factory container resume`. Pass the agent's model, effort and settings as `args` does, where the interactive CLI takes them. `systemPrompt` is the agent's own `systemPrompt` from `.factory/`, without the runner's prompt, which is for headless runs. The runner runs the command in the session's worktree with `configEnv`. Without it, `resume` fails with a message that names the runtime |
 | `parse` | Required; extracts `result`, `isError`, `sessionId`, and optional `stats` from final stdout. The runner also calls it on each stdout line, and stops the CLI 30 seconds after a line it returns a result for |
 | `message` | Optional; parses an NDJSON stdout line into streaming assistant text |
@@ -53,6 +54,25 @@ The container runner loads `runtimes/<id>.ts` dynamically without `node_modules`
 | `env` | Optional; extra process environment variables such as `DISABLE_AUTOUPDATER` |
 
 The runner writes `prompt`, or the return value of `input`, to `stdin` rather than passing it as a CLI flag so long threads never hit OS `ARG_MAX` limits.
+
+### Compacting a session
+
+`compact` resolves to a `CompactCall`, which replaces `args`, `input` and `parse` for a run whose message begins with `/compact`:
+
+```ts
+type CompactCall = {
+  args: string[];
+  /** Written to the CLI's stdin, which the runner then closes. */
+  input: string;
+  /** Keeps stdin open. Returns what to write after a line of output, or null to close stdin. */
+  respond?(line: string): string | null | undefined;
+  parse(stdout: string): RuntimeOutput | undefined;
+};
+```
+
+Leave out `respond` if the CLI takes the command as a prompt, as Claude Code does. Use it to answer a CLI that compacts only over JSON-RPC, as Codex and Droid do.
+
+When the CLI has compacted the session, `parse` returns `compaction`, with the context's size in tokens as `before` and `after`, and a `note` for the reply. Each field is optional. If the CLI had nothing to compact, leave out `compaction`, and the runner replies with `result`.
 
 ### Run stats
 

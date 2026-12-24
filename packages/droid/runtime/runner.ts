@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { AgentEntry, RuntimeRunner } from "@notation/factory";
+import type { AgentEntry, CompactCall, RuntimeRunner } from "@notation/factory";
 
 /** One line of Droid's stream-json output. */
 type StreamEvent = {
@@ -57,6 +57,65 @@ const settingsFile = async (agent: { id: string } & AgentEntry, dataDir: string)
   return path;
 };
 
+/** A message of Droid's JSON-RPC mode. */
+type RpcMessage = {
+  type?: string;
+  id?: string | null;
+  result?: { newSessionId?: string; used?: number; limit?: number };
+  error?: { message?: string };
+};
+
+const readResponse = (line: string): RpcMessage | undefined => {
+  const message = parseLine(line) as RpcMessage | undefined;
+  return message?.type === "response" ? message : undefined;
+};
+
+/**
+ * Compacts a session over `droid exec`'s JSON-RPC mode, since its other
+ * modes can't. Asks for the context's size before and after, which Droid
+ * estimates. The session keeps the model that it last ran with.
+ * See https://docs.factory.com/droid-exec/stream-jsonrpc-reference.md.
+ */
+const compactCall = (sessionId: string, settings: string[], focus?: string): CompactCall => {
+  const requests: [method: string, params: object][] = [
+    ["droid.load_session", { sessionId }],
+    ["droid.get_context_stats", {}],
+    ["droid.compact_session", focus ? { customInstructions: focus } : {}],
+    ["droid.get_context_stats", {}],
+  ];
+  // A request's ID is its place in the list, from 1.
+  const request = (id: number) => {
+    const [method, params] = requests[id - 1]!;
+    return `${JSON.stringify({ jsonrpc: "2.0", factoryApiVersion: "1.0.0", type: "request", id: String(id), method, params })}\n`;
+  };
+  return {
+    args: ["exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc", ...settings],
+    input: request(1),
+    respond: (line) => {
+      const response = readResponse(line);
+      if (!response) return undefined;
+      const next = Number(response.id) + 1;
+      return response.error || next > requests.length ? null : request(next);
+    },
+    parse: (stdout) => {
+      const results: Record<string, RpcMessage["result"]> = {};
+      for (const line of stdout.split("\n")) {
+        const response = readResponse(line);
+        if (!response) continue;
+        if (response.error) return { sessionId, isError: true, result: response.error.message };
+        results[String(response.id)] = response.result;
+      }
+      const after = results[requests.length];
+      if (!after) return undefined;
+      return {
+        sessionId: results[3]?.newSessionId ?? sessionId,
+        stats: { ...(after.used !== undefined && { contextUsed: after.used }), ...(after.limit !== undefined && { contextWindow: after.limit }) },
+        compaction: { ...(results[2]?.used !== undefined && { before: results[2].used }), ...(after.used !== undefined && { after: after.used }) },
+      };
+    },
+  };
+};
+
 /** How the runner runs Droid. Containers import it with no packages, so it imports only Node's. */
 const droid: RuntimeRunner = {
   command: "droid",
@@ -83,6 +142,8 @@ const droid: RuntimeRunner = {
     return args;
   },
   resume: (sessionId) => ["--session-id", sessionId],
+  compact: async ({ agent }, { dataDir }, sessionId, focus) =>
+    compactCall(sessionId, agent.settings ? ["--settings", await settingsFile(agent, dataDir)] : [], focus),
   // Droid's interactive interface has no flags for the model or the
   // reasoning effort, so the session keeps the ones it ran with. A person
   // is there to answer its permission prompts.

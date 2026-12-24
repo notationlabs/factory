@@ -7,7 +7,7 @@ import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, join, normalize, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import type { CodeHostRunner, RunStats, RuntimeRunner } from "../contracts/runner.ts";
+import type { CodeHostRunner, Compaction, CompactCall, RunStats, RuntimeRunner } from "../contracts/runner.ts";
 import type { ThreadMessage } from "../router/channel.ts";
 import type {
   Attach,
@@ -205,7 +205,9 @@ const tail = (text: string) => (text.length > MAX_OUTPUT_BYTES ? text.slice(-MAX
 /**
  * Runs `command`, and resolves with its exit code and output. Rejects only
  * if it can't start. `input` is written to its stdin. `onLine` gets each
- * line of its stdout as it's written. Once `signal` aborts, it stops the
+ * line of its stdout as it's written. With `respond`, stdin stays open
+ * after `input`. What `respond` returns for a line of stdout is written to
+ * it, and null closes it. Once `signal` aborts, it stops the
  * command, as it does once `timeout` passes. The command runs in its own
  * process group, so stopping it sends SIGTERM to every process it started,
  * such as an agent's `tsc`, and SIGKILL `STOP_GRACE_MS` later.
@@ -218,6 +220,7 @@ const exec = (
     env,
     timeout,
     input,
+    respond,
     onLine,
     signal,
   }: {
@@ -225,6 +228,7 @@ const exec = (
     env?: Record<string, string | undefined>;
     timeout?: number;
     input?: string;
+    respond?: (line: string) => string | null | undefined;
     onLine?: (line: string) => void;
     signal?: AbortSignal;
   } = {},
@@ -233,7 +237,14 @@ const exec = (
     const child = spawn(command, args, { cwd, env: env ?? process.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
     // A command that exits without reading all its input closes the pipe, and its exit code says why.
     child.stdin.on("error", () => {});
-    child.stdin.end(input);
+    if (respond) child.stdin.write(input ?? "");
+    else child.stdin.end(input);
+    const read = (complete: string) => {
+      onLine?.(complete);
+      const answer = respond?.(complete);
+      if (answer === null) child.stdin.end();
+      else if (answer !== undefined && child.stdin.writable) child.stdin.write(answer);
+    };
     let stdout = "";
     let stderr = "";
     let line = "";
@@ -243,10 +254,10 @@ const exec = (
       stdout += chunk;
       // Cut only once the output is twice the limit, so each chunk isn't a copy.
       if (stdout.length > 2 * MAX_OUTPUT_BYTES) stdout = tail(stdout);
-      if (!onLine) return;
+      if (!onLine && !respond) return;
       const lines = (line + chunk).split("\n");
       line = tail(lines.pop() ?? "");
-      for (const complete of lines) onLine(complete);
+      for (const complete of lines) read(complete);
     });
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
@@ -277,7 +288,7 @@ const exec = (
     child.on("close", (code, killedBy) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", stop);
-      if (line && onLine) onLine(line);
+      if (line) read(line);
       resolve({ code, signal: killedBy, stdout: tail(stdout), stderr: tail(stderr), timedOut });
     });
   });
@@ -1132,24 +1143,32 @@ const openCredential = async (
  * session's id. Once `signal` aborts, the runner stops the CLI. It also stops
  * the CLI `RESULT_GRACE_MS` after the CLI writes its final result, and a
  * result that isn't an error is the reply whatever the CLI's exit code.
+ * With `compact`, the CLI compacts the session instead of answering
+ * `prompt`, and the text says what that did.
  */
 const runAgent = async (
   adapter: RuntimeRunner,
   run: Run,
-  { cwd, configDir, prompt, sessionId }: { cwd: string; configDir: string; prompt: string; sessionId?: string },
+  { cwd, configDir, prompt, sessionId, compact }: { cwd: string; configDir: string; prompt: string; sessionId?: string; compact?: { focus?: string } },
   progress: Progress,
   onSession: (id: string) => void,
   signal: AbortSignal,
 ): Promise<{ text: string; sessionId?: string; stats?: RunStats; error?: string }> => {
   await mkdir(configDir, { recursive: true });
   const context = { cwd, prompt, systemPrompt: await systemPrompt(run, cwd), dataDir: DATA, configDir };
-  const args = await adapter.args(run, context);
-  if (sessionId) args.push(...adapter.resume(sessionId));
+  const call: CompactCall =
+    compact && sessionId && adapter.compact
+      ? await adapter.compact(run, context, sessionId, compact.focus)
+      : {
+          args: [...(await adapter.args(run, context)), ...(sessionId ? adapter.resume(sessionId) : [])],
+          input: adapter.input?.(context) ?? prompt,
+          parse: (stdout) => adapter.parse(stdout),
+        };
 
   // The shell raises its own OOM score, which the agent's processes keep, and then becomes the agent's CLI.
   const [command, commandArgs] = existsSync("/proc/self/oom_score_adj")
-    ? ["sh", ["-c", `echo ${AGENT_OOM_SCORE_ADJ} > /proc/self/oom_score_adj; exec "$0" "$@"`, adapter.command, ...args]]
-    : [adapter.command, args];
+    ? ["sh", ["-c", `echo ${AGENT_OOM_SCORE_ADJ} > /proc/self/oom_score_adj; exec "$0" "$@"`, adapter.command, ...call.args]]
+    : [adapter.command, call.args];
   const finished = new AbortController();
   let grace: ReturnType<typeof setTimeout> | undefined;
   const result = await exec(command, commandArgs, {
@@ -1163,10 +1182,11 @@ const runAgent = async (
       ...(adapter.credential && { [adapter.credential.env]: undefined }),
     },
     timeout: RUN_TIMEOUT_MS,
-    input: adapter.input?.(context) ?? prompt,
+    input: call.input,
+    ...(call.respond && { respond: (line) => call.respond!(line) }),
     signal: AbortSignal.any([signal, finished.signal]),
     onLine: (line) => {
-      if (!grace && adapter.parse(line)) {
+      if (!grace && call.parse(line)) {
         grace = setTimeout(() => {
           log({ run: run.id, state: "stopping agent", reason: `${adapter.name} didn't exit after its result.` });
           finished.abort();
@@ -1185,7 +1205,7 @@ const runAgent = async (
     },
   });
   clearTimeout(grace);
-  const output = adapter.parse(result.stdout);
+  const output = call.parse(result.stdout);
   if (!output || output.isError) {
     // stdout is the CLI's event stream, so only its result or its stderr can say what went wrong.
     const detail = output?.result ?? result.stderr.trim().slice(-4000);
@@ -1195,7 +1215,19 @@ const runAgent = async (
     const error = detail ? `${what}: ${detail}` : `${what}.`;
     return { text: "", sessionId: output?.sessionId, stats: output?.stats, error };
   }
-  return { text: output.result ?? "", sessionId: output.sessionId, stats: output.stats };
+  const text = output.compaction ? compactionText(output.compaction) : (output.result ?? "");
+  return { text, sessionId: output.sessionId, stats: output.stats };
+};
+
+const tokenCount = (n: number) => (n < 1000 ? String(n) : `${Math.round(n / 1000)}k`);
+
+/** The reply of a run that compacted its session. The sizes are estimates. */
+const compactionText = ({ before, after, note }: Compaction) => {
+  const sizes = [
+    ...(before !== undefined ? [`had about ${tokenCount(before)} tokens`] : []),
+    ...(after !== undefined ? [`now has about ${tokenCount(after)}${before === undefined ? " tokens" : ""}`] : []),
+  ];
+  return ["Compacted the session.", ...(sizes.length ? [`It ${sizes.join(", and ")}.`] : []), ...(note ? [note] : [])].join(" ");
 };
 
 /**
@@ -1418,13 +1450,16 @@ const held = new Map<string, Held>();
  *    the session has seen every message, such as when an earlier run in the
  *    queue read them, the run ends here, unless an event without a message
  *    started it.
+ *    A run whose message asks to compact the session needs a session, and a
+ *    CLI that can compact it. Otherwise the run ends here, and its reply
+ *    says why. The session has then seen that message, but no others.
  * 3. Has the router mint the run's tokens and clone token again, since
  *    they may have expired while the run was queued. Imports the code
  *    host's runner module, updates the repo's clone, and checks out the
  *    run's worktree.
  * 4. Writes the container's files, the agent's files, and the policies'
  *    tokens.
- * 5. Runs the agent in the worktree, and has the router mint new tokens
+ * 5. Runs the agent in the worktree, or has its CLI compact the session, and has the router mint new tokens
  *    while it runs. Posts the agent's messages as it writes them, each in
  *    place of the last. Saves the worktree and the session to the state
  *    store every `SAVE_INTERVAL_MS`. These saves keep the messages that the
@@ -1454,9 +1489,16 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
   const startedBy = run.conversation.newSession ? run.conversation.message : saved?.startedBy;
   const session = saved?.cwd === worktree.path && saved.startedBy === startedBy ? saved : undefined;
   const messages = await readThread(run);
-  const prompt = buildPrompt(run, messages, session?.seen, session?.tmpTooBig);
+  const { compact } = run.conversation;
+  if (compact && !adapter.compact) {
+    return `${adapter.name} can only compact a session in its interactive interface. To start a new session instead, begin a comment with \`/new\`.`;
+  }
+  if (compact && !session) return "There's no session to compact yet.";
+  const prompt = compact ? "" : buildPrompt(run, messages, session?.seen, session?.tmpTooBig);
   if (prompt === undefined) return undefined;
-  const seen = Object.fromEntries(messages.map((m) => [m.id, bodyHash(m.body)]));
+  const hashes = (read: ThreadMessage[]) => Object.fromEntries(read.map((m) => [m.id, bodyHash(m.body)]));
+  // Compacting shows the agent no messages, so its next run gets those it hasn't seen, apart from the command.
+  const seen = compact ? { ...session?.seen, ...hashes(messages.filter((m) => m.id === run.conversation.message)) } : hashes(messages);
   // The router minted the run's tokens when it dispatched the run, and they
   // may have expired while the run waited in the queue.
   await refreshTokens(run, true).catch((error) => log({ run: run.id, state: "token refresh failed", error: message(error) }));
@@ -1491,7 +1533,7 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
       const result = await runAgent(
         adapter,
         run,
-        { cwd: worktree.path, configDir, prompt, sessionId: session?.id },
+        { cwd: worktree.path, configDir, prompt, sessionId: session?.id, compact },
         progress,
         (id) => {
           sessionId = id;

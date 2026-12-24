@@ -4,6 +4,7 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 
 ## Done
 
+- [x] **`factory infra down` asks first.** It lists what it deletes and what it leaves in place, and asks you to type `yes`. It opens the pages where you delete the hub's GitHub App and its builds token. `--dry-run` only prints the lists, and `--yes` skips the question.
 - [x] **The packages are published as JavaScript with type declarations.** `pnpm build` compiles them, then packs them and loads the example hub from the packed copies with Node. So a hub's tests can import Factory with `node --test`, and the `factory` CLI and the Notation that it runs no longer need Bun.
 - [x] **An end-to-end test with fakes.** `e2e/hub.test.ts` runs a hub and an outpost on one machine, from a push and a mention to the agent's reply, its pushed branch and the event for a closed issue. GitHub's API, Cloudflare and the `claude` command are fakes. `pnpm test` runs it.
 - [x] **Adopt an existing GitHub App.** `app` on `github.Connection` names the App by its slug. The first deploy opens a local page that takes a private key and a client secret, checks both with GitHub, and writes them to the vault. Not yet tested live.
@@ -53,7 +54,6 @@ In priority order.
 
 - [ ] **Railway:** Create infra resources.
 - [ ] **Deployer:** Once Notation has queues, watch builds through a queue of Workers Builds events instead of the `OutpostDeployment` alarm. Events carry the build's uuid and arrive within seconds, so the deployer no longer polls or matches commit hashes. The deployer subscribes each outpost Worker when it creates it, and maps each Artifacts commit to its repo, commit and container in KV. A build that never starts still needs a timeout.
-- [ ] Make `factory infra down` safer. Show what it will delete, ask for confirmation, and take `--dry-run` and `--yes`. List the resources it doesn't delete, and open each one's delete page, including the GitHub App's settings page, as the docs say. It only prints the App's link today.
 - [ ] Add `factory repo uninstall`, which opens the App's installation settings and waits for the router to drop the repo.
 
 ## Dropped

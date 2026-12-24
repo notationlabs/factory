@@ -117,10 +117,13 @@ The container commands ask each hub that you are signed in to whether it serves 
 Destroy the hub's Deployer, Router, outpost Workers, container applications, and vault secrets:
 
 ```sh [Terminal]
+factory infra down --dry-run
 factory infra down
 ```
 
-Protected external resources such as GitHub Apps are not deleted automatically; `factory infra down` opens their settings pages in your browser for manual cleanup.
+The command lists what it deletes and what it leaves in place, and asks you to type `yes`. `--dry-run` only prints the lists, and `--yes` skips the question. Work in the outposts' containers that isn't pushed is lost.
+
+Factory can't delete the hub's GitHub App or its Cloudflare builds token. `factory infra down` opens the page of each in your browser, so that you can delete them there.
 
 ## Repository commands
 

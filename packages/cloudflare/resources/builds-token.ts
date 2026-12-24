@@ -1,6 +1,6 @@
 import { defineResource } from "@notation/resource";
 import * as v from "valibot";
-import { askForBuildsToken, verifyUserToken } from "../lib/builds-token.ts";
+import { askForBuildsToken, openBrowser, verifyUserToken } from "../lib/builds-token.ts";
 
 type BuildsTokenApi = {
   Key: { TokenId: string };
@@ -52,7 +52,9 @@ export const BuildsToken = defineResource<BuildsTokenApi>({
     read: async () => ({}),
     update: async () => {},
     delete: async ({ TokenId }) => {
-      console.error(`Delete the deployer's builds token ${TokenId} on https://dash.cloudflare.com/profile/api-tokens`);
+      const url = "https://dash.cloudflare.com/profile/api-tokens";
+      console.error(`Delete the deployer's builds token ${TokenId} on ${url}`);
+      openBrowser(url);
     },
   });
 

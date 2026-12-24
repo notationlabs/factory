@@ -49,7 +49,21 @@ Omitting the argument replays every currently failed delivery. When naming a spe
 
 ### `factory infra down`
 
-Destroys all deployed hub resources by invoking `notation destroy --pretty`.
+Destroys the hub:
+
+```bash [Terminal]
+factory infra down [--dry-run] [--yes]
+```
+
+1. Runs `notation plan --json`, and prints the resources that exist, which are the ones to delete. It also prints the repos with an outpost, if `factory.config.ts` has `router` and you're signed in to that hub.
+2. Prints the resources that it doesn't delete, and why.
+3. Asks you to type `yes`.
+4. Runs `notation destroy --pretty`.
+
+| Flag | Behavior |
+| :--- | :--- |
+| `--dry-run` | Stops after printing what it would delete |
+| `--yes` | Destroys the hub without the preview or the question. Without a terminal, such as in CI, the command fails unless you pass it |
 
 ### `factory infra sign-in`
 

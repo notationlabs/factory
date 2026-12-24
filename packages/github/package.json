@@ -19,14 +19,29 @@
     "./router": "./router/index.ts"
   },
   "files": [
-    "implementations",
-    "lib",
-    "resources",
-    "router",
-    "runner"
+    "dist"
   ],
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "exports": {
+      ".": {
+        "factory-outpost": "./dist/implementations/outpost.js",
+        "types": "./dist/implementations/index.d.ts",
+        "default": "./dist/implementations/index.js"
+      },
+      "./app": {
+        "types": "./dist/lib/app.d.ts",
+        "default": "./dist/lib/app.js"
+      },
+      "./needs": {
+        "types": "./dist/lib/needs.d.ts",
+        "default": "./dist/lib/needs.js"
+      },
+      "./router": {
+        "types": "./dist/router/index.d.ts",
+        "default": "./dist/router/index.js"
+      }
+    }
   },
   "dependencies": {
     "@notation/resource": "0.38.0",

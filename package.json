@@ -10,6 +10,7 @@
     "test:e2e": "node scripts/build-sdk.ts && node scripts/build-outpost.ts && node --test --test-timeout=3600000 e2e/outposts.e2e.ts",
     "build:sdk": "node scripts/build-sdk.ts",
     "build:outpost": "node scripts/build-outpost.ts",
+    "build": "node scripts/build-sdk.ts && node scripts/build-outpost.ts && node scripts/build-packages.ts && node scripts/check-packages.ts",
     "prepare": "node scripts/build-sdk.ts && node scripts/build-outpost.ts"
   },
   "devDependencies": {

@@ -8,7 +8,7 @@ The `factory` binary manages Notation Factory hubs from a hub repository, connec
 @pm.add("-g @notation/factory-cli")
 ```
 
-Hub lifecycle commands (`infra up` and `infra down`) require Bun to invoke `bun x --bun notation`.
+The CLI runs on Node 22.18 or later. Hub lifecycle commands (`infra up` and `infra down`) run the `notation` command that the hub's `@notation/cli` installs.
 
 Repository commands (`repo install` and `repo status`) require GitHub CLI (`gh`) and git.
 
@@ -22,7 +22,7 @@ Run `factory infra up` and `factory infra down` from the directory containing `f
 
 ### `factory infra up`
 
-Deploys the hub by invoking `bun x --bun notation deploy --pretty` with optional `--credential` pass-through flags and any `loadEnv` wrapper from `factory.config.ts`:
+Deploys the hub by invoking `notation deploy --pretty` with optional `--credential` pass-through flags and any `loadEnv` wrapper from `factory.config.ts`:
 
 ```bash [Terminal]
 factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
@@ -49,7 +49,7 @@ Omitting the argument replays every currently failed delivery. When naming a spe
 
 ### `factory infra down`
 
-Destroys all deployed hub resources by invoking `bun x --bun notation destroy --pretty`.
+Destroys all deployed hub resources by invoking `notation destroy --pretty`.
 
 ### `factory infra sign-in`
 

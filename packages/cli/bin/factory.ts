@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 import { parseFlags, wantsHelp } from "../commands/args.ts";
 import { containerResume, containerSsh, parseResumeArgs, parseSshArgs } from "../commands/container.ts";
 import { infraDown, infraReplay, infraStatus, infraUp } from "../commands/infra.ts";

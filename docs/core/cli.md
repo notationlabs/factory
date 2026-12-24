@@ -6,7 +6,7 @@ The `factory` CLI deploys and inspects Notation Factory hubs from your infrastru
 @pm.add("-g @notation/factory-cli")
 ```
 
-Factory requires [Bun](https://bun.sh) on your `PATH`. Infrastructure commands run from the directory containing `factory.infra.ts`, while repository commands run anywhere inside an outpost repository containing `.factory/infra.ts`. `factory infra status`, `replay` and `sign-in` run from any directory.
+Factory requires Node 22.18 or later. Infrastructure commands run from the directory containing `factory.infra.ts`, while repository commands run anywhere inside an outpost repository containing `.factory/infra.ts`. `factory infra status`, `replay` and `sign-in` run from any directory.
 
 Add `--help` or `-h` to any command to print the usage without running the command. A command fails before it does anything if you pass a flag or argument that it doesn't take.
 

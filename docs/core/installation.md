@@ -10,7 +10,7 @@ Install `@notation/factory-cli` globally:
 @pm.add("-g @notation/factory-cli")
 ```
 
-The `factory` CLI runs on [Bun](https://bun.sh), which must be available on your `PATH`.
+The `factory` CLI runs on Node 22.18 or later.
 
 ## Hub packages
 

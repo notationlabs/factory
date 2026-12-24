@@ -4,7 +4,7 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 
 ## Done
 
-- [x] **Railway infra resources.** `packages/railway` creates the project, project token, services, volumes, domains and sealed variables through Railway's API. They live in this repo until Notation has them. They are tested against a fake of the API, and not yet on a Railway account.
+- [x] **Railway infra resources.** `packages/railway` creates the project, project token, services, volumes, domains and sealed variables through Railway's API. They are tested against a fake of the API, and not yet on a Railway account. A hub can't run on Railway yet: see [On hold](#on-hold-a-hub-on-railway).
 - [x] **`factory repo uninstall` removes a repo from its hub.** It opens the page where the hub's GitHub App is removed from the repo, waits for the hub to delete the outpost, and deletes the repo's `FACTORY_STATUS`.
 - [x] **`factory infra down` asks first.** It lists what it deletes and what it leaves in place, and asks you to type `yes`. It opens the pages where you delete the hub's GitHub App and its builds token. `--dry-run` only prints the lists, and `--yes` skips the question.
 - [x] **The packages are published as JavaScript with type declarations.** `pnpm build` compiles them, then packs them and loads the example hub from the packed copies with Node. So a hub's tests can import Factory with `node --test`, and the `factory` CLI and the Notation that it runs no longer need Bun.
@@ -46,11 +46,17 @@ These items have to be done before Factory's agents work on `notationlabs/factor
 - [x] **Add this repo's outpost.** `.factory/` holds the config, with `@claude` and `@droid` triggers, and a Dockerfile based on Node 24 with pnpm and bun. `AGENTS.md` gives agents the checks to run, and installs without the docs site, whose private dependency containers can't clone. Tested live: a mention on [#1](https://github.com/notationlabs/factory/issues/1) ran `pnpm typecheck` and `pnpm test` in the container, and Claude replied with the results.
 - [x] **Release 0.1.2.** `factory infra` runs Notation on bun, since Node won't strip types from the packages' TypeScript under `node_modules`. `github.collaborators()` asks GitHub for an author's permission when the webhook's author association doesn't show write access, since it hides private org membership. Tested live: the hub deployed with `factory infra up`, and a private member's mention started a run.
 
-## Next
+## On hold: a hub on Railway
 
-In priority order.
+The maintainer put this on hold. Factory can declare a hub on Railway, but the hub can't run. `packages/railway` creates the project, services, volumes, domains and sealed variables, and has no code for the router, the deployer or the outposts. The items are in the order that they depend on each other.
 
-- [ ] **Railway services:** run hub services on Railway. Each container reaches each service at `http://<name>.factory`, with `x-factory-repo` and `x-factory-container` set by the hub and any `x-factory-*` header from the container dropped. Today only `cloudflare.Service` does this. See [Services](docs/authoring/services.md). It needs a Railway hub that runs, and the router and deployer have no code for Railway yet.
+- [ ] **Test the resources on a Railway account.** They have only run against a fake of Railway's API. Check that a variable stays sealed when its value changes, that setting a service's variables leaves Railway's own ones alone, and that a project token can create services, since the deployer uses one.
+- [ ] **Decide how to run outposts' configs safely.** `.factory/infra.ts` is code from the repo, and so are its worktree functions. On Cloudflare they run in the Worker Loader, without network access or secrets. Railway has no such sandbox, so this needs a design before any deployer code.
+- [ ] **Router:** a Node server that runs `handle`, in an image that the router's service deploys. It needs its own `RouterStore`, with the inbox, its retries and heartbeats, the deploy log, sessions and account logins kept on the `/data` volume. It also needs to load the hub's channels and token providers, so that `Router.channel` and `Router.tokenProvider` stop throwing.
+- [ ] **Deployer and outposts:** evaluate each outpost's config, build its image, and run its containers as Railway services. This covers a worktree's own instance, saving and restoring worktrees and transcripts, sleeping when idle, refreshing tokens, build status on the repo, and deleting all of it when a repo is removed.
+- [ ] **Operators:** `OperatorAuth`, `OutpostSecret`, and `factory container ssh` and `resume`.
+- [ ] **Services:** a Railway version of `cloudflare.Service`. Each container reaches each service at `http://<name>.factory`. The hub sets `x-factory-repo`, `x-factory-container` and `x-factory-conversation`, and drops any `x-factory-*` header from the container. The router's code that signs and resends events doesn't depend on Cloudflare, so Railway only has to give it a way to reach each service. See [Services](docs/authoring/services.md).
+- [ ] **Move the resources to Notation,** and delete them from `packages/railway`.
 
 ## Depends on Notation features
 

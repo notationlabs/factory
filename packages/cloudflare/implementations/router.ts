@@ -27,7 +27,7 @@ import {
   ROUTER_CONFIG_KEY,
   RouterConfigSchema,
 } from "../lib/router-config.ts";
-import { serviceBinding } from "../workers/services.ts";
+import { eventsKeyBinding, serviceBinding } from "../workers/services.ts";
 import type { PrivateWorker } from "./service.ts";
 import { KV_BINDING, R2_BINDING } from "./bindings.ts";
 import { COMPATIBILITY_DATE, workerBundle } from "./code.ts";
@@ -218,16 +218,21 @@ export class Router extends ResourceGroup implements RouterContract {
   /**
    * Binds a hub service's Worker as `SERVICE_<name>`, which the router's
    * `ServiceGateway` forwards `<name>.factory` to. Declare a service with
-   * `new cloudflare.Service`, which refuses a duplicate name.
+   * `new cloudflare.Service`, which refuses a duplicate name. With
+   * `eventsKey`, the router sends the service events signed with it.
    * @internal
    */
-  service(name: string, worker: PrivateWorker) {
+  service(name: string, worker: PrivateWorker, eventsKey?: VaultSecret) {
     if (!isServiceName(name)) {
       throw new Error(
         `The service name ${JSON.stringify(name)} isn't a lowercase DNS label, or is one that Factory uses (state, runner).`,
       );
     }
     addBindings(this.worker, { [serviceBinding(name)]: worker });
+    if (eventsKey) {
+      const key = this.bind(eventsKey, eventsKeyBinding(name));
+      this.store.contribute({ services: { [name]: { binding: serviceBinding(name), key } } });
+    }
   }
 
   #channelBundle(provider: string, module: string) {

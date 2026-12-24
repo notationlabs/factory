@@ -1530,6 +1530,9 @@ const STOPPING = "stopping";
 /** The runs that are running or queued, by id. */
 const held = new Map<string, Held>();
 
+/** The ids of the runs that have their worktree, which are the ones that aren't queued. */
+const running = new Set<string>();
+
 /**
  * Runs one run, and returns the agent's final message, or undefined if the
  * run was skipped. Adds to `notes` what couldn't be restored or saved.
@@ -1855,7 +1858,11 @@ const enqueue = (run: Run) => {
   void heartbeat(entry);
   const key = lockKey(run);
   if (holds.has(key)) entry.reply.notice(HELD_NOTICE);
-  void worktreeLock(key, () => execute(entry)).finally(() => {
+  void worktreeLock(key, () => {
+    running.add(run.id);
+    return execute(entry);
+  }).finally(() => {
+    running.delete(run.id);
     held.delete(run.id);
     end();
   });
@@ -2189,7 +2196,7 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === "GET" && pathname === "/status") {
       const runtimes = imageRuntimes && JSON.parse(decodeURIComponent(imageRuntimes));
-      return send(response, 200, { active: held.size, leases: leases.size, runtimes });
+      return send(response, 200, { active: held.size, running: [...running], leases: leases.size, runtimes });
     }
     return send(response, 404, { error: "not found" });
   } catch (error) {

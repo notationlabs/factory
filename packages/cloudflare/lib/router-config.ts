@@ -29,4 +29,5 @@ export const RouterConfigSchema = v.object({
   codeHost: v.optional(codeHostEntry),
   operators: v.optional(operatorsEntry),
   tokenProviders: v.optional(v.record(v.string(), tokenProviderEntry)),
+  services: v.optional(v.record(v.string(), v.object({ binding: v.string(), key: v.string() }))),
 });

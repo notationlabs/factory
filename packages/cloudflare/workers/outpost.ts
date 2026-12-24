@@ -22,7 +22,7 @@ import {
   WaitingForImage,
   within,
 } from "./outpost-api.ts";
-import { fromSender, SERVICE_SUFFIX } from "./services.ts";
+import { fromSender, noteRun, type RunConversations, runningConversation, SERVICE_SUFFIX } from "./services.ts";
 import type { Fetcher } from "./types.ts";
 
 // Outbound interception calls the handlers through this entrypoint.
@@ -50,7 +50,8 @@ type DurableObjectId = { toString(): string };
 
 type DurableObjectNamespace = {
   idFromName(name: string): DurableObjectId;
-  get(id: DurableObjectId): Pick<OutpostContainer, "run" | "noteInstance" | "instances" | "running" | "shell" | "release">;
+  idFromString(id: string): DurableObjectId;
+  get(id: DurableObjectId): Pick<OutpostContainer, "run" | "conversation" | "noteInstance" | "instances" | "running" | "shell" | "release">;
 };
 
 /** A run that waits for its container. `since` is when the Worker took it, and `noticed` whether it posted a waiting message. */
@@ -70,6 +71,9 @@ const HANDOFF_TIMEOUT_MS = 60 * 1000;
 
 /** The prefix of each run that the Durable Object holds but hasn't handed to the runner, as a `Run` under `pending/<run id>`. */
 const PENDING = "pending/";
+
+/** The key of the conversations of the runs that the Durable Object took, as `RunConversations`. */
+const CONVERSATIONS = "conversations";
 
 /** The prefix of each instance that the `STATE_INSTANCE` object has a record of, as `{ id, at }` under `instance/<name>`. */
 const INSTANCES = "instance/";
@@ -159,10 +163,15 @@ const stateStore = async (request: Request, env: Env) => {
   return new Response("method not allowed", { status: 405 });
 };
 
-/** Forwards a container's request to `<name>.factory` to the router, with the repo and container that sent it. */
-const service = (request: Request, env: Env) => env.SERVICES.fetch(fromSender(request, env.REPO, env.CONTAINER));
-
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Forwards a container's request to `<name>.factory` to the router, with the repo, the container and the conversation that sent it. */
+const service = async (request: Request, env: Env, { containerId }: { containerId: string }) => {
+  const conversation = await env.OUTPOSTS.get(env.OUTPOSTS.idFromString(containerId))
+    .conversation()
+    .catch((error: unknown) => void console.error(JSON.stringify({ container: containerId, conversation: "unknown", error: message(error) })));
+  return env.SERVICES.fetch(fromSender(request, env.REPO, env.CONTAINER, conversation));
+};
 
 /**
  * Posts `text` to the run's conversation, through the router, in place of
@@ -245,6 +254,8 @@ export class OutpostContainer extends Container<Env> {
     // A retried inbox alarm dispatches the same run again.
     if (await this.ctx.storage.get(`${PENDING}${run.id}`)) return;
     await this.ctx.storage.put(`${PENDING}${run.id}`, run);
+    const runs = ((await this.ctx.storage.get(CONVERSATIONS)) ?? {}) as RunConversations;
+    await this.ctx.storage.put(CONVERSATIONS, noteRun(runs, run));
     await this.noteSelf(instanceName(run));
     await heartbeat(run);
     await this.schedule(0, "deliver", { run, since: Date.now() } satisfies PendingRun);
@@ -313,6 +324,14 @@ export class OutpostContainer extends Container<Env> {
       clearInterval(beating);
       if (!retrying) await this.ctx.storage.delete(key);
     }
+  }
+
+  /** The conversation of the run that the runner runs now, if there is one. */
+  async conversation() {
+    if (!this.ctx.container?.running) return undefined;
+    const response = await this.containerFetch("http://runner/status");
+    const { running } = (await response.json()) as { running?: string[] };
+    return runningConversation(((await this.ctx.storage.get(CONVERSATIONS)) ?? {}) as RunConversations, running);
   }
 
   /**

@@ -23,6 +23,8 @@ export type Delivery<E> = {
   payload: unknown;
   /** The web page of the post that the delivery is about. A restarted run's sign-in sends the browser back there. */
   url?: string;
+  /** The id of the conversation that the event ended, such as when an issue closes. The router tells the hub's services. */
+  ended?: string;
 };
 
 /**

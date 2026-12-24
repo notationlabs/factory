@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isServiceName } from "@notation/factory";
-import { forwardToService, fromSender, serviceBinding } from "./services.ts";
+import { forwardToService, fromSender, noteRun, runningConversation, serviceBinding } from "./services.ts";
 
 test("a request from a container names its repo and container, and loses the x-factory headers it sent", async () => {
   const request = fromSender(
@@ -20,6 +20,23 @@ test("a request from a container names its repo and container, and loses the x-f
   assert.equal(request.method, "PUT");
   assert.equal(request.url, "http://drafts.factory/a/index.html");
   assert.equal(await request.text(), "<p>hi</p>");
+});
+
+test("a request names the conversation of the run that has the worktree, and a container can't name another", async () => {
+  const taken = (id: string, conversation: string, at = Date.now()) => ({ id, conversation: { id: conversation }, at });
+  let runs = noteRun({}, taken("old", "github:acme/api#1"), Date.now() - 8 * 24 * 60 * 60 * 1000);
+  for (const run of [taken("r1", "github:acme/api#42"), taken("r2", "github:acme/api#43")]) runs = noteRun(runs, run);
+  assert.deepEqual(Object.keys(runs), ["r1", "r2"]);
+  assert.equal(runningConversation(runs, ["r2"]), "github:acme/api#43");
+  assert.equal(runningConversation(runs, ["unknown"]), undefined);
+  assert.equal(runningConversation(runs, []), undefined);
+  assert.equal(runningConversation(runs, ["r1", "r2"]), undefined);
+
+  const forged = () => new Request("http://drafts.factory/", { headers: { "x-factory-conversation": "github:acme/other#1", "x-factory-event": "1.a" } });
+  const sent = fromSender(forged(), "acme/api", "dev", "github:acme/api#43");
+  assert.equal(sent.headers.get("x-factory-conversation"), "github:acme/api#43");
+  assert.equal(sent.headers.get("x-factory-event"), null);
+  assert.equal(fromSender(forged(), "acme/api", "dev").headers.get("x-factory-conversation"), null);
 });
 
 test("the router forwards a request to the binding of the service its host names", async () => {

@@ -17,7 +17,7 @@ import {
 } from "@notation/factory/router";
 import type { DeliveryInbox } from "./inbox.ts";
 import type { RepoSync } from "./repo-sync.ts";
-import type { DurableObjectNamespace, KVNamespace, SecretsStoreSecret } from "./types.ts";
+import type { DurableObjectNamespace, Fetcher, KVNamespace, SecretsStoreSecret } from "./types.ts";
 
 export type RouterEnv = {
   FACTORY_KV: KVNamespace;
@@ -154,6 +154,11 @@ export const routerStore = async (env: RouterEnv, background?: (task: Promise<un
   // Each channel is a Worker that the router binds as a service.
   channel: (binding) => env[binding] as RemoteChannel | undefined,
   tokenProvider: (binding) => env[binding] as RemoteTokenProvider | undefined,
+  service: ({ binding, key }) => {
+    const service = env[binding] as Fetcher | undefined;
+    const secret = env[key] as SecretsStoreSecret | undefined;
+    return service && secret && { fetch: (request) => service.fetch(request), key: () => secret.get() };
+  },
   outpost: async (repo) =>
     ((await env.FACTORY_KV.get(outpostKey(repo), "json")) ?? undefined) as OutpostConfig | undefined,
   deployer: env.FACTORY_DEPLOYER,

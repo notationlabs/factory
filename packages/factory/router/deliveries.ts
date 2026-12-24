@@ -1,5 +1,6 @@
 import type { Delivery } from "./channel.ts";
 import { LOST_AFTER_MS } from "./run.ts";
+import type { EventDispatch } from "./service-events.ts";
 
 /** How often the router tries again a dispatch whose container's first image build hasn't finished. */
 export const BUILD_POLL_MS = 30_000;
@@ -126,6 +127,8 @@ export type DeliveryRecord = {
   received: number;
   acknowledged?: boolean;
   dispatches: TriggerDispatch[];
+  /** The events for the hub's services. A record has either these or `dispatches`, so that a service that fails doesn't delay a replay. */
+  events?: EventDispatch[];
 };
 
 /** A delivery whose dispatch failed after its retries, as an operator lists it. */
@@ -171,12 +174,15 @@ export type Inbox = {
   restart(connection: string, id: string, run: string, origin: string): Promise<boolean>;
 };
 
-/** Whether a record has no dispatch left to try. */
-export const settled = (record: DeliveryRecord) => record.dispatches.every((d) => d.state !== "pending");
+/** What the record has left to try. */
+const pendingOf = ({ dispatches, events = [] }: DeliveryRecord) => [...dispatches, ...events].filter((d) => d.state === "pending");
 
-/** When to try the record's pending dispatches next, if it has any. A dispatch without `next` is due at `now`. */
+/** Whether a record has no dispatch or event left to try. */
+export const settled = (record: DeliveryRecord) => pendingOf(record).length === 0;
+
+/** When to try the record's pending dispatches and events next, if it has any. One without `next` is due at `now`. */
 export const nextTry = (record: DeliveryRecord, now: number) => {
-  const pending = record.dispatches.filter((d) => d.state === "pending");
+  const pending = pendingOf(record);
   return pending.length ? Math.min(...pending.map((d) => d.next ?? now)) : undefined;
 };
 
@@ -191,6 +197,8 @@ export const nextTry = (record: DeliveryRecord, now: number) => {
 export const mergeRecord = (read: string[], changed: DeliveryRecord, stored: DeliveryRecord): DeliveryRecord => ({
   ...stored,
   ...(changed.acknowledged && { acknowledged: true }),
+  // A restart or replay never changes events.
+  ...(changed.events && { events: changed.events }),
   dispatches: stored.dispatches.map((d, i) => {
     const mine = changed.dispatches[i]!;
     return JSON.stringify(mine) === read[i] ? d : mine;

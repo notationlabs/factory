@@ -111,7 +111,8 @@ Exports marked hub-only below are omitted when `@notation/factory` resolves unde
 | `signBuildReport` | Signs a `BuildReport` payload for the `/builds` route |
 | `signSync` | Signs a `POST /sync` header value with timestamp and origin |
 | `SYNC_HEADER` | Header name `x-factory-sync` carrying signed sync credentials |
-| `SERVICE_HEADERS` | The headers that name a service request's sender: `x-factory-repo` and `x-factory-container` |
+| `SERVICE_HEADERS` | The headers that name a service request's sender: `x-factory-repo`, `x-factory-container` and `x-factory-conversation` |
+| `readServiceEvent(request, key)` | Returns the `ServiceEvent` that the router signed, or `undefined` for any other request |
 | `RouterStore` | Storage and binding interface required by the router |
 | `Inbox` | Delivery persistence, retries and heartbeats interface |
 | `DeployLog` | Persistence interface for latest repository deploy results |

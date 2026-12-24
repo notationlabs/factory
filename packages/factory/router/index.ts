@@ -11,6 +11,7 @@ export type {
   Delivery,
   FactoryStatus,
   Operator,
+  Received,
   RemoteChannel,
   RoleMatch,
   SourceChange,
@@ -18,6 +19,7 @@ export type {
   ThreadMessage,
   TokenProblem,
 } from "./channel.ts";
+export { readServiceEvent, type RemoteService, SERVICE_EVENT_HEADER, type ServiceEvent, serviceEventRequest } from "./service-events.ts";
 export type { PolicyTokenRequest, RemoteTokenProvider, TokenProvider, TokenProviderModule } from "./token-provider.ts";
 export type {
   ContainerBuild,

@@ -52,7 +52,8 @@ export class Connection
       }),
     );
     this.app.contribute({
-      events: ["issues", "issue_comment", "push"],
+      // `pull_request` tells the hub's services when a pull request closes.
+      events: ["issues", "issue_comment", "pull_request", "push"],
       permissions: {
         contents: "write",
         issues: "write",

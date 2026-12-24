@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
 import type { DeliveriesResult, ReplayResult, ReposResult } from "@notation/factory/router";
+import { downPreview, type HubPlan } from "./down.ts";
 import { operatorHub } from "./hub.ts";
-import { admin, knownHubs } from "./operator.ts";
+import { admin, adminIfSignedIn, knownHubs } from "./operator.ts";
 import { outpostConfigIfAny } from "./repo.ts";
-import { type HubConfig, loadConfig, shell } from "./shell.ts";
+import { type HubConfig, loadConfig, shell, shellOutput } from "./shell.ts";
 
 const hubDir = () => {
   const dir = process.cwd();
@@ -26,11 +28,14 @@ const routerUrl = async (flag?: string) =>
 
 const quote = (arg: string) => `'${arg.replace(/'/g, `'\\''`)}'`;
 
-const notation = async (args: string) => {
+/** The hub's directory, and the command that runs Notation there with `args`. */
+const notationCommand = async (args: string) => {
   const dir = hubDir();
   const { loadEnv } = await hubConfig(dir);
-  await shell(`${loadEnv ? `${loadEnv} ` : ""}notation ${args} --pretty`, dir);
+  return [`${loadEnv ? `${loadEnv} ` : ""}notation ${args}`, dir] as const;
 };
+
+const notation = async (args: string) => shell(...(await notationCommand(`${args} --pretty`)));
 
 /**
  * Deploys the hub. The deploy syncs each connection with the router, and has
@@ -44,8 +49,55 @@ export const infraUp = async ({ dryRun, credentials = [] }: { dryRun: boolean; c
   console.log("\nThe hub is up. To serve a repo, run `factory repo install` in it.");
 };
 
-export const infraDown = async () => {
+/**
+ * Destroys the hub, once the person has seen what it deletes and typed yes.
+ * `yes` skips the preview and the question, and `dryRun` stops after the
+ * preview.
+ */
+export const infraDown = async ({ dryRun, yes }: { dryRun: boolean; yes: boolean }) => {
+  if (dryRun || !yes) {
+    if (!dryRun && !process.stdin.isTTY) {
+      throw new Error("The terminal can't answer whether to destroy the hub. Pass --yes to destroy it without being asked, or --dry-run to see what that deletes.");
+    }
+    console.error("Reading what the hub has deployed…");
+    const printed = await shellOutput(...(await notationCommand("plan --json")));
+    const preview = downPreview(JSON.parse(printed.slice(printed.indexOf("{"))) as HubPlan, await outpostRepos());
+    if (!preview) {
+      console.log("None of the hub's resources exist, so there's nothing to delete.");
+      return;
+    }
+    console.log(preview);
+    if (dryRun) return;
+    if (!(await confirm("\nDestroy the hub? Type yes to go on: "))) {
+      console.log("Nothing was deleted.");
+      return;
+    }
+  }
   await notation("destroy");
+};
+
+/** The repos that the hub has outposts for, if `factory.config.ts` names its router and the person is signed in to it. */
+const outpostRepos = async () => {
+  const { router } = await hubConfig(process.cwd());
+  if (!router) return undefined;
+  try {
+    const { repos } = await adminIfSignedIn<ReposResult>(router, "GET", "/admin/repos");
+    return repos.map(({ repo }) => repo);
+  } catch {
+    // A hub that's half destroyed may not answer, and that must not stop the rest of it from being destroyed.
+    return undefined;
+  }
+};
+
+const confirm = async (question: string) => {
+  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  // readline takes Ctrl+C from the process while it's open, and without this listener only pauses.
+  prompt.on("SIGINT", () => process.exit(130));
+  try {
+    return (await prompt.question(question)).trim().toLowerCase() === "yes";
+  } finally {
+    prompt.close();
+  }
 };
 
 const short = (ref?: string) => (ref ? ref.slice(0, 7) : undefined);

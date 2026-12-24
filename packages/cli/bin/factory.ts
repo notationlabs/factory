@@ -14,7 +14,9 @@ const usage = `Usage:
                                  failed deliveries
   factory infra replay [<delivery>] [--hub <url>]
                                  start the failed deliveries' runs again
-  factory infra down             destroy the hub in this directory
+  factory infra down [--dry-run] [--yes]
+                                 show what the hub in this directory has
+                                 deployed, ask, and destroy it
   factory infra sign-in <url>    sign in to the hub whose router is at <url>
   factory repo install [--repo <owner/name>]
                                  install the hub's GitHub Apps on this repo,
@@ -52,8 +54,8 @@ const run = async () => {
     return infraReplay({ delivery: rest[0], hub: values.hub });
   }
   if (group === "infra" && command === "down") {
-    parseFlags(args, {});
-    return infraDown();
+    const { switches } = parseFlags(args, { switches: ["dry-run", "yes"] });
+    return infraDown({ dryRun: switches.has("dry-run"), yes: switches.has("yes") });
   }
   if (group === "infra" && command === "sign-in") {
     const [url] = parseFlags(args, { positionals: 1 }).rest;

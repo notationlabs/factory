@@ -15,7 +15,7 @@ const PERMISSIONS = [
   ["account_settings", "read"],
 ].map(([key, type]) => ({ key, type }));
 
-const openBrowser = (url: string) => {
+export const openBrowser = (url: string) => {
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
   execFile(cmd, [url], () => {});
 };

@@ -12,6 +12,9 @@ import { parseFlags, wantsHelp } from "./args.ts";
 
 const bin = fileURLToPath(new URL("../bin/factory.ts", import.meta.url));
 
+/** What the fake `notation plan --json` prints. */
+const PLAN = JSON.stringify({ nodes: [{ id: "router-worker", type: "cloudflare/workers/WorkerScript", decision: "noop" }] });
+
 /**
  * Runs the CLI in an empty hub, or with `signedIn`, in a directory with no
  * hub, with a cached session for the hub at that URL. The only
@@ -29,7 +32,7 @@ const factory = async (t: TestContext, args: string[], signedIn?: string) => {
     writeFileSync(join(config, "sessions.json"), JSON.stringify({ [signedIn]: session }));
   } else writeFileSync(join(dir, "factory.infra.ts"), "");
   mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
-  writeFileSync(join(dir, "node_modules", ".bin", "notation"), `#!/bin/sh\necho "$@" >> '${log}'\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "node_modules", ".bin", "notation"), `#!/bin/sh\necho "$@" >> '${log}'\n[ "$1 $2" != "plan --json" ] || echo '${PLAN}'\n`, { mode: 0o755 });
   const child = spawn(process.execPath, [bin, ...args], {
     cwd: dir,
     env: { PATH: dir, HOME: dir },
@@ -85,7 +88,7 @@ test("a command fails without running when it's given an argument that it doesn'
 });
 
 test("infra up and down run Notation with their flags", async (t) => {
-  const results = await factoryEach(t, ["infra up", "infra up --dry-run --credential a.b@1=A --credential c.d@2=C", "infra down"]);
+  const results = await factoryEach(t, ["infra up", "infra up --dry-run --credential a.b@1=A --credential c.d@2=C", "infra down --yes"]);
   assert.deepEqual(
     results.map((r) => r.calls),
     [
@@ -94,6 +97,16 @@ test("infra up and down run Notation with their flags", async (t) => {
       "destroy --pretty",
     ],
   );
+});
+
+test("infra down destroys the hub only after a yes, and --dry-run only shows what would go", async (t) => {
+  const [asked, dryRun] = await factoryEach(t, ["infra down", "infra down --dry-run"]);
+  assert.equal(asked!.status, 1);
+  assert.match(asked!.stderr, /Pass --yes/);
+  assert.equal(asked!.calls, "");
+  assert.equal(dryRun!.status, 0, dryRun!.stderr);
+  assert.match(dryRun!.stdout, /router-worker/);
+  assert.equal(dryRun!.calls, "plan --json");
 });
 
 test("infra status and replay call the hub that you're signed in to, from any directory", async (t) => {

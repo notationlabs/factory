@@ -14,14 +14,23 @@ const binDirs = (dir: string): string[] => [
  * `package.json` script, the command can name the programs that are installed
  * in `cwd` or in a directory above it.
  */
-export const shell = (command: string, cwd = process.cwd()) =>
-  new Promise<void>((resolve, reject) => {
+export const shell = async (command: string, cwd = process.cwd()) => {
+  await runShell(command, cwd, "inherit");
+};
+
+/** Runs `command` as `shell` does, but returns what it prints to stdout. */
+export const shellOutput = (command: string, cwd = process.cwd()) => runShell(command, cwd, "pipe");
+
+const runShell = (command: string, cwd: string, stdout: "inherit" | "pipe") =>
+  new Promise<string>((resolve, reject) => {
     const env = { ...process.env, PATH: [...binDirs(cwd), process.env.PATH].join(delimiter) };
-    const child = spawn(command, { cwd, env, shell: true, stdio: "inherit" });
+    const child = spawn(command, { cwd, env, shell: true, stdio: ["inherit", stdout, "inherit"] });
+    let printed = "";
+    child.stdout?.setEncoding("utf8").on("data", (text) => (printed += text));
     child.on("error", reject);
-    child.on("exit", (code) =>
+    child.on("close", (code) =>
       code === 0
-        ? resolve()
+        ? resolve(printed)
         : reject(new Error(`${command} exited with ${code}`)),
     );
   });

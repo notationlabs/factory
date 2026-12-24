@@ -67,7 +67,7 @@ Cloudflare Workers Builds rejects account API tokens and requires a user API tok
 
 To deploy without a browser, such as in CI, create the token first and export it as `CLOUDFLARE_BUILDS_TOKEN`. Factory then uses it instead of asking.
 
-Once you create the token in Cloudflare and paste it into the local prompt, Factory verifies it, stores it in the vault, and binds it to the deployer Worker as `CLOUDFLARE_BUILDS_TOKEN`. When you later run `factory infra down`, Factory prints the token ID so you can revoke it from your Cloudflare profile.
+Once you create the token in Cloudflare and paste it into the local prompt, Factory verifies it, stores it in the vault, and binds it to the deployer Worker as `CLOUDFLARE_BUILDS_TOKEN`. When you later run `factory infra down`, Factory prints the token ID, and opens your API tokens page so that you can delete it.
 
 ## Vault and Secrets Store sharing
 

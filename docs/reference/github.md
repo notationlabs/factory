@@ -23,6 +23,14 @@ const gh = new github.Connection("gh", { router, org: "acme" });
 
 Pass optional `org` to create the App under a GitHub organization instead of your personal account. Call `github.Connection.get(name)` inside `.factory/infra.ts` to obtain a `ConnectionRef`.
 
+Pass optional `app` to use an App that already exists, by its slug, instead of creating one:
+
+```ts [factory.infra.ts]
+const gh = new github.Connection("gh", { router, org: "acme", app: "acme-factory" });
+```
+
+GitHub returns an App's private key only when it generates the key. So the first `factory infra up` opens a page on your machine that lists what to do on the App's settings page, and takes the private key file and the client secret that you generate there. Factory checks both with GitHub and writes them to the vault. The App keeps its ID and its installations, so outposts don't need to change their `githubApps`. Only the deploy that first creates the connection reads `app`. The App can only serve one hub at a time, since it has one webhook URL, which the deploy sets to the hub's.
+
 The App always holds these permissions: `contents`, `issues`, `pull_requests`, `actions_variables` and `checks` at `write`, and `metadata`, `actions`, `deployments` and `statuses` at `read`. Pass optional `permissions` to give the App more, or to raise one to `write`. An outpost's `Policy` can only get permissions the App holds, so this list is the most any outpost can ask for:
 
 ```ts [factory.infra.ts]

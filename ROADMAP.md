@@ -4,6 +4,7 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 
 ## Done
 
+- [x] **Adopt an existing GitHub App.** `app` on `github.Connection` names the App by its slug. The first deploy opens a local page that takes a private key and a client secret, checks both with GitHub, and writes them to the vault. Not yet tested live.
 - [x] **Services know the conversation.** The outpost sets `x-factory-conversation` on each request that a run sends to a service. With `events: true`, the router tells the service when a conversation ends, with a signed request that it retries for about a day. Not yet tested live.
 - [x] **Tokens for custom policies.** `TokenProvider` runs a module on the hub that mints the tokens of the policies that name it, for the repos it allows. On Cloudflare it's a private Worker with its own secrets. Not yet tested live.
 - [x] **Check an outpost before its deploy.** The router evaluates the config and checks it before the deployer stores it. A trigger that can never run gives a warning, and a policy that can't get a token fails the deploy. The status names the GitHub page that fixes it, and accepting an App's new permissions deploys the installation's repos again. `factory repo install` refuses an App that lacks events or permissions that the outpost needs, and opens the page that fixes a failed deploy. `Trigger` already refused an agent whose runtime the container doesn't declare. Not yet tested live.
@@ -45,7 +46,6 @@ These items have to be done before Factory's agents work on `notationlabs/factor
 In priority order.
 
 - [ ] **Railway services:** run hub services on Railway. Each container reaches each service at `http://<name>.factory`, with `x-factory-repo` and `x-factory-container` set by the hub and any `x-factory-*` header from the container dropped. Today only `cloudflare.Service` does this. See [Services](docs/authoring/services.md).
-- [ ] **GitHub:** adopt an existing App by its slug, so a recreated hub keeps the App and its installations. GitHub returns a private key only when it creates an App, so adoption needs a key that you generate on the App's settings page.
 - [ ] **Tests:** fakes for GitHub, Cloudflare and Claude, and an end-to-end test that runs a hub and an outpost in one process, from a webhook to a reply.
 - [ ] **Publish compiled code:** the packages ship their TypeScript source, and Node won't strip types from files under `node_modules`. So a hub's tests can't import Factory with `node --test`, and `factory infra` runs Notation on bun. Publish each package as JavaScript with type declarations.
 

@@ -158,4 +158,4 @@ factory infra down
 
 Every `factory infra up` triggers the router to redeploy all allowed, installed repositories from their default branches and remove unallowed outpost configs. See [CLI Guide](./cli.md) for all command flags.
 
-`factory infra down` deletes outpost Workers matching the deployer prefix first, then tears down the deployer, router, Artifacts namespace, and vault secrets. Because GitHub Apps and Cloudflare user builds tokens cannot be deleted via API, Factory opens or prints their settings URLs for manual removal.
+`factory infra down` deletes outpost Workers matching the deployer prefix first, then tears down the deployer, router, Artifacts namespace, and vault secrets. Because GitHub Apps and Cloudflare user builds tokens cannot be deleted via API, Factory opens or prints their settings URLs for manual removal. To use the App with a new hub, keep it, and set `app` to its slug on the new hub's `github.Connection`. The new hub then has the App's installations.

@@ -1,6 +1,7 @@
 import { defineResource } from "@notation/resource";
 import * as v from "valibot";
 import {
+  adoptApp,
   createApp,
   readApp,
   requestAppChange,
@@ -20,6 +21,7 @@ type AppApi = {
   Key: { id: string };
   CreateParams: {
     name: string;
+    slug?: string;
     org?: string;
     hookUrl: string;
     restartUrl?: string;
@@ -55,6 +57,14 @@ export const App = defineResource<AppApi>({
     name: {
       propertyType: "param",
       presence: "required",
+      immutable: true,
+      volatile: true,
+      value: v.string(),
+    },
+    /** An existing App to adopt, instead of creating one. Only a create reads it. */
+    slug: {
+      propertyType: "param",
+      presence: "optional",
       immutable: true,
       volatile: true,
       value: v.string(),
@@ -100,7 +110,7 @@ export const App = defineResource<AppApi>({
     clientSecret: { propertyType: "credential", value: v.string() },
   } as const)
   .defineOperations({
-    create: async (params) => createApp(params),
+    create: async ({ slug, ...params }) => (slug ? adoptApp({ ...params, slug }) : createApp(params)),
     rotateManually: {
       privateKey:
         "Generate a private key on the App's settings page, under Private keys.",

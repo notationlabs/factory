@@ -144,7 +144,7 @@ If vault secrets are deleted or you recreate a destroyed hub, `factory infra up`
 | :--- | :--- |
 | External sources | Re-read automatically from `sources.Env`, `InfisicalSecret`, or `loadEnv` |
 | Hub root key | Rotates automatically and re-derives webhook and container keys |
-| GitHub App keys | Fails and prompts for manual rotation via `--credential` |
+| GitHub App keys | Fails and prompts for manual rotation via `--credential`. A recreated hub can [adopt its old App](../reference/github.md#connection) instead |
 | Cloudflare Builds token | Fails and prompts for manual rotation via `--credential` |
 
 Because GitHub and Cloudflare do not expose APIs to re-read or rotate an existing App's private key, client secret, or user API token, `factory infra up` halts and prints the exact `--credential` flag to pass. Generate a new key or secret on the provider's settings page, export it to a local environment variable, and re-run deploy:

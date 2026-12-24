@@ -42,7 +42,7 @@ Each route takes the admin session as `authorization: Bearer <session>`, except 
 | `GET /s/<id>` | None | | An HTML page that says how to resume the session. It doesn't look the session up, so it doesn't show which IDs exist |
 
 - `name` is `worktree:<branch>` or `scratch:<conversation>`.
-- `/admin/serves` answers `serves: false` and no containers unless a role lets the person use `containers:ssh` or `sessions:resume` on the repo. It answers 502 if the platform can't say.
+- `/admin/serves` answers `serves: false` and no containers unless a role lets the person use `containers:ssh` or `sessions:resume` on the repo. It answers the same for a repo without an outpost, without asking the platform about roles. It answers 502 if the hub has an outpost for the repo and the platform can't say.
 - Without `container`, `/admin/instances` lists the instances of each of the outpost's containers.
 - `SessionInfo` is the session's record, `{ id, repo, conversation, agent, container, instance, at?, runtimeSession? }`, with its `url` and `resumable`. `at` is when the router last dispatched a run for the session. A session is resumable once a run has reported the runtime's session ID.
 - The session routes answer 404 both for a session that doesn't exist and for one that the person may not resume, so nobody learns which IDs exist.

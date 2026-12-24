@@ -10,7 +10,7 @@ The `factory` binary manages Notation Factory hubs from a hub repository, connec
 
 The CLI runs on Node 22.18 or later. Hub lifecycle commands (`infra up` and `infra down`) run the `notation` command that the hub's `@notation/cli` installs.
 
-Repository commands (`repo install` and `repo status`) require GitHub CLI (`gh`) and git.
+Repository commands (`repo install`, `repo status` and `repo uninstall`) require GitHub CLI (`gh`) and git.
 
 Container commands (`container ssh` and `container resume`) run the command that the hub's deployer answers with. On Cloudflare that needs OpenSSH, and the `cf` CLI or `wrangler`. If the connection fails as it starts, with `ssh`'s exit code 255, the CLI tries again for up to 30 seconds, since a woken instance can take a few seconds to accept SSH.
 
@@ -88,6 +88,17 @@ factory repo install [--repo <owner/name>]
 ### `factory repo status`
 
 Reads `gh variable get FACTORY_STATUS --repo <repo>` and prints the latest deploy status and its warnings, exiting with status `1` if `state` is `"failed"`.
+
+### `factory repo uninstall`
+
+```bash [Terminal]
+factory repo uninstall [--repo <owner/name>] [--hub <url>]
+```
+
+1. Finds the hub that serves the repo: `--hub`, then `hub` in `.factory/config.ts`, then the hub that you're signed in to that serves it.
+2. Opens the settings page of each GitHub App's installation. If you aren't an owner of the org, GitHub doesn't show the page to the CLI, and it opens the App's list of accounts instead.
+3. Asks the hub's `GET /admin/serves` every 3 seconds until it no longer serves the repo, for up to 15 minutes.
+4. Deletes the repo's `FACTORY_STATUS` variable.
 
 ## `factory container`
 

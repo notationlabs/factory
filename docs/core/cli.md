@@ -127,7 +127,7 @@ Factory can't delete the hub's GitHub App or its Cloudflare builds token. `facto
 
 ## Repository commands
 
-Run `factory repo` commands inside a subscriber repository with `.factory/infra.ts`. Both commands read GitHub metadata using `gh` or `GH_TOKEN`.
+Run `factory repo` commands inside a subscriber repository with `.factory/infra.ts`. The commands read GitHub metadata using `gh` or `GH_TOKEN`.
 
 ### `factory repo install`
 
@@ -148,6 +148,16 @@ factory repo status [--repo <owner/name>]
 ```
 
 Exits with a non-zero code when the repository's last outpost deploy failed.
+
+### `factory repo uninstall`
+
+Remove the repository from its hub:
+
+```sh [Terminal]
+factory repo uninstall [--repo <owner/name>] [--hub <url>]
+```
+
+GitHub lets only a person remove an App from a repository, so the command opens the page where you do it. It then waits up to 15 minutes for the hub to delete the outpost and its containers. Push the work in them that you want to keep first. You need a role on the hub that grants `containers:ssh` or `sessions:resume` on the repository, which is how the command finds the hub. See [Finding the hub](#container-commands-finding-the-hub).
 
 ## Container commands
 

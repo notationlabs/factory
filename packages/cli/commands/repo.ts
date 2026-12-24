@@ -44,7 +44,7 @@ const checkApps = async (outpost: OutpostConfig, slugs: Record<string, string>) 
   throw new Error(`${lines.join("\n\n")}\nRun \`factory infra up\` in the hub's repo, which opens the App's settings page. Then run this again.`);
 };
 
-const gh = async <T>(path: string) =>
+export const gh = async <T>(path: string) =>
   JSON.parse(await output("gh", ["api", path])) as T;
 
 /** The outpost's directory: this one if it has `.factory/infra.ts`, otherwise the root of its git repo. */
@@ -149,6 +149,20 @@ const settle = async (repo: string, first: FactoryStatus) => {
   report(repo, status);
 };
 
+/** The outpost config, and the slug of the hub's GitHub App for each connection that it uses, by the connection's name. */
+export const connectedApps = async (dir: string) => {
+  const { names, outpost } = await evaluate(join(dir, ".factory", "infra.ts"));
+  const { githubApps = {} } = await outpostConfig(dir);
+  const missing = names.filter((name) => githubApps[name] === undefined);
+  if (missing.length > 0) {
+    throw new Error(
+      `Set githubApps in .factory/config.ts to the ID of the hub's GitHub App for each connection, such as githubApps: { ${missing.map((name) => `${name}: 123456`).join(", ")} }. The App's ID is on its settings page, and \`factory infra up\` prints it when it creates the App.`,
+    );
+  }
+  const slugs: Record<string, string> = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await appSlug(String(githubApps[name]))] as const)));
+  return { outpost, slugs };
+};
+
 /** Prints the outpost's `FACTORY_STATUS`. */
 export const repoStatus = async ({ repo: given }: { repo?: string }) => {
   const repo = await outpostRepo(await outpostDir(), given);
@@ -172,19 +186,12 @@ export const repoInstall = async ({ repo: given }: { repo?: string }) => {
   const dir = await outpostDir();
   const repo = await outpostRepo(dir, given);
   const since = new Date();
-  const { names, outpost } = await evaluate(join(dir, ".factory", "infra.ts"));
+  const { slugs, outpost } = await connectedApps(dir);
+  const names = Object.keys(slugs);
   if (names.length === 0) {
     console.log(".factory/infra.ts uses no GitHub connection, so there's nothing to install.");
     return;
   }
-  const { githubApps = {} } = await outpostConfig(dir);
-  const missing = names.filter((name) => githubApps[name] === undefined);
-  if (missing.length > 0) {
-    throw new Error(
-      `Set githubApps in .factory/config.ts to the ID of the hub's GitHub App for each connection, such as githubApps: { ${missing.map((name) => `${name}: 123456`).join(", ")} }. The App's ID is on its settings page, and \`factory infra up\` prints it when it creates the App.`,
-    );
-  }
-  const slugs = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await appSlug(String(githubApps[name]))] as const)));
   await checkApps(outpost, slugs);
   const { id: repoId, owner } = await gh<{ id: number; owner: { id: number; login: string } }>(`repos/${repo}`);
 

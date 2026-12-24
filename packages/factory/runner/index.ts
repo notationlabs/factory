@@ -650,9 +650,10 @@ type Seen = Record<string, string>;
 /**
  * An agent's session in a conversation, with the messages that runs have
  * passed it. `tmpTooBig` is the size of `TMP` when the last save found it too
- * big to save, which the agent's next prompt tells it.
+ * big to save, which the agent's next prompt tells it. `startedBy` is the
+ * message that asked for the session with `/new`, if one did.
  */
-type Session = { id: string; cwd: string; seen: Seen; tmpTooBig?: number };
+type Session = { id: string; cwd: string; seen: Seen; tmpTooBig?: number; startedBy?: string };
 
 /** What names a session on the runner: its conversation and agent. */
 type SessionOwner = { conversation: Pick<Run["conversation"], "id">; agent: Pick<Run["agent"], "id"> };
@@ -902,6 +903,10 @@ const renderMessage = (m: ThreadMessage, { edited, trigger }: { edited: boolean;
 const RESTARTED_NOTE =
   "Your last run in this conversation stopped before its reply reached the thread, so it was restarted. Reply to the thread's latest messages again, even if you answered them in your last turn.";
 
+/** What the prompt of a run that starts a new session on request tells the agent. */
+const NEW_SESSION_NOTE =
+  "The message that started this run begins with the command `/new`, so you're in a new session, and you don't remember your earlier turns in this thread. The thread is here as context. Act on what the message says after `/new`. If it says nothing else, don't start any work: reply that the new session is ready.";
+
 /**
  * The run's prompt, from its thread's messages, or undefined if the agent
  * has seen them all and neither an event nor a restart started the run.
@@ -912,7 +917,8 @@ const RESTARTED_NOTE =
  * run comes first. The trigger's author can trigger the agent, since the
  * router admitted the run, even through an author set that the channel
  * can't check for each message, such as a team. Factory's notes come
- * first: that the run is a restart, and that the last save skipped `TMP`.
+ * first: that the run is a restart, that a person asked for the new session,
+ * and that the last save skipped `TMP`.
  */
 const buildPrompt = (run: Run, messages: ThreadMessage[], seen: Seen | undefined, tmpTooBig?: number) => {
   const { event } = run.conversation;
@@ -924,6 +930,7 @@ const buildPrompt = (run: Run, messages: ThreadMessage[], seen: Seen | undefined
   if (unseen.length === 0 && !event && !run.restarted) return undefined;
   const notes: string[] = [];
   if (run.restarted) notes.push(RESTARTED_NOTE);
+  if (run.conversation.newSession && !seen) notes.push(NEW_SESSION_NOTE);
   if (tmpTooBig !== undefined) {
     const limit = size(Math.round(TMP_SAVE_LIMIT / 1024 / 1024));
     notes.push(
@@ -1406,7 +1413,8 @@ const held = new Map<string, Held>();
  *    have it.
  * 2. Reads the thread's messages from the router, and builds the prompt
  *    from those the session hasn't seen. The session is resumed only if it
- *    ran in the same worktree, and a new session sees the whole thread. If
+ *    ran in the same worktree, and the run's message doesn't ask for a new
+ *    one. A new session sees the whole thread. If
  *    the session has seen every message, such as when an earlier run in the
  *    queue read them, the run ends here, unless an event without a message
  *    started it.
@@ -1442,7 +1450,9 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
     notes.push(`Factory couldn't restore this conversation's session, so the agent started a new one: ${message(error)}`),
   );
   const saved = await readSession(run);
-  const session = saved?.cwd === worktree.path ? saved : undefined;
+  // A restart of a lost run that asked for a new session resumes the session that the lost run started.
+  const startedBy = run.conversation.newSession ? run.conversation.message : saved?.startedBy;
+  const session = saved?.cwd === worktree.path && saved.startedBy === startedBy ? saved : undefined;
   const messages = await readThread(run);
   const prompt = buildPrompt(run, messages, session?.seen, session?.tmpTooBig);
   if (prompt === undefined) return undefined;
@@ -1454,7 +1464,7 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
   await checkout(run, repo, worktree, notes);
   let sessionId = session?.id;
   let sessionSeen = session?.seen ?? {};
-  const current = () => (sessionId ? { id: sessionId, cwd: worktree.path, seen: sessionSeen } : undefined);
+  const current = () => (sessionId ? { id: sessionId, cwd: worktree.path, seen: sessionSeen, ...(startedBy && { startedBy }) } : undefined);
   const saves = saver(run, worktree, transcripts, current, adapter.transcriptPaths);
   try {
     await writeFiles([run.files, agentFiles(run)], {

@@ -48,6 +48,7 @@ When a run leaves the queue, `readThread` fetches the full thread live from `POS
 
 - **Deduplication** – New sessions receive the whole thread; resumed sessions in the same `cwd` receive only unseen or edited messages, skipping the run silently if nothing changed, no `conversation.event` fired and the run isn't `restarted`.
 - **Restarts** – A run with `restarted` replaces a lost run. Its prompt starts with a note that the last run's reply didn't reach the thread, and it never skips.
+- **New sessions** – A run whose conversation has `newSession` starts a new session with the whole thread, and a note about the `/new` command. The session file keeps the ID of the message that asked for it as `startedBy`, so a restart of that run resumes the new session instead of starting another.
 - **Trust attributes** – Rendered `<message>` tags carry sender identity, role, and `can_trigger_agent` attributes for human posts or `agent` for hub replies, escaping embedded message tags in bodies.
 - **System prompt** – `systemPrompt` combines the runner's headless instructions, channel context such as repository and role definitions, and the agent's optional `.factory/` prompt file.
 

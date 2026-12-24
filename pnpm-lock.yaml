@@ -96,6 +96,9 @@ importers:
       '@notation/factory-cloudflare':
         specifier: workspace:*
         version: link:../packages/cloudflare
+      '@notation/factory-github':
+        specifier: workspace:*
+        version: link:../packages/github
       '@notation/resource':
         specifier: 0.38.0
         version: 0.38.0

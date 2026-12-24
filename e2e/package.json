@@ -8,6 +8,7 @@
     "@notation/core": "0.38.0",
     "@notation/factory": "workspace:*",
     "@notation/factory-cloudflare": "workspace:*",
+    "@notation/factory-github": "workspace:*",
     "@notation/resource": "0.38.0",
     "@notation/std": "0.38.0"
   }

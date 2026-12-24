@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { readServiceEvent, type RemoteChannel, type ServiceEvent } from "@notation/factory/router";
+import { channel, CHANNEL_SECRETS, CHANNEL_VALUES } from "@notation/factory-github/router";
+import { fakeClaude } from "./fakes/claude.ts";
+import { FakeCloudflare } from "./fakes/cloudflare.ts";
+import { FakeGithub } from "./fakes/github.ts";
+
+// Runs a hub and an outpost on this machine, from GitHub's webhooks to the
+// agent's replies. The router, the GitHub channel, the deployer, the runner
+// and git are real. GitHub's API, Cloudflare and the `claude` command are fakes.
+
+const REPO = "acme/api";
+const ROOT_KEY = "root-key";
+/** How long a step may take. A busy machine can take many times longer than a quiet one. */
+const WAIT_MS = 90_000;
+
+const INFRA = `
+import { Container, Policy, Trigger } from "@notation/factory";
+import * as claude from "@notation/factory-claude";
+import * as github from "@notation/factory-github";
+
+const issues = github.Connection.get("gh").channel({ id: "issues" });
+const code = new github.Policy("code", { permissions: { contents: "write" } });
+const dev = new Container("dev", { runtimes: [claude.runtime], policies: [code] });
+const coder = new claude.Agent("coder", { model: "claude-opus-5-5" });
+
+new Trigger("mention", {
+  event: issues.issueComment({ actions: ["created"], mention: "@claude", from: github.collaborators() }),
+  worktree: (event: { issue: { number: number } }) => \`issue-\${event.issue.number}\`,
+  agent: coder,
+  container: dev,
+});
+`;
+
+const root = mkdtempSync(join(tmpdir(), "factory-e2e-"));
+const remotes = join(root, "remotes");
+const calls = join(root, "claude");
+const work = join(root, "work");
+const github = new FakeGithub({ remotes, rootKey: ROOT_KEY, roles: { alice: "write", mallory: "read" } });
+const events: (ServiceEvent | undefined)[] = [];
+const realFetch = globalThis.fetch;
+let hub: FakeCloudflare;
+
+const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: work, stdio: "pipe" });
+
+/** Commits `infra` as the repo's outpost, pushes it, and sends GitHub's webhook for the push. */
+const pushOutpost = async (infra: string) => {
+  writeFileSync(join(work, ".factory", "infra.ts"), infra);
+  git("add", ".");
+  git("commit", "-q", "-m", "outpost");
+  git("push", "-q", "origin", "main");
+  return deliver(github.push(REPO));
+};
+
+const deliver = async (webhook: ReturnType<FakeGithub["webhook"]>) => {
+  const response = await fetch(`${hub.url}/webhook/github/gh`, await webhook);
+  assert.ok(response.ok, `${response.status}: ${await response.clone().text()}`);
+  return response.json();
+};
+
+const until = async <T>(what: string, check: () => T | undefined | false): Promise<T> => {
+  for (const deadline = Date.now() + WAIT_MS; Date.now() < deadline; ) {
+    if (hub.errors.length) throw hub.errors[0];
+    const found = check();
+    if (found) return found;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`Timed out waiting for ${what}.`);
+};
+
+/** The hub's comments on the issue, without the hidden marker that names the agent. */
+const replies = (issue: number) =>
+  github.issue(REPO, issue).comments.filter((c) => c.performed_via_github_app).map((c) => c.body.replace(/^<!--.*-->\n/, ""));
+
+const agentCalls = () => readdirSync(root).filter((name) => /^claude\.\d+\.args$/.test(name)).length;
+
+const status = () => JSON.parse(github.variables.get(`${REPO} FACTORY_STATUS`) ?? "{}");
+
+before(async () => {
+  const bin = join(root, "bin");
+  const home = join(root, "home");
+  for (const dir of [bin, home, join(root, "tmp"), join(remotes, "acme"), join(work, ".factory")]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(bin, "claude"), fakeClaude(calls), { mode: 0o755 });
+  writeFileSync(join(work, "README.md"), "# api\n");
+  git("init", "-q", "-b", "main");
+  git("add", ".");
+  git("commit", "-q", "-m", "init");
+  execFileSync("git", ["clone", "-q", "--bare", work, join(remotes, `${REPO}.git`)]);
+  git("remote", "add", "origin", join(remotes, `${REPO}.git`));
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    return new URL(request.url).hostname === "api.github.com" ? github.fetch(request) : realFetch(request);
+  }) as typeof fetch;
+
+  const secrets: Record<string, string> = { [CHANNEL_SECRETS.rootKey]: ROOT_KEY, [CHANNEL_SECRETS.privateKey]: github.app.privateKey };
+  const values: Record<string, string> = { [CHANNEL_VALUES.appId]: github.app.id };
+  hub = new FakeCloudflare({
+    rootKey: ROOT_KEY,
+    config: {
+      connections: { "github/gh": { provider: "github", source: github.app.id, credentials: {}, channel: "CHANNEL_GH" } },
+      codeHost: { provider: "github", connection: "gh", allow: [{ owner: "acme" }] },
+      services: { drafts: { binding: "DRAFTS", key: "DRAFTS_KEY" } },
+    },
+    channels: { CHANNEL_GH: channel({ secret: async (name) => secrets[name]!, value: (name) => values[name]! }) as unknown as RemoteChannel },
+    services: {
+      DRAFTS: {
+        key: async () => "drafts-key",
+        fetch: async (request) => (events.push(await readServiceEvent(request, "drafts-key")), new Response()),
+      },
+    },
+    runnerPort: 20_000 + Math.floor(Math.random() * 20_000),
+    container: {
+      PATH: `${bin}:${process.env.PATH}`,
+      HOME: home,
+      FACTORY_DATA: join(root, "data"),
+      FACTORY_TMP: join(root, "tmp"),
+      // The runner clones from and pushes to github.com, which git finds here.
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: `url.${remotes}/.insteadOf`,
+      GIT_CONFIG_VALUE_0: "https://github.com/",
+      GIT_CONFIG_KEY_1: "commit.gpgsign",
+      GIT_CONFIG_VALUE_1: "false",
+    },
+  });
+  await hub.start();
+});
+
+after(() => {
+  hub?.stop();
+  globalThis.fetch = realFetch;
+  rmSync(root, { recursive: true, force: true, maxRetries: 10 });
+});
+
+test("a push to the default branch deploys the repo's outpost, and the repo's variable says so", async () => {
+  await pushOutpost(INFRA);
+  await until("the deploy", () => status().state);
+  assert.equal(status().state, "deployed", status().error);
+  assert.equal(status().ref, github.git(REPO, "rev-parse", "main"));
+  assert.equal(hub.outposts.get(REPO)!.config.channels.issues!.scope, REPO);
+});
+
+test("a collaborator's mention runs the agent, which pushes a branch and replies on the issue", async () => {
+  github.openIssue(REPO, 42, "alice", "Typo", "The README has a typo.");
+  await deliver(github.comment(REPO, 42, "alice", "@claude fix the README"));
+  const [comment] = github.issue(REPO, 42).comments;
+
+  await until("the reply", () => replies(42).find((body) => body.startsWith("I fixed the README.")));
+  assert.equal(replies(42).length, 1, "the agent's progress and its reply share a comment");
+  assert.match(github.git(REPO, "show", "issue-42:README.md"), /fixed/);
+  const prompt = readFileSync(`${calls}.1.prompt`, "utf8");
+  assert.match(prompt, /The README has a typo\.[^]*@claude fix the README/);
+  await until("the reaction's removal", () => comment!.reactions.size === 0);
+});
+
+test("the next comment resumes the agent's session, and gives it only the new message", async () => {
+  await deliver(github.comment(REPO, 42, "alice", "@claude is it done?"));
+  await until("the reply", () => replies(42).find((body) => body.startsWith("Nothing to do.")));
+  assert.match(readFileSync(`${calls}.2.args`, "utf8"), /--resume session-issue-42/);
+  const prompt = readFileSync(`${calls}.2.prompt`, "utf8");
+  assert.match(prompt, /is it done\?/);
+  assert.doesNotMatch(prompt, /has a typo/);
+});
+
+test("a mention by someone who can't push doesn't run the agent", async () => {
+  const before = agentCalls();
+  const { matches } = await deliver(github.comment(REPO, 42, "mallory", "@claude fix the README"));
+  assert.deepEqual(matches, [{ trigger: "mention", author: { result: "denied" } }]);
+  assert.equal(agentCalls(), before);
+});
+
+test("closing the issue tells the hub's service that the conversation ended", async () => {
+  await deliver(github.closeIssue(REPO, 42, "alice"));
+  const event = await until("the event", () => events[0]);
+  assert.deepEqual([event.type, event.repo, event.conversation], ["conversation.ended", REPO, "github:acme/api#42"]);
+});
+
+test("an outpost that doesn't evaluate shows its error on the repo, and the last one keeps working", async () => {
+  await pushOutpost(`${INFRA}\nthrow new Error("half done");\n`);
+  await until("the failed deploy", () => status().state === "failed");
+  assert.match(status().error, /half done/);
+  assert.ok(hub.outposts.get(REPO)!.config.triggers.mention);
+});

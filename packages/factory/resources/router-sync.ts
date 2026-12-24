@@ -52,7 +52,7 @@ const sync = async (url: string, syncKey: string) => {
 };
 
 const announce = (url: string) =>
-  console.error(`The router is at ${url}. Set router in factory.config.ts to this URL, so that factory can reach the hub.`);
+  console.error(`The router is at ${url}. Run \`factory infra sign-in ${url}\` once, so that factory can find the hub from any directory.`);
 
 /**
  * Calls the router's `/sync` on every deploy. The router points each

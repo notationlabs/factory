@@ -38,7 +38,7 @@ export const openBrowser = (url: string) => {
 export type HubConfig = {
   /** A command prefix that sets credentials in the environment, such as `op run --env-file .env --`. */
   loadEnv?: string;
-  /** The URL of the hub's router, which the commands that talk to the running hub call. */
+  /** The URL of the hub's router, which `factory infra status` and `replay` call. Without it, they call the hub that you've signed in to. */
   router?: string;
 };
 
@@ -48,7 +48,7 @@ export type OutpostCliConfig = {
   repo?: string;
   /** The ID of the hub's GitHub App for each GitHub connection that `.factory/infra.ts` uses, by connection name. */
   githubApps?: Record<string, number>;
-  /** The URL of the hub's router, which `factory container ssh` and `resume` call. Without it, they ask each hub that you've signed in to. */
+  /** The URL of the hub's router, which `factory container ssh` and `resume`, and `factory infra status` and `replay`, call. Without it, they use the hubs that you've signed in to. */
   hub?: string;
 };
 

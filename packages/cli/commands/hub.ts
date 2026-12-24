@@ -49,6 +49,20 @@ export const findHub = async (repo: string, sources: HubSources): Promise<FoundH
 };
 
 /**
+ * The hub that an operator command calls, from any directory. It is `--hub`,
+ * then the hub that a config file in the current directory names, then the
+ * one hub that the person has signed in to, as `known` lists them. Throws if
+ * they have signed in to several, so that a command never picks one of them.
+ */
+export const operatorHub = ({ flag, config, known }: { flag?: string; config?: string; known: string[] }) => {
+  const named = flag ?? config;
+  if (named) return origin(named);
+  if (known.length === 1) return known[0]!;
+  if (!known.length) throw new Error(`You haven't signed in to any hub. ${signInHint}`);
+  throw new Error(`You have signed in to more than one hub: ${known.join(", ")}. Pass --hub <url>.`);
+};
+
+/**
  * The hub of a session URL, if the person chose it: it is `--hub`, `hub` in
  * `.factory/config.ts`, or a hub that they signed in to before, as `known`
  * lists them. The CLI runs the commands that a hub answers with, and signs

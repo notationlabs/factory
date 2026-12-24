@@ -16,7 +16,9 @@ Container commands (`container ssh` and `container resume`) run the command that
 
 ## `factory infra`
 
-Run `factory infra` commands from the directory containing `factory.infra.ts`.
+Run `factory infra up` and `factory infra down` from the directory containing `factory.infra.ts`. The other commands run from any directory.
+
+`status` and `replay` call the first of `--hub <url>`, `router` in the current directory's `factory.config.ts`, `hub` in the outpost's `.factory/config.ts`, and the only hub in `~/.config/notation-factory/sessions.json`, whether or not its session has expired. No hub, or more than one in that file, is an error.
 
 ### `factory infra up`
 
@@ -33,14 +35,14 @@ factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
 
 ### `factory infra status`
 
-Calls `GET /admin/repos` and `GET /admin/deliveries` against `router` in `factory.config.ts`, printing each repository's latest deploy status, each container's latest image build, and failed deliveries from the last 7 days. The router answers only the repos where a role grants `deploys:read` or `deliveries:read`, so either list may be empty.
+Calls `GET /admin/repos` and `GET /admin/deliveries` on the hub, printing each repository's latest deploy status, each container's latest image build, and failed deliveries from the last 7 days. The router answers only the repos where a role grants `deploys:read` or `deliveries:read`, so either list may be empty.
 
 ### `factory infra replay`
 
-Retries failed deliveries via `POST /admin/replay` against `router` in `factory.config.ts`:
+Retries failed deliveries via `POST /admin/replay` on the hub:
 
 ```bash [Terminal]
-factory infra replay [<connection>/<id>]
+factory infra replay [<connection>/<id>] [--hub <url>]
 ```
 
 Omitting the argument replays every currently failed delivery. When naming a specific `<delivery>` that is no longer marked failed, or that is in a repo where no role grants `deliveries:replay`, the router answers it as skipped, and the command exits with status `1`.

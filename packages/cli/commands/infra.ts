@@ -1,7 +1,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DeliveriesResult, ReplayResult, ReposResult } from "@notation/factory/router";
-import { admin } from "./operator.ts";
+import { operatorHub } from "./hub.ts";
+import { admin, knownHubs } from "./operator.ts";
+import { outpostConfigIfAny } from "./repo.ts";
 import { type HubConfig, loadConfig, shell } from "./shell.ts";
 
 const hubDir = () => {
@@ -14,14 +16,13 @@ const hubDir = () => {
 
 const hubConfig = (dir: string) => loadConfig<HubConfig>(join(dir, "factory.config.ts"));
 
-const NO_ROUTER = "Set router in factory.config.ts to the router's URL. `factory infra up` prints it when it creates the router.";
-
-/** The URL of the hub's router, from `factory.config.ts`. */
-const routerUrl = async () => {
-  const { router } = await hubConfig(hubDir());
-  if (!router) throw new Error(NO_ROUTER);
-  return router;
-};
+/** The URL of the hub's router. The current directory may be a hub, an outpost or neither. See `operatorHub`. */
+const routerUrl = async (flag?: string) =>
+  operatorHub({
+    flag,
+    config: (await hubConfig(process.cwd())).router ?? (await outpostConfigIfAny()).hub,
+    known: await knownHubs(),
+  });
 
 const quote = (arg: string) => `'${arg.replace(/'/g, `'\\''`)}'`;
 
@@ -56,8 +57,8 @@ const short = (ref?: string) => (ref ? ref.slice(0, 7) : undefined);
  * deliveries. Each part lists only the repos where the person's roles let
  * them see it.
  */
-export const infraStatus = async () => {
-  const router = await routerUrl();
+export const infraStatus = async ({ hub }: { hub?: string } = {}) => {
+  const router = await routerUrl(hub);
   const repos = await admin<ReposResult>(router, "GET", "/admin/repos");
   const deliveries = await admin<DeliveriesResult>(router, "GET", "/admin/deliveries");
   if (!repos.repos.length) console.log("The hub has deployed no repos that you can see.");
@@ -82,8 +83,8 @@ export const infraStatus = async () => {
 };
 
 /** Replays one failed delivery, named as `<connection>/<id>` like `factory infra status` lists it, or all of them. */
-export const infraReplay = async ({ delivery }: { delivery?: string }) => {
-  const router = await routerUrl();
+export const infraReplay = async ({ delivery, hub }: { delivery?: string; hub?: string }) => {
+  const router = await routerUrl(hub);
   let body: { connection: string; id: string } | undefined;
   if (delivery) {
     const slash = delivery.lastIndexOf("/");

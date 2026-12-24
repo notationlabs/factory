@@ -42,6 +42,15 @@ export const outpostDir = async () => {
 /** The outpost's `.factory/config.ts`. */
 export const outpostConfig = (dir: string) => loadConfig<OutpostCliConfig>(join(dir, ".factory", "config.ts"));
 
+/** `.factory/config.ts`, or no config outside an outpost or when it can't be read. */
+export const outpostConfigIfAny = async (): Promise<OutpostCliConfig> => {
+  try {
+    return await outpostConfig(await outpostDir());
+  } catch {
+    return {};
+  }
+};
+
 /**
  * The outpost's repo: `given`, then `repo` in `.factory/config.ts`, then the
  * `origin` remote. The remote only names the outpost's repo when the outpost

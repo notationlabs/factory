@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -11,14 +13,21 @@ import { parseFlags, wantsHelp } from "./args.ts";
 const bin = fileURLToPath(new URL("../bin/factory.ts", import.meta.url));
 
 /**
- * Runs the CLI in an empty hub. PATH has only a fake `bun` that records its
- * arguments, so no command can reach Notation or a real hub.
+ * Runs the CLI in an empty hub, or with `signedIn`, in a directory with no
+ * hub, with a cached session for the hub at that URL. PATH has only a fake
+ * `bun` that records its arguments, so no command can reach Notation or a
+ * real hub.
  */
-const factory = async (t: TestContext, args: string[]) => {
+const factory = async (t: TestContext, args: string[], signedIn?: string) => {
   const dir = mkdtempSync(join(tmpdir(), "factory-cli-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const log = join(dir, "calls");
-  writeFileSync(join(dir, "factory.infra.ts"), "");
+  if (signedIn) {
+    const config = join(dir, ".config", "notation-factory");
+    mkdirSync(config, { recursive: true });
+    const session = { session: "s", operator: "alice", expires: Date.now() + 60 * 60 * 1000 };
+    writeFileSync(join(config, "sessions.json"), JSON.stringify({ [signedIn]: session }));
+  } else writeFileSync(join(dir, "factory.infra.ts"), "");
   writeFileSync(join(dir, "bun"), `#!/bin/sh\necho "$@" >> '${log}'\n`);
   chmodSync(join(dir, "bun"), 0o755);
   const child = spawn(process.execPath, [bin, ...args], {
@@ -85,6 +94,23 @@ test("infra up and down run Notation with their flags", async (t) => {
       "x --bun notation destroy --pretty",
     ],
   );
+});
+
+test("infra status and replay call the hub that you're signed in to, from any directory", async (t) => {
+  const asked: string[] = [];
+  const hub = createServer((req, res) => {
+    asked.push(`${req.method} ${req.url} ${req.headers.authorization}`);
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ repos: [], failed: [], replayed: [], skipped: [] }));
+  });
+  await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
+  t.after(() => hub.close());
+  const url = `http://127.0.0.1:${(hub.address() as AddressInfo).port}`;
+  for (const command of ["status", "replay"]) {
+    const { status, stderr } = await factory(t, ["infra", command], url);
+    assert.equal(status, 0, stderr);
+  }
+  assert.deepEqual(asked, ["GET /admin/repos Bearer s", "GET /admin/deliveries Bearer s", "POST /admin/replay Bearer s"]);
 });
 
 test("--help after -- belongs to the remote command", () => {

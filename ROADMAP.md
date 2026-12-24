@@ -4,6 +4,7 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 
 ## Done
 
+- [x] **Start a new session from a comment.** A comment that starts with `/new`, on its own or after the agent's mention, starts a new session with the whole thread. The GitHub channel reads the command and sets `newSession` on the conversation, and the runner keeps the message's ID with the session, so a restart of the run resumes the new session. Not yet tested live.
 - [x] **Operators.** The router has admin routes under `/admin/`. An operator signs in with GitHub's web flow for the connection's App: the CLI listens on `http://127.0.0.1:47219/callback`, the GitHub channel exchanges the code with the App's client secret and reads the login and account ID, and the router checks them against `github.OperatorAuth`'s `users`, which lists logins or numeric account IDs, on sign-in and on each request, and returns an admin session that lasts 4 hours. The CLI caches the session per router in `~/.config/notation-factory/sessions.json`. A GitHub App that Factory creates keeps its client secret in the vault, as `<connection>-client-secret`, and has the callback URL. `factory infra status` lists each repo's last deploy and its containers' latest builds, which the router keeps in KV under their own keys, and the failed deliveries. `factory infra replay` replays every failed delivery, or the one it names. At the end of every deploy, `factory infra up` asks the router, with a request signed with the router's sync key, to deploy again every repo that the App can read and the code host's `allow` includes, one at a time, and to remove the outposts of the others. It doesn't sign the operator in, and doesn't wait. The sync key is a `RecordedKey` that Notation state records, apart from the root key. The CLI finds the router by `router` in `factory.config.ts`, and deploy prints the router's URL when it's new. `cloudflare.OperatorAuth` can't sign operators in yet. Not yet tested live.
 - [x] **Keep and retry deliveries.** The router saves each delivery that starts a run before it answers the webhook, in a `DeliveryInbox` Durable Object named by the delivery's connection and id, so a second delivery with the same id starts nothing. The object's alarm dispatches the delivery, and dispatches it again after the router restarts. When the container's first image build hasn't finished, the router posts `Booting container dev...` on the thread, and tries the run again with new tokens every 30 seconds, but not while the deploy log says the build is queued or in progress. The run's first reply replaces the message. The router stops waiting when the build fails or is cancelled, or after 3 hours. The deployer's `run` resolves to `queued` or `building`, and throws any other failure, which the router doesn't retry, since the outpost Worker may already have queued the run. Each failed trigger gets its own post, in place of its waiting message. The post says the event was kept and names `factory infra replay`. Failed deliveries are kept for 7 days and listed in KV, and the inbox's `replay` starts their failed runs again against the current outpost config. Not yet tested live.
 - [x] **Give each agent its own config directory.** A runtime's runner module names its CLI's config directory, such as `.claude`, and the variable that moves it. Each agent's directory is `/data/agents/<agent>/`: Claude runs with `CLAUDE_CONFIG_DIR`, Cursor with `CURSOR_CONFIG_DIR`, and Droid with `FACTORY_HOME_OVERRIDE`, which Droid doesn't document. The runner writes the container's `files`, then the agent's. A file under the config directory goes to the agent's directory, and any other to the shared home. Sessions are saved from and restored to the agent's directory. Not yet tested live.
@@ -39,27 +40,22 @@ These items have to be done before Factory's agents work on `notationlabs/factor
 In priority order.
 
 - [ ] **Found while deploying the `notationlabs` hub:**
-  - The router, deployer and channel Workers have Workers Logs turned off, so a lost delivery leaves no trace. The outpost Workers have them on.
   - Find a better way for the CLI to discover the router's URL. Today `factory infra status` and `replay` read `router` from `factory.config.ts`, which you paste in after each new hub.
-
-- [ ] **Stage 2 follow-up:** Notation needs a public way to refer to a `worker()`'s generated name. The deployer reads Notation's internal registration for it.
 
 ## Later
 
 In priority order.
 
 - [ ] **Sessions:**
-  - Let a comment start with `/new` to start a fresh session, or `/compact [focus]` to compact the session and reply with its size before and after.
-  - Save each thread's state. When a runner restarts mid-run, mark the run interrupted and say so on the thread.
+  - Let a comment start with `/compact [focus]` to compact the session and reply with its size before and after.
 - [ ] **Runner:**
   - Disable harness commit trailers. Optionally set a custom commit trailer.
-  - Make the run timeout configurable, instead of the fixed 2 hours, and cap how many runs a container runs at once.
+  - Make the run timeout configurable, instead of the fixed 2 hours.
 - [ ] **CLI:**
   - Have `factory repo install` refuse an App that lacks the events or permissions the outpost needs. When a deploy fails with a fix to make in the browser, open the fix's page, wait, and try again.
 - [ ] **Deployer:**
   - Run checks before storing an outpost config. Warn about triggers that can never run and about agents whose runtime the container doesn't declare. Check each policy against the App's installation: the App exists, the installation isn't suspended, and it grants each permission on each repo.
 - [ ] **Router:**
-  - Check `github.team(...)` in a trigger's `from`.
   - Mint tokens for custom `Policy` types, not only `github.Policy`.
   - Implement the channel contract for Slack.
 - [ ] **Services know the conversation:** set a hub-made header on each service request that names the run's conversation, such as `github:<owner>/<repo>#<issue>`. Today a service gets only the repo and the container's name, so it can't tell which issue a request came from. A worktree instance can serve several conversations, so the outpost needs to know which run sent the request. Let services also learn when a conversation ends, such as when its issue closes. Then an artefacts service can store files under their issue, and delete them when the issue closes, instead of after a fixed age.

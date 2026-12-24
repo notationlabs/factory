@@ -65,7 +65,7 @@ Run `factory repo` commands inside an outpost repository directory containing `.
 
 ### `factory repo install`
 
-Guides GitHub App installation for every `github/ConnectionRef` referenced in `.factory/infra.ts` and waits up to 2 minutes for `FACTORY_STATUS` to update:
+Guides GitHub App installation for every `github/ConnectionRef` referenced in `.factory/infra.ts` and waits up to 2 minutes for `FACTORY_STATUS` to update. It refuses an App that lacks events or permissions that the outpost needs. If the deploy fails with a page that fixes it, it opens the page and waits up to 15 minutes for the next deploy:
 
 ```bash [Terminal]
 factory repo install [--repo <owner/name>]
@@ -73,7 +73,7 @@ factory repo install [--repo <owner/name>]
 
 ### `factory repo status`
 
-Reads `gh variable get FACTORY_STATUS --repo <repo>` and prints the latest deploy status, exiting with status `1` if `state` is `"failed"`.
+Reads `gh variable get FACTORY_STATUS --repo <repo>` and prints the latest deploy status and its warnings, exiting with status `1` if `state` is `"failed"`.
 
 ## `factory container`
 

@@ -1,4 +1,4 @@
-import type { BuildCheck, FactoryStatus, SourceChange, SourceFiles } from "@notation/factory/router";
+import type { BuildCheck, FactoryStatus, SourceChange, SourceFiles, TokenProblem } from "@notation/factory/router";
 import { appJwt } from "./app-jwt.ts";
 
 const GITHUB_API = "https://api.github.com";
@@ -83,6 +83,50 @@ export const repoToken = async (
     )
   ).json()) as { token: string };
   return token;
+};
+
+type Levels = Record<string, "read" | "write">;
+
+/** The permissions of `wanted` that `held` doesn't include, such as `checks: write`. Write includes read. */
+const lacking = (held: Partial<Levels>, wanted: Levels) =>
+  Object.entries(wanted)
+    .filter(([name, level]) => held[name] !== "write" && held[name] !== level)
+    .map(([name, level]) => `${name}: ${level}`);
+
+/**
+ * Why `repoToken` can't mint a token, and the page that fixes it:
+ * 1. The App isn't installed on the repo.
+ * 2. The installation is suspended.
+ * 3. The App has the permission, but the installation's owner hasn't accepted it.
+ * 4. The App doesn't have the permission. Only the hub's config fixes that, so there's no page.
+ */
+export const tokenProblem = async ({ appId, privateKey }: AppAuth, repo: string, permissions: Levels): Promise<TokenProblem | undefined> => {
+  const jwt = await appJwt(appId, privateKey);
+  const app = async () =>
+    (await (await ok(await github("GET", "/app", jwt), "GET /app")).json()) as { slug: string; permissions: Partial<Levels> };
+  const response = await github("GET", `/repos/${repo}/installation`, jwt);
+  if (response.status === 404) {
+    const { slug } = await app();
+    return { error: `The GitHub App ${slug} isn't installed on ${repo}.`, fix: `https://github.com/apps/${slug}/installations/new` };
+  }
+  const installation = (await (await ok(response, `GET /repos/${repo}/installation`)).json()) as {
+    html_url: string;
+    suspended_at?: string | null;
+    permissions: Partial<Levels>;
+  };
+  if (installation.suspended_at) {
+    return { error: `The GitHub App's installation on ${repo} is suspended.`, fix: installation.html_url };
+  }
+  const missing = lacking(installation.permissions, permissions);
+  if (!missing.length) return undefined;
+  const { slug, permissions: held } = await app();
+  const unset = lacking(held, permissions);
+  if (unset.length) {
+    return {
+      error: `The GitHub App ${slug} doesn't have ${unset.join(", ")}. Add it to the permissions of the hub's github.Connection, and run \`factory infra up\`.`,
+    };
+  }
+  return { error: `The GitHub App ${slug}'s installation on ${repo} hasn't accepted ${missing.join(", ")}.`, fix: installation.html_url };
 };
 
 /** A cached token this close to its expiry is minted again. GitHub's installation tokens last an hour. */
@@ -447,7 +491,7 @@ const fullNames = (repos: { full_name: string }[] | undefined) => (repos ?? []).
 /**
  * The repos whose outposts a delivery changes:
  * - a push to the default branch, at the pushed commit
- * - an install or unsuspend, and repos added to an install, at the default branch
+ * - an install or unsuspend, newly accepted permissions, and repos added to an install, at the default branch
  * - an uninstall or suspend, and repos removed from an install, which the hub can no longer read
  */
 export const sourceChanges = (event: string, payload: any): SourceChange[] | undefined => {
@@ -458,7 +502,7 @@ export const sourceChanges = (event: string, payload: any): SourceChange[] | und
   }
   if (event === "installation") {
     const repos = fullNames(payload.repositories);
-    if (payload.action === "created" || payload.action === "unsuspend") return repos.map((repo) => ({ repo }));
+    if (["created", "unsuspend", "new_permissions_accepted"].includes(payload.action)) return repos.map((repo) => ({ repo }));
     if (payload.action === "deleted" || payload.action === "suspend") {
       return repos.map((repo) => ({ repo, removed: true }));
     }
@@ -473,6 +517,27 @@ export const sourceChanges = (event: string, payload: any): SourceChange[] | und
   return undefined;
 };
 
+/** Every repo of the installation `installation`, as `owner/name`. */
+export const installationRepos = async (auth: AppAuth, installation: number) => {
+  const { token } = (await (
+    await ok(
+      await github("POST", `/app/installations/${installation}/access_tokens`, await appJwt(auth.appId, auth.privateKey), {
+        body: { permissions: { metadata: "read" } },
+      }),
+      `POST /app/installations/${installation}/access_tokens`,
+    )
+  ).json()) as { token: string };
+  const repos: string[] = [];
+  for (let page = 1; ; page++) {
+    const path = `/installation/repositories?per_page=100&page=${page}`;
+    const batch = (await (await ok(await github("GET", path, token), `GET ${path}`)).json()) as {
+      repositories: { full_name: string }[];
+    };
+    repos.push(...fullNames(batch.repositories));
+    if (batch.repositories.length < 100) return repos;
+  }
+};
+
 /** Every repo of every installation of the App that isn't suspended, as `owner/name`. */
 export const installedRepos = async (auth: AppAuth) => {
   const jwt = await appJwt(auth.appId, auth.privateKey);
@@ -484,21 +549,6 @@ export const installedRepos = async (auth: AppAuth) => {
     if (batch.length < 100) break;
   }
   const repos: string[] = [];
-  for (const installation of installations.filter((i) => !i.suspended_at)) {
-    const { token } = (await (
-      await ok(
-        await github("POST", `/app/installations/${installation.id}/access_tokens`, jwt, { body: { permissions: { metadata: "read" } } }),
-        `POST /app/installations/${installation.id}/access_tokens`,
-      )
-    ).json()) as { token: string };
-    for (let page = 1; ; page++) {
-      const path = `/installation/repositories?per_page=100&page=${page}`;
-      const batch = (await (await ok(await github("GET", path, token), `GET ${path}`)).json()) as {
-        repositories: { full_name: string }[];
-      };
-      repos.push(...fullNames(batch.repositories));
-      if (batch.repositories.length < 100) break;
-    }
-  }
+  for (const { id, suspended_at } of installations) if (!suspended_at) repos.push(...(await installationRepos(auth, id)));
   return repos;
 };

@@ -101,6 +101,9 @@ export type SourceFiles = {
 /** Whether a selector's `from` lets the delivery start a run. */
 export type AuthorCheck = { result: "allowed" } | { result: "denied" };
 
+/** Why the code host can't mint a token. `fix` is the web page where a person can fix it, if there is one. */
+export type TokenProblem = { error: string; fix?: string };
+
 /** Who signed in: for GitHub, the user's login and numeric account id. */
 export type Operator = { login: string; id: string };
 
@@ -158,6 +161,12 @@ interface ChannelBase<E> {
   remove?(thread: unknown, message: string): Promise<void>;
   /** For a code host's channel: a short-lived token for `repo`, with only `permissions`. */
   token?(repo: string, permissions: Record<string, "read" | "write">): Promise<string>;
+  /**
+   * For a code host's channel: why `token` can't mint a token for `repo`
+   * with `permissions`, or undefined if it can. A deploy fails if a policy
+   * has a problem.
+   */
+  checkToken?(repo: string, permissions: Record<string, "read" | "write">): Promise<TokenProblem | undefined>;
   /** For a code host's channel: every repo that the hub can read, as `owner/name`. */
   repos?(): Promise<string[]>;
   /**
@@ -205,6 +214,10 @@ export type FactoryStatus = {
   /** The commit that `.factory/` was read at, if it was read. */
   ref?: string;
   error?: string;
+  /** The web page where a person can fix the error. The hub deploys again once it's fixed. */
+  fix?: string;
+  /** What's wrong with a config that deployed anyway, such as a trigger that can never run. */
+  warnings?: string[];
   /** When the deploy finished, as an ISO date. */
   at: string;
   /** The containers whose images this deploy started building. Each build's progress is in its `factory/build <container>` check, not here. */

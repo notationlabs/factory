@@ -15,6 +15,7 @@
       "default": "./implementations/index.ts"
     },
     "./app": "./lib/app.ts",
+    "./needs": "./lib/needs.ts",
     "./router": "./router/index.ts"
   },
   "files": [

@@ -104,6 +104,10 @@ export default class ChannelWorker extends WorkerEntrypoint<Env> {
     return token(repo, permissions);
   }
 
+  async checkToken(repo: string, permissions: Record<string, "read" | "write">) {
+    return channel(context(this.env)).checkToken?.(repo, permissions);
+  }
+
   repos() {
     const { repos } = channel(context(this.env));
     if (!repos) throw new Error("This connection's channel can't list repos.");

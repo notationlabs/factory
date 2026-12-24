@@ -2,7 +2,9 @@ import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
-import { appSlug, appVisibility } from "@notation/factory-github/app";
+import type { FactoryStatus, OutpostConfig } from "@notation/factory/router";
+import { appGrants, appSlug, appVisibility } from "@notation/factory-github/app";
+import { lackingApps } from "@notation/factory-github/needs";
 import { collectResourceGraph } from "@notation/resource";
 import { loadConfig, openBrowser, type OutpostCliConfig, output } from "./shell.ts";
 
@@ -14,14 +16,32 @@ const githubRepo = async (dir: string) => {
   return `${match[1]}/${match[2]}`;
 };
 
-/** The names of the GitHub connections that `.factory/infra.ts` uses. */
-const githubConnections = async (infra: string) => {
+/** The outpost config that `.factory/infra.ts` declares, and the names of the GitHub connections that it uses. */
+const evaluate = async (infra: string) => {
   const graph = await collectResourceGraph(async () => {
     await import(pathToFileURL(infra).href);
   });
-  return graph.resourceGroups
+  const names = graph.resourceGroups
     .filter((group) => group.type === "github/ConnectionRef")
     .map((group) => (group.config as { name: string }).name);
+  const store = graph.resources.find((resource) => resource.type === "factory/deployer/OutpostConfig");
+  return { names, outpost: ((await store?.getParams()) ?? {}) as OutpostConfig };
+};
+
+/** Throws if an App, by its connection's name in `slugs`, lacks permissions or events that the outpost needs. */
+const checkApps = async (outpost: OutpostConfig, slugs: Record<string, string>) => {
+  const apps = await Promise.all(Object.entries(slugs).map(async ([name, slug]) => [name, await appGrants(slug)] as const));
+  const lacking = Object.entries(lackingApps(outpost, Object.fromEntries(apps)));
+  if (!lacking.length) return;
+  const lines = lacking.map(([name, { permissions, events }]) =>
+    [
+      `The GitHub App ${slugs[name]} lacks what this outpost needs:`,
+      ...(permissions.length ? [`  permissions: ${permissions.map(([permission, level]) => `${permission}: ${level}`).join(", ")}`] : []),
+      ...(events.length ? [`  events: ${events.join(", ")}`] : []),
+      ...(permissions.length ? [`Add the permissions to the github.Connection ${name} in the hub's factory.infra.ts.`] : []),
+    ].join("\n"),
+  );
+  throw new Error(`${lines.join("\n\n")}\nRun \`factory infra up\` in the hub's repo, which opens the App's settings page. Then run this again.`);
 };
 
 const gh = async <T>(path: string) =>
@@ -68,14 +88,6 @@ export const outpostRepo = async (dir: string, given?: string) => {
   return githubRepo(dir);
 };
 
-/** The outcome of the repo's last deploy, which the hub writes to the repo's `FACTORY_STATUS` variable. */
-type FactoryStatus = {
-  state: "deployed" | "failed";
-  ref?: string;
-  error?: string;
-  at: string;
-};
-
 /** The repo's `FACTORY_STATUS`, if the hub has written it. */
 const readStatus = async (repo: string): Promise<FactoryStatus | undefined> => {
   try {
@@ -88,26 +100,53 @@ const readStatus = async (repo: string): Promise<FactoryStatus | undefined> => {
 /** Prints the status, and sets a failed exit code if the deploy failed. */
 const report = (repo: string, status: FactoryStatus) => {
   const from = status.ref ? ` from ${status.ref.slice(0, 7)}` : "";
+  for (const warning of status.warnings ?? []) console.log(`Warning: ${warning}`);
   if (status.state === "deployed") {
     console.log(`${repo}'s outpost is deployed${from}.`);
     return;
   }
   console.log(`${repo}'s outpost failed to deploy${from}:\n${status.error ?? "no reason given"}`);
+  if (status.fix) console.log(`Fix it on ${status.fix}`);
   process.exitCode = 1;
 };
 
 const POLL_MS = 3000;
 const WAIT_MS = 120_000;
 
-/** Waits for a status written after `since`. */
-const waitForStatus = async (repo: string, since: Date) => {
-  const deadline = Date.now() + WAIT_MS;
+/** How long `factory repo install` waits for a person to fix a failed deploy on a web page. */
+const FIX_WAIT_MS = 15 * 60 * 1000;
+
+/** Waits up to `ms` for a status written after `since`. */
+const waitForStatus = async (repo: string, since: Date, ms = WAIT_MS) => {
+  const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     const status = await readStatus(repo);
     if (status && new Date(status.at) > since) return status;
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
   return undefined;
+};
+
+/**
+ * Reports the outcome of a deploy. If the deploy failed for a reason that a
+ * person can fix on a web page, it opens the page, and waits for the hub to
+ * deploy again, which it does once the fix is made.
+ */
+const settle = async (repo: string, first: FactoryStatus) => {
+  let status = first;
+  let opened: string | undefined;
+  const deadline = Date.now() + FIX_WAIT_MS;
+  while (status.state === "failed" && status.fix) {
+    if (status.fix !== opened) {
+      opened = status.fix;
+      console.log(`${repo}'s outpost failed to deploy:\n${status.error}\nFix it on this page, and the hub deploys again:\n  ${opened}\n`);
+      openBrowser(opened);
+    }
+    const next = await waitForStatus(repo, new Date(status.at), deadline - Date.now());
+    if (!next) break;
+    status = next;
+  }
+  report(repo, status);
 };
 
 /** Prints the outpost's `FACTORY_STATUS`. */
@@ -123,15 +162,17 @@ export const repoStatus = async ({ repo: given }: { repo?: string }) => {
 
 /**
  * Installs the outpost's repo on the hub:
- * 1. Opens GitHub's page to install each connection's App on the repo.
- * 2. Waits for the hub to deploy the repo's outpost, which GitHub's install
- *    event starts, and prints the outcome.
+ * 1. Checks that each connection's App has the permissions and events that
+ *    the outpost needs.
+ * 2. Opens GitHub's page to install each App on the repo.
+ * 3. Waits for the hub to deploy the repo's outpost, which GitHub's install
+ *    event starts, and prints the outcome with `settle`.
  */
 export const repoInstall = async ({ repo: given }: { repo?: string }) => {
   const dir = await outpostDir();
   const repo = await outpostRepo(dir, given);
   const since = new Date();
-  const names = await githubConnections(join(dir, ".factory", "infra.ts"));
+  const { names, outpost } = await evaluate(join(dir, ".factory", "infra.ts"));
   if (names.length === 0) {
     console.log(".factory/infra.ts uses no GitHub connection, so there's nothing to install.");
     return;
@@ -143,6 +184,8 @@ export const repoInstall = async ({ repo: given }: { repo?: string }) => {
       `Set githubApps in .factory/config.ts to the ID of the hub's GitHub App for each connection, such as githubApps: { ${missing.map((name) => `${name}: 123456`).join(", ")} }. The App's ID is on its settings page, and \`factory infra up\` prints it when it creates the App.`,
     );
   }
+  const slugs = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await appSlug(String(githubApps[name]))] as const)));
+  await checkApps(outpost, slugs);
   const { id: repoId, owner } = await gh<{ id: number; owner: { id: number; login: string } }>(`repos/${repo}`);
 
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
@@ -150,7 +193,7 @@ export const repoInstall = async ({ repo: given }: { repo?: string }) => {
   prompt.on("SIGINT", () => process.exit(130));
   try {
     for (const name of names) {
-      const slug = await appSlug(String(githubApps[name]));
+      const slug = slugs[name]!;
       const app = await appVisibility(slug);
       if (!app.public && app.owner.toLowerCase() !== owner.login.toLowerCase()) {
         throw new Error(
@@ -167,7 +210,7 @@ export const repoInstall = async ({ repo: given }: { repo?: string }) => {
   }
   console.log(`\nWaiting for the hub to deploy ${repo}…`);
   const status = await waitForStatus(repo, since);
-  if (status) return report(repo, status);
+  if (status) return settle(repo, status);
   console.log(
     `The hub hasn't deployed ${repo} yet. GitHub only tells the hub about a new install. If the App was already installed on ${repo}, push to .factory/ on the default branch to deploy it, then run \`factory repo status\`.`,
   );

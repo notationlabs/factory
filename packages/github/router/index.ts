@@ -22,6 +22,7 @@ import {
   deleteComment,
   installedRepos,
   type IssueComment,
+  installationRepos,
   issueComments,
   issuePost,
   PUSH_ROLES,
@@ -31,6 +32,7 @@ import {
   repoToken,
   sharedRepoToken,
   sourceChanges,
+  tokenProblem,
   unreactEyes,
   writeCheck as writeRepoCheck,
   writeStatus as writeRepoStatus,
@@ -395,6 +397,10 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
 
       const event = request.headers.get("x-github-event") ?? "";
       const payload = JSON.parse(new TextDecoder().decode(body));
+      // GitHub leaves the installation's repos out of this event.
+      if (event === "installation" && payload.action === "new_permissions_accepted" && !payload.repositories) {
+        payload.repositories = (await installationRepos(await auth(), payload.installation.id)).map((full_name) => ({ full_name }));
+      }
       const changes = sourceChanges(event, payload);
       if (changes?.length) return { status: "source", changes };
       const repo: string | undefined = payload.repository?.full_name;
@@ -446,6 +452,10 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
 
     async writeCheck(repo, ref, check) {
       await writeRepoCheck(await auth(), repo, ref, check);
+    },
+
+    async checkToken(repo, permissions) {
+      return tokenProblem(await auth(), repo, permissions);
     },
 
     conversation(delivery, { selector, agent }) {

@@ -114,7 +114,14 @@ factory repo install
 factory repo status
 ```
 
-`factory repo install` reads `githubApps` from `.factory/config.ts`, resolves each App's current slug from its ID, opens the GitHub App installation page, and polls `FACTORY_STATUS` every 3 seconds for up to 2 minutes.
+`factory repo install` does the following:
+
+1. Reads `githubApps` from `.factory/config.ts`, and resolves each App's current slug from its ID.
+2. Checks that each App has the events and permissions that the outpost needs. If an App lacks any, the command stops and lists them. Add the permissions to the hub's `github.Connection`, and run `factory infra up`.
+3. Opens the App's installation page.
+4. Polls `FACTORY_STATUS` every 3 seconds for up to 2 minutes, and prints the outcome of the deploy.
+
+If the deploy fails for a reason that you can fix on GitHub, such as permissions that the installation hasn't accepted, the command opens the page. It then waits up to 15 minutes for the hub to deploy again, which happens once you make the fix.
 
 GitHub only sends an `installation` webhook for a brand-new installation. If the App was already installed on the repository, push a commit to the default branch to deploy `.factory/`, then run `factory repo status`.
 
@@ -124,7 +131,22 @@ GitHub only sends an `installation` webhook for a brand-new installation. If the
 | Prompt or Dockerfile edited | Rebuilds container images whose source hash changed |
 | Infra config removed | Deletes the repository's outpost config and tears down its outpost Workers |
 | Evaluation failure | Preserves the previous outpost config and records the error in `FACTORY_STATUS` |
+| Failed check | Does the same, for a policy that can't get a token. See [Deploy checks](#deploy-checks) |
 
-Every deploy writes a JSON outcome to the repository's `FACTORY_STATUS` GitHub Actions variable, recording the deploy state, commit SHA, timestamp, build list, and any error message. Container image rebuilds also post a `factory/build <container>` check run on the pushed commit.
+Every deploy writes a JSON outcome to the repository's `FACTORY_STATUS` GitHub Actions variable, recording the deploy state, commit SHA, timestamp, build list, warnings, and any error message. Container image rebuilds also post a `factory/build <container>` check run on the pushed commit.
+
+### Deploy checks
+
+Before the hub stores a new config, it checks the config against the hub and GitHub:
+
+| Check | Outcome |
+| :--- | :--- |
+| A trigger's connection isn't one of the hub's | Warning, since the trigger can never run |
+| A trigger's channel is scoped to another repository | Warning, since an outpost only gets its own repository's events |
+| A policy that a container lists can't get a token | The deploy fails |
+
+A policy can't get a token if the App isn't installed on the policy's repository, if the installation is suspended, or if it doesn't grant one of the policy's permissions. `FACTORY_STATUS` has the GitHub page that fixes the problem as `fix`. The hub deploys again when you install the App, or accept its new permissions, and it also retries for about an hour. If the App itself doesn't have the permission, add it to the hub's `github.Connection`.
+
+`factory repo status` and `factory infra status` print the warnings and the page.
 
 Next, configure container images, builds, policies, and disk persistence in [Containers](./containers.md).

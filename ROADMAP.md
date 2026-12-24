@@ -4,6 +4,7 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 
 ## Done
 
+- [x] **Check an outpost before its deploy.** The router evaluates the config and checks it before the deployer stores it. A trigger that can never run gives a warning, and a policy that can't get a token fails the deploy. The status names the GitHub page that fixes it, and accepting an App's new permissions deploys the installation's repos again. `factory repo install` refuses an App that lacks events or permissions that the outpost needs, and opens the page that fixes a failed deploy. `Trigger` already refused an agent whose runtime the container doesn't declare. Not yet tested live.
 - [x] **Set the commit trailer and the run timeout.** Agents' commits have no trailers unless the agent sets `commitTrailer`, which a `git` wrapper in `/data/bin` adds to `git commit`. Claude Code, Cursor Agent and Droid turn off their own trailers with their settings. Codex has no setting, so the wrapper removes its trailer, but Codex can still add its line to pull requests. `Container` takes `runTimeout`, from 1 minute to 12 hours. Claude Code, Codex and Droid were tested on a Mac. Cursor Agent's setting isn't tested, and neither option is tested live.
 - [x] **Compact a session from a comment.** A comment that starts with `/compact [focus]` compacts the agent's session, and the reply gives its size before and after. Claude Code takes `/compact` as a prompt. Codex and Droid compact over their JSON-RPC modes, so a runtime's `compact` can answer its CLI's output. Codex takes no focus, and Cursor Agent can't compact. Not yet tested live.
 - [x] **Find the hub from any directory.** `factory infra status` and `replay` call `--hub`, then the hub that a config file in the current directory names, then the only hub in `~/.config/notation-factory/sessions.json`, where `factory infra sign-in` saves it.
@@ -41,13 +42,8 @@ These items have to be done before Factory's agents work on `notationlabs/factor
 
 In priority order.
 
-- [ ] **CLI:**
-  - Have `factory repo install` refuse an App that lacks the events or permissions the outpost needs. When a deploy fails with a fix to make in the browser, open the fix's page, wait, and try again.
-- [ ] **Deployer:**
-  - Run checks before storing an outpost config. Warn about triggers that can never run and about agents whose runtime the container doesn't declare. Check each policy against the App's installation: the App exists, the installation isn't suspended, and it grants each permission on each repo.
 - [ ] **Router:**
   - Mint tokens for custom `Policy` types, not only `github.Policy`.
-  - Implement the channel contract for Slack.
 - [ ] **Services know the conversation:** set a hub-made header on each service request that names the run's conversation, such as `github:<owner>/<repo>#<issue>`. Today a service gets only the repo and the container's name, so it can't tell which issue a request came from. A worktree instance can serve several conversations, so the outpost needs to know which run sent the request. Let services also learn when a conversation ends, such as when its issue closes. Then an artefacts service can store files under their issue, and delete them when the issue closes, instead of after a fixed age.
 - [ ] **Railway services:** run hub services on Railway. Each container reaches each service at `http://<name>.factory`, with `x-factory-repo` and `x-factory-container` set by the hub and any `x-factory-*` header from the container dropped. Today only `cloudflare.Service` does this. See [Services](docs/authoring/services.md).
 - [ ] **GitHub:** adopt an existing App by its slug, so a recreated hub keeps the App and its installations. GitHub returns a private key only when it creates an App, so adoption needs a key that you generate on the App's settings page.
@@ -57,12 +53,12 @@ In priority order.
 ## Depends on Notation features
 
 - [ ] **Railway:** Create infra resources.
-- [ ] **Worker contributions:** let a Worker's bindings take contributions, or add a bundle resource, so the router can drop its own build script.
 - [ ] **Deployer:** Once Notation has queues, watch builds through a queue of Workers Builds events instead of the `OutpostDeployment` alarm. Events carry the build's uuid and arrive within seconds, so the deployer no longer polls or matches commit hashes. The deployer subscribes each outpost Worker when it creates it, and maps each Artifacts commit to its repo, commit and container in KV. A build that never starts still needs a timeout.
 - [ ] Make `factory infra down` safer. Show what it will delete, ask for confirmation, and take `--dry-run` and `--yes`. List the resources it doesn't delete, and open each one's delete page, including the GitHub App's settings page, as the docs say. It only prints the App's link today.
-- [ ] Add `factory repo uninstall`, which opens the App's installation settings and waits for the router to drop the repo. Add `factory infra up --prune`, which deletes the containers of uninstalled repos.
+- [ ] Add `factory repo uninstall`, which opens the App's installation settings and waits for the router to drop the repo.
 
 ## Dropped
 
+- **Slack.** Implement the channel contract for Slack. Reason: the maintainer skipped it for now.
 - **Protect `main`.** Require a pull request for every change to `main`, so that an agent with `contents: write` can't push to it directly. Reason: the maintainer decided against it.
 - **Deny agents the `gh` thread commands.** Deny the agent the `gh` commands that read threads or post to them, such as `gh issue view`, `gh issue comment`, `gh api` and `gh search`, so it can't read untrusted content or reply around the router. Reason: Agents are highly prompt injection tolerant today and already have access to the gh tools from local dev.

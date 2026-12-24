@@ -128,13 +128,13 @@ Run `factory repo` commands inside a subscriber repository with `.factory/infra.
 
 ### `factory repo install`
 
-Look up each GitHub App configured in `.factory/config.ts`, open its GitHub installation page for the repository, and wait up to 2 minutes for the hub to write `FACTORY_STATUS`:
+Check that each GitHub App configured in `.factory/config.ts` has the events and permissions that the outpost needs, open its GitHub installation page for the repository, and wait up to 2 minutes for the hub to write `FACTORY_STATUS`:
 
 ```sh [Terminal]
 factory repo install [--repo <owner/name>]
 ```
 
-Pass `--repo <owner/name>` to override `.factory/config.ts` and the git `origin` remote. GitHub sends an installation event only for new installations – if the App is already installed on the repository, push a change under `.factory/` on the default branch instead.
+Pass `--repo <owner/name>` to override `.factory/config.ts` and the git `origin` remote. GitHub sends an installation event only for new installations – if the App is already installed on the repository, push a change under `.factory/` on the default branch instead. If the deploy fails for a reason that you can fix on GitHub, the command opens the page and waits up to 15 minutes for the hub to deploy again.
 
 ### `factory repo status`
 

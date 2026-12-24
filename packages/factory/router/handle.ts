@@ -605,6 +605,7 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
       ...(conversation.message && { message: conversation.message }),
       ...(conversation.event && { event: conversation.event }),
       ...(conversation.newSession && { newSession: true }),
+      ...(conversation.compact && { compact: conversation.compact }),
       ...(conversation.channel && { channel: conversation.channel }),
       ...(conversation.context && { context: conversation.context }),
     },

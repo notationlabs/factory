@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RunStats, RuntimeRunner } from "@notation/factory";
+import type { RunStats, RuntimeOutput, RuntimeRunner } from "@notation/factory";
 
 // Claude Code removes CLAUDE_CODE_OAUTH_TOKEN from the commands the agent runs, so
 // a `claude` started by one of them isn't signed in. Claude Code runs CLAUDE_ENV_FILE
@@ -45,6 +45,9 @@ type StreamEvent = {
   num_turns?: number;
   total_cost_usd?: number;
   modelUsage?: Record<string, { contextWindow?: number }>;
+  compact_result?: string;
+  compact_error?: string;
+  compact_metadata?: { pre_tokens?: number; post_tokens?: number };
   message?: {
     content?: { type: string; text?: string; name?: string; input?: unknown }[];
     usage?: Usage;
@@ -94,6 +97,33 @@ const stats = (events: StreamEvent[], result: StreamEvent): RunStats => {
   };
 };
 
+/**
+ * What `/compact` did. Claude Code writes a compact_boundary event once it
+ * has compacted the session. Without one, the result says why it didn't,
+ * such as when the session is too short.
+ */
+const parseCompaction = (stdout: string): RuntimeOutput | undefined => {
+  const output = claude.parse(stdout);
+  if (!output) return undefined;
+  const events = stdout.split("\n").flatMap((line) => parseLine(line) ?? []);
+  const failed = events.find((e) => e.compact_result === "failed");
+  if (failed) return { ...output, isError: true, result: output.result || failed.compact_error };
+  // The command isn't a turn of the agent's.
+  const { turns: _, ...stats } = output.stats ?? {};
+  const sizes = events.filter((e) => e.type === "system" && e.subtype === "compact_boundary").at(-1);
+  if (!sizes) return { ...output, stats };
+  const before = count(sizes.compact_metadata?.pre_tokens);
+  const after = count(sizes.compact_metadata?.post_tokens);
+  return {
+    ...output,
+    stats,
+    compaction: {
+      ...(before !== undefined && { before }),
+      ...(after !== undefined && { after, note: "The new size leaves out the system prompt and the tools." }),
+    },
+  };
+};
+
 /** How the runner runs Claude Code. Containers import it with no packages, so it imports only Node's. */
 const claude: RuntimeRunner = {
   command: "claude",
@@ -123,6 +153,12 @@ const claude: RuntimeRunner = {
     return args;
   },
   resume: (sessionId) => ["--resume", sessionId],
+  // Print mode runs a prompt that starts with /compact as the command.
+  compact: async (run, context, sessionId, focus) => ({
+    args: [...(await claude.args(run, context)), "--resume", sessionId],
+    input: focus ? `/compact ${focus}` : "/compact",
+    parse: parseCompaction,
+  }),
   // The interactive session drops the runner's headless system prompt, and
   // keeps the agent's own.
   interactive: async (sessionId, agent, { systemPrompt, configDir, cwd }) => {

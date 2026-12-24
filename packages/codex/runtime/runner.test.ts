@@ -50,3 +50,46 @@ test("the footer uses the latest turn settings from this run of the thread", asy
   assert.deepEqual(await codex.transcriptSettings!(dir, "def", start), { model: "other" });
   assert.equal(await codex.transcriptSettings!(dir, "missing", start), undefined);
 });
+
+const compactCall = (focus?: string) =>
+  codex.compact!(
+    { agent: { id: "assistant", runtime: "codex" } } as Parameters<NonNullable<typeof codex.compact>>[0],
+    { cwd: "/w", prompt: "", systemPrompt: "", dataDir: "/data", configDir: "/c" },
+    "t1",
+    focus,
+  );
+const serverLines = (...messages: object[]) => messages.map((m) => JSON.stringify(m)).join("\n");
+const usage = (totalTokens: number) => ({ method: "thread/tokenUsage/updated", params: { tokenUsage: { total: { totalTokens: 99_999 }, last: { totalTokens }, modelContextWindow: 258_400 } } });
+const compactionItem = (method: string) => ({ method, params: { item: { type: "contextCompaction", id: "i1" } } });
+const turnCompleted = (status: string, error: object | null = null) => ({ method: "turn/completed", params: { turn: { status, error } } });
+
+test("compact resumes the thread on the app-server, compacts it, and closes the server once the turn completes", async () => {
+  const call = await compactCall();
+  assert.equal(call.args[0], "app-server");
+  assert.equal(JSON.parse(call.input).method, "initialize");
+  const sent = (message: object) => call.respond!(JSON.stringify(message))?.trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(sent({ id: 1, result: {} }), [{ method: "initialized" }, { id: 2, method: "thread/resume", params: { threadId: "t1" } }]);
+  assert.deepEqual(sent({ id: 2, result: {} }), [{ id: 3, method: "thread/compact/start", params: { threadId: "t1" } }]);
+  assert.equal(call.respond!(JSON.stringify({ id: 3, result: {} })), undefined);
+  assert.equal(call.respond!(JSON.stringify(turnCompleted("completed"))), null);
+  assert.equal(call.respond!(JSON.stringify({ id: 2, error: { message: "no thread" } })), null);
+});
+
+test("compact reads the thread's size before and after, and says that Codex ignored the focus", async () => {
+  const stdout = serverLines({ id: 2, result: {} }, usage(120_000), compactionItem("item/started"), usage(9000), compactionItem("item/completed"), turnCompleted("completed"));
+  const output = (await compactCall()).parse(stdout);
+  assert.deepEqual(output, { sessionId: "t1", stats: { contextUsed: 9000, contextWindow: 258_400 }, compaction: { before: 120_000, after: 9000 } });
+  assert.match((await compactCall("the plan")).parse(stdout)!.compaction!.note!, /ignored yours/);
+  assert.equal((await compactCall()).parse(serverLines({ id: 2, result: {} }, usage(1))), undefined);
+});
+
+test("compact fails with the server's reason", async () => {
+  const { parse } = await compactCall();
+  assert.deepEqual(parse(serverLines({ id: 2, error: { message: "no thread" } })), { sessionId: "t1", isError: true, result: "no thread" });
+  const failed = parse(serverLines(compactionItem("item/started"), turnCompleted("failed", { message: "it broke" })));
+  assert.equal(failed!.result, "it broke");
+  // Codex can report a failure as an event, and still complete the turn.
+  const quiet = parse(serverLines({ method: "error", params: { error: { message: "stream lost" } } }, turnCompleted("completed")));
+  assert.equal(quiet!.isError, true);
+  assert.equal(quiet!.result, "stream lost");
+});

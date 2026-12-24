@@ -76,6 +76,31 @@ The new session doesn't remember the agent's earlier turns, but its first prompt
 
 `/new` works only at the start of a comment, on its own or after the trigger's mention. It has no effect in an issue's opening post.
 
+### Compacting a session
+
+A long session uses more tokens on each run, and can fill the model's context window. To have the agent's CLI replace the session's history with a summary, begin a comment with `/compact`:
+
+```md
+@claude /compact Keep the plan and the names of the failing tests.
+```
+
+The text after `/compact` says what the summary should keep, and you can leave it out. The agent doesn't act on it, so ask for other work in another comment. The reply gives the session's size before and after:
+
+```md
+Compacted the session. It had about 120k tokens, and now has about 4k.
+```
+
+The session keeps its ID and its worktree. The agent's next run gets any messages that it hadn't read. If the agent has no session in the conversation, the reply says so.
+
+| Runtime | `/compact` |
+| :--- | :--- |
+| Claude Code | Compacts. The new size leaves out the system prompt and the tools |
+| Codex | Compacts, but ignores the text after the command |
+| Droid | Compacts |
+| Cursor Agent | Can't compact outside its interactive interface, so the reply suggests `/new` |
+
+Like `/new`, the command works only at the start of a comment, on its own or after the trigger's mention.
+
 ## Author trust selectors
 
 Every selector requires `from`. Pass a single rule or an array of rules built from `@notation/factory-github`:

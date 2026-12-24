@@ -50,6 +50,10 @@ projects="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 mkdir -p "$projects/-p-$(basename "$(pwd)")"
 echo "$prompt" >> "$projects/-p-$(basename "$(pwd)")/$session.jsonl"
 case "$prompt" in
+  /compact*)
+    echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"pre_tokens":120000,"post_tokens":4100}}'
+    echo "{\\"type\\":\\"result\\",\\"result\\":\\"\\",\\"session_id\\":\\"$session\\"}"
+    exit 0 ;;
   *"run forever"*)
     if [ ! -e forever.txt ]; then
       echo forever > forever.txt
@@ -130,6 +134,23 @@ const accountFailures: Record<CredentialRequest["action"], (number | "disconnect
 
 const FAKE_CODEX = `#!/bin/sh
 set -e
+if [ "$1" = app-server ]; then
+  printf '%s\\n' "$(pwd)" "$(gh)" "$*" >> "${calls}"
+  usage() { echo '{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":'$1'}}}}'; }
+  while read -r line; do
+    case "$line" in
+      *'"initialize"'*) echo '{"id":1,"result":{}}' ;;
+      *'"thread/resume"'*'"thread1"'*) echo '{"id":2,"result":{}}'; usage 120000 ;;
+      *'"thread/compact/start"'*)
+        echo '{"id":3,"result":{}}'
+        echo '{"method":"item/started","params":{"item":{"type":"contextCompaction"}}}'
+        usage 9000
+        echo '{"method":"item/completed","params":{"item":{"type":"contextCompaction"}}}'
+        echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}' ;;
+    esac
+  done
+  exit 0
+fi
 cat > "${calls}.prompt"
 printf '%s\\n' "$(pwd)" "$(gh)" "$*" >> "${calls}"
 test -z "$CODEX_AUTH_JSON"
@@ -1067,6 +1088,47 @@ test("a run whose message asks for a new session gets the whole thread in one, w
   assert.equal((await nextReply()).text, "done");
   assert.match(lastCall()[2]!, /--resume s-issue-46/);
   assert.match(lastPrompt(), /^### Messages in thread since last turn\n\n<message [^>]+>\nthird\n<\/message>$/);
+});
+
+test("a run whose message asks to compact the session compacts it, and leaves unread messages for the next run", async () => {
+  const id = "github:acme/api#47";
+  const worktree = { branch: "issue-47" };
+  await post(run({ id, message: say(id, "/compact"), compact: {} }, { worktree }));
+  assert.equal((await nextReply()).text, "There's no session to compact yet.");
+  await post(run({ id, message: say(id, "first") }, { worktree }));
+  assert.equal((await nextReply()).text, "done");
+  say(id, "unread");
+  await post(run({ id, message: say(id, "/compact the plan"), compact: { focus: "the plan" } }, { worktree }));
+  const reply = await nextReply();
+  assert.equal(
+    reply.text,
+    "Compacted the session. It had about 120k tokens, and now has about 4k. The new size leaves out the system prompt and the tools.",
+  );
+  assert.equal(reply.report?.sessionId, "s-issue-47");
+  assert.equal(lastPrompt(), "/compact the plan");
+  assert.match(lastCall()[2]!, /--resume s-issue-47/);
+  await post(run({ id, message: say(id, "next") }, { worktree }));
+  assert.equal((await nextReply()).text, "done");
+  assert.match(lastCall()[2]!, /--resume s-issue-47/);
+  assert.match(lastPrompt(), /^### Messages in thread since last turn\n\n<message [^>]+>\nunread\n<\/message>\n\n<message [^>]+>\nnext\n<\/message>$/);
+});
+
+test("a codex run that compacts its session answers the app-server's messages until it's done", async () => {
+  const id = "github:acme/api#48";
+  const over = { worktree: { branch: "issue-48" }, runtimes: ["codex"], agent: { id: "assistant", runtime: "codex" } };
+  authStore.clear();
+  await post(run({ id, message: say(id, "first") }, over));
+  assert.equal((await nextReply()).text, "done");
+  await post(run({ id, message: say(id, "/compact"), compact: {} }, over));
+  assert.equal((await nextReply()).text, "Compacted the session. It had about 120k tokens, and now has about 9k.");
+  assert.match(lastCall()[2]!, /^app-server /);
+});
+
+test("a run that asks a CLI that can't compact to compact its session says so", async () => {
+  const id = "github:acme/api#49";
+  const over = { worktree: { branch: "issue-49" }, runtimes: ["cursor"], agent: { id: "cursor", runtime: "cursor" } };
+  await post(run({ id, message: say(id, "/compact"), compact: {} }, over));
+  assert.match((await nextReply()).text, /^Cursor Agent can only compact a session in its interactive interface\. .*`\/new`/);
 });
 
 test("a run whose thread the router can't read replies with the error", async () => {

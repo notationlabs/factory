@@ -1,6 +1,6 @@
 import { glob, open } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentEntry, RuntimeRunner } from "@notation/factory";
+import type { AgentEntry, CompactCall, RuntimeRunner } from "@notation/factory";
 
 type Event = {
   type: string;
@@ -20,12 +20,97 @@ const readEvent = (line: string): Event | undefined => {
   }
 };
 
+/** A message of the app-server's JSON-RPC protocol. */
+type ServerMessage = {
+  id?: number;
+  method?: string;
+  result?: unknown;
+  error?: { message?: string };
+  params?: {
+    item?: { type?: string };
+    turn?: { status?: string; error?: { message?: string } | null };
+    error?: { message?: string };
+    tokenUsage?: { last?: { totalTokens?: number }; modelContextWindow?: number | null };
+  };
+};
+
+const readServerMessage = (line: string): ServerMessage | undefined => {
+  if (!line.startsWith("{")) return;
+  try {
+    return JSON.parse(line);
+  } catch {
+    return;
+  }
+};
+
+const request = (message: object) => `${JSON.stringify(message)}\n`;
+
+/**
+ * Compacts a thread over `codex app-server`, since `codex exec` can't. The
+ * server replays the thread's token usage when it resumes the thread, and
+ * sends an estimate of the new usage just before the compaction completes.
+ * See https://learn.chatgpt.com/docs/app-server.md.
+ */
+const compactCall = (threadId: string, focus?: string): CompactCall => ({
+  args: ["app-server", ...LOGIN],
+  input: request({ id: 1, method: "initialize", params: { clientInfo: { name: "notation-factory", title: "Notation Factory", version: "1" } } }),
+  respond: (line) => {
+    const event = readServerMessage(line);
+    if (event?.method === "turn/completed" || (event?.id !== undefined && event.error)) return null;
+    if (event?.id === 1 && event.result) {
+      return request({ method: "initialized" }) + request({ id: 2, method: "thread/resume", params: { threadId } });
+    }
+    if (event?.id === 2 && event.result) return request({ id: 3, method: "thread/compact/start", params: { threadId } });
+    return undefined;
+  },
+  parse: (stdout) => {
+    let before: number | undefined;
+    let used: number | undefined;
+    let window: number | undefined;
+    let compacted = false;
+    let error: string | undefined;
+    for (const line of stdout.split("\n")) {
+      const event = readServerMessage(line);
+      if (!event) continue;
+      if (event.id !== undefined && event.error) return { sessionId: threadId, isError: true, result: event.error.message };
+      const { item, turn, tokenUsage } = event.params ?? {};
+      if (event.method === "error") error = event.params?.error?.message;
+      if (event.method === "thread/tokenUsage/updated") {
+        used = tokenUsage?.last?.totalTokens;
+        window = tokenUsage?.modelContextWindow ?? undefined;
+      }
+      if (event.method === "item/started" && item?.type === "contextCompaction") {
+        before = used;
+        used = undefined;
+      }
+      if (event.method === "item/completed" && item?.type === "contextCompaction") compacted = true;
+      if (event.method !== "turn/completed") continue;
+      if (!compacted || turn?.status !== "completed") {
+        return { sessionId: threadId, isError: true, result: turn?.error?.message ?? error ?? "Codex didn't compact the thread." };
+      }
+      return {
+        sessionId: threadId,
+        stats: { ...(used !== undefined && { contextUsed: used }), ...(window !== undefined && { contextWindow: window }) },
+        compaction: {
+          ...(before !== undefined && { before }),
+          ...(used !== undefined && { after: used }),
+          ...(focus && { note: "Codex takes no instructions for compacting, so it ignored yours." }),
+        },
+      };
+    }
+    return undefined;
+  },
+});
+
 const message = (event?: Event) =>
   event?.type === "item.completed" && event.item?.type === "agent_message" ? event.item.text : undefined;
 
+/** Has the CLI use the login that the runner writes to its config directory. */
+const LOGIN = ["-c", 'forced_login_method="chatgpt"', "-c", 'cli_auth_credentials_store="file"'];
+
 const options = (agent: AgentEntry) => {
   // The container isolates the CLI. Git also needs the bare clone outside the worktree.
-  const args = ["--dangerously-bypass-approvals-and-sandbox", "-c", 'forced_login_method="chatgpt"', "-c", 'cli_auth_credentials_store="file"'];
+  const args = ["--dangerously-bypass-approvals-and-sandbox", ...LOGIN];
   if (typeof agent.model === "string") args.push("--model", agent.model);
   if (typeof agent.effort === "string") args.push("-c", `model_reasoning_effort="${agent.effort}"`);
   return args;
@@ -95,6 +180,7 @@ const codex: RuntimeRunner = {
   },
   input: ({ prompt, systemPrompt }) => `${systemPrompt}\n\n${prompt}`,
   resume: (id) => ["resume", id],
+  compact: async (_run, _context, id, focus) => compactCall(id, focus),
   session: (line) => {
     const event = readEvent(line);
     return event?.type === "thread.started" ? event.thread_id : undefined;

@@ -6,6 +6,7 @@ export type {
   Channel,
   ChannelContext,
   ChannelModule,
+  Conversation,
   ConversationTrigger,
   Delivery,
   FactoryStatus,

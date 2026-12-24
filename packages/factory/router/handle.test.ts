@@ -408,12 +408,14 @@ const runStore = (channel: RemoteChannel<FakeEvent>, deployer: Partial<RemoteDep
   },
 });
 
-test("a run says when its conversation asks for a new session", async () => {
-  const runs: Run[] = [];
-  const channel = accepted();
-  const asking: typeof channel = { ...channel, conversation: async (...args) => ({ ...(await channel.conversation(...args)), newSession: true }) };
-  await call(runStore(asking, { run: async (run) => (runs.push(run), "queued" as const) }));
-  assert.deepEqual(runs[0]!.conversation, { id: "fake:acme/api", message: "p1", newSession: true });
+test("a run says when its conversation asks for a new session, or to compact the session", async () => {
+  for (const command of [{ newSession: true }, { compact: { focus: "the plan" } }]) {
+    const runs: Run[] = [];
+    const channel = accepted();
+    const asking: typeof channel = { ...channel, conversation: async (...args) => ({ ...(await channel.conversation(...args)), ...command }) };
+    await call(runStore(asking, { run: async (run) => (runs.push(run), "queued" as const) }));
+    assert.deepEqual(runs[0]!.conversation, { id: "fake:acme/api", message: "p1", ...command });
+  }
 });
 
 test("a match whose author may start a run hands the deployer a run, with its branch, tokens and a ticket for its thread", async () => {

@@ -19,7 +19,7 @@ const VARIABLE_NAME_MAX_LENGTH = 128;
  * Railway services read variables as env vars, so the name keeps to the
  * characters that env var names allow.
  */
-const variableName = (id: string): string =>
+export const variableName = (id: string): string =>
   scopedName(id, VARIABLE_NAME_MAX_LENGTH).replace(/[^A-Za-z0-9_]/g, "_");
 
 /** One vault secret, as a sealed shared variable that holds a credential. */

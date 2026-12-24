@@ -1,24 +1,21 @@
-import { mergeContributions, resource } from "@notation/resource";
+import { mergeContributions, resource, ResourceNotFoundError } from "@notation/resource";
 import { type RouterConfig as Config, single } from "@notation/factory";
 import * as v from "valibot";
 import {
-  deleteRouterConfig,
-  readRouterConfig,
-  writeRouterConfig,
+  deleteSharedVariable,
+  findSharedVariable,
+  putSharedVariable,
+  type SharedVariableKey,
 } from "../lib/railway.ts";
-import type { ServiceInstance } from "./service.ts";
+import type { ProjectInstance } from "./project.ts";
+
+type Settings = Partial<Pick<Config, "connections" | "codeHost" | "operators">>;
 
 type RouterConfigApi = {
-  Key: { serviceId: string; path: string };
-  CreateParams: {
-    serviceId: string;
-    path: string;
-    connections?: Config["connections"];
-    codeHost?: Config["codeHost"];
-    operators?: Config["operators"];
-  };
-  UpdateParams: undefined;
-  ReadResult: undefined;
+  Key: SharedVariableKey;
+  CreateParams: SharedVariableKey & Settings;
+  UpdateParams: Settings;
+  ReadResult: {};
 };
 
 const connectionEntry = v.object({
@@ -44,17 +41,26 @@ const routerConfig = resource<RouterConfigApi>({
 });
 
 const routerConfigSchema = routerConfig.defineSchema({
-  serviceId: {
+  projectId: {
     propertyType: "param",
     presence: "required",
+    immutable: true,
     secondaryKey: true,
     value: v.string(),
   },
-  path: {
+  environmentId: {
     propertyType: "param",
     presence: "required",
-    primaryKey: true,
+    immutable: true,
+    secondaryKey: true,
     value: v.string(),
+  },
+  name: {
+    propertyType: "param",
+    presence: "required",
+    immutable: true,
+    primaryKey: true,
+    value: v.pipe(v.string(), v.nonEmpty()),
   },
   connections: {
     propertyType: "param",
@@ -77,20 +83,28 @@ const routerConfigSchema = routerConfig.defineSchema({
 } as const);
 
 /**
- * The router's config, as a JSON file on the router service's `/data`
- * volume. It is its own resource for the same reason as Cloudflare's: see
- * its RouterConfig.
+ * The router's config, as JSON in a shared variable that the router's service
+ * references. It holds no secrets. It is its own resource for the same reason
+ * as Cloudflare's: see its RouterConfig.
  */
 export const RouterConfig = routerConfigSchema
   .defineOperations({
-    create: async ({ serviceId, path, ...config }) =>
-      writeRouterConfig({ serviceId, path }, config),
-    read: async (key) => readRouterConfig(key) as Promise<{}>,
-    update: async (key, _patch, { serviceId: _s, path: _p, ...config }) =>
-      writeRouterConfig(key, config),
-    delete: async (key) => deleteRouterConfig(key),
+    create: async ({ projectId, environmentId, name, ...config }) =>
+      putSharedVariable({ projectId, environmentId, name }, JSON.stringify(config)),
+    read: async (key) => {
+      if (!(await findSharedVariable(key))) {
+        throw new ResourceNotFoundError(`The environment has no shared variable ${key.name}.`);
+      }
+      return {};
+    },
+    update: async (key, _patch, { projectId: _p, environmentId: _e, name: _n, ...config }) =>
+      putSharedVariable(key, JSON.stringify(config)),
+    delete: async (key) => deleteSharedVariable(key),
   })
-  .requireDependencies<{ service: ServiceInstance }>()
-  .deriveParams(({ deps }) => ({ serviceId: deps.service.output.id }));
+  .requireDependencies<{ project: ProjectInstance }>()
+  .deriveParams(({ deps }) => ({
+    projectId: deps.project.output.id,
+    environmentId: deps.project.output.environmentId,
+  }));
 
 export type RouterConfigInstance = InstanceType<typeof RouterConfig>;

@@ -12,7 +12,9 @@ Notation Factory runs coding agents in remote containers. See `README.md` for th
 - `.factory/`: this repo's own outpost.
 - `ROADMAP.md`: the work that's left.
 
-The packages ship their TypeScript source. The only builds are the SDK and the outpost Worker, which `pnpm test` runs first.
+The packages import each other's TypeScript source. The only builds are the SDK and the outpost Worker, which `pnpm test` runs first.
+
+A release publishes each package as JavaScript with type declarations. `pnpm build` compiles them to `packages/*/dist`, then packs them and loads the example hub from the packed copies. When you add a file to a package's `exports` or `bin`, add its `dist` path to `publishConfig` too. Run `pnpm build` when you change either, or when a module reads a file next to it.
 
 ## Checks
 

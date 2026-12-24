@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,9 +14,9 @@ const bin = fileURLToPath(new URL("../bin/factory.ts", import.meta.url));
 
 /**
  * Runs the CLI in an empty hub, or with `signedIn`, in a directory with no
- * hub, with a cached session for the hub at that URL. PATH has only a fake
- * `bun` that records its arguments, so no command can reach Notation or a
- * real hub.
+ * hub, with a cached session for the hub at that URL. The only
+ * `notation` is a fake in the hub's `node_modules/.bin` that records its
+ * arguments, so no command can reach a real hub.
  */
 const factory = async (t: TestContext, args: string[], signedIn?: string) => {
   const dir = mkdtempSync(join(tmpdir(), "factory-cli-"));
@@ -28,8 +28,8 @@ const factory = async (t: TestContext, args: string[], signedIn?: string) => {
     const session = { session: "s", operator: "alice", expires: Date.now() + 60 * 60 * 1000 };
     writeFileSync(join(config, "sessions.json"), JSON.stringify({ [signedIn]: session }));
   } else writeFileSync(join(dir, "factory.infra.ts"), "");
-  writeFileSync(join(dir, "bun"), `#!/bin/sh\necho "$@" >> '${log}'\n`);
-  chmodSync(join(dir, "bun"), 0o755);
+  mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  writeFileSync(join(dir, "node_modules", ".bin", "notation"), `#!/bin/sh\necho "$@" >> '${log}'\n`, { mode: 0o755 });
   const child = spawn(process.execPath, [bin, ...args], {
     cwd: dir,
     env: { PATH: dir, HOME: dir },
@@ -89,9 +89,9 @@ test("infra up and down run Notation with their flags", async (t) => {
   assert.deepEqual(
     results.map((r) => r.calls),
     [
-      "x --bun notation deploy --pretty",
-      "x --bun notation plan --credential a.b@1=A --credential c.d@2=C --pretty",
-      "x --bun notation destroy --pretty",
+      "deploy --pretty",
+      "plan --credential a.b@1=A --credential c.d@2=C --pretty",
+      "destroy --pretty",
     ],
   );
 });

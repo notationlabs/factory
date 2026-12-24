@@ -13,14 +13,16 @@
     ".": "./implementations/index.ts"
   },
   "files": [
-    "image",
-    "implementations",
-    "lib",
-    "resources",
-    "workers"
+    "dist"
   ],
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/implementations/index.d.ts",
+        "default": "./dist/implementations/index.js"
+      }
+    }
   },
   "dependencies": {
     "@cloudflare/containers": "0.3.7",

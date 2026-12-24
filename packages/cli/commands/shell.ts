@@ -1,11 +1,23 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** Runs `command` in a shell, with the terminal's input and output. */
+/** The `node_modules/.bin` of `dir` and of each directory above it. */
+const binDirs = (dir: string): string[] => [
+  join(dir, "node_modules", ".bin"),
+  ...(dirname(dir) === dir ? [] : binDirs(dirname(dir))),
+];
+
+/**
+ * Runs `command` in a shell, with the terminal's input and output. As in a
+ * `package.json` script, the command can name the programs that are installed
+ * in `cwd` or in a directory above it.
+ */
 export const shell = (command: string, cwd = process.cwd()) =>
   new Promise<void>((resolve, reject) => {
-    const child = spawn(command, { cwd, shell: true, stdio: "inherit" });
+    const env = { ...process.env, PATH: [...binDirs(cwd), process.env.PATH].join(delimiter) };
+    const child = spawn(command, { cwd, env, shell: true, stdio: "inherit" });
     child.on("error", reject);
     child.on("exit", (code) =>
       code === 0

@@ -4,6 +4,7 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 
 ## Done
 
+- [x] **The packages are published as JavaScript with type declarations.** `pnpm build` compiles them, then packs them and loads the example hub from the packed copies with Node. So a hub's tests can import Factory with `node --test`, and the `factory` CLI and the Notation that it runs no longer need Bun.
 - [x] **An end-to-end test with fakes.** `e2e/hub.test.ts` runs a hub and an outpost on one machine, from a push and a mention to the agent's reply, its pushed branch and the event for a closed issue. GitHub's API, Cloudflare and the `claude` command are fakes. `pnpm test` runs it.
 - [x] **Adopt an existing GitHub App.** `app` on `github.Connection` names the App by its slug. The first deploy opens a local page that takes a private key and a client secret, checks both with GitHub, and writes them to the vault. Not yet tested live.
 - [x] **Services know the conversation.** The outpost sets `x-factory-conversation` on each request that a run sends to a service. With `events: true`, the router tells the service when a conversation ends, with a signed request that it retries for about a day. Not yet tested live.
@@ -47,7 +48,6 @@ These items have to be done before Factory's agents work on `notationlabs/factor
 In priority order.
 
 - [ ] **Railway services:** run hub services on Railway. Each container reaches each service at `http://<name>.factory`, with `x-factory-repo` and `x-factory-container` set by the hub and any `x-factory-*` header from the container dropped. Today only `cloudflare.Service` does this. See [Services](docs/authoring/services.md).
-- [ ] **Publish compiled code:** the packages ship their TypeScript source, and Node won't strip types from files under `node_modules`. So a hub's tests can't import Factory with `node --test`, and `factory infra` runs Notation on bun. Publish each package as JavaScript with type declarations.
 
 ## Depends on Notation features
 

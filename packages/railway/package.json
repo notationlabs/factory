@@ -13,12 +13,16 @@
     ".": "./implementations/index.ts"
   },
   "files": [
-    "implementations",
-    "lib",
-    "resources"
+    "dist"
   ],
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/implementations/index.d.ts",
+        "default": "./dist/implementations/index.js"
+      }
+    }
   },
   "dependencies": {
     "@notation/core": "0.38.0",

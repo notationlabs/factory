@@ -12,12 +12,17 @@
   "bin": {
     "factory": "./bin/factory.ts"
   },
+  "engines": {
+    "node": ">=22.18"
+  },
   "files": [
-    "bin",
-    "commands"
+    "dist"
   ],
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "bin": {
+      "factory": "./dist/bin/factory.js"
+    }
   },
   "dependencies": {
     "@notation/factory-github": "workspace:*",

@@ -9,6 +9,7 @@ import {
   type SessionInfo,
   type SessionsResult,
 } from "@notation/factory/router";
+import { parseFlags } from "./args.ts";
 import { chosenHub, findHub, parseSession } from "./hub.ts";
 import { connect } from "./lease.ts";
 import { admin, adminIfSignedIn, knownHubs, signedInHubs, withLeaseToken } from "./operator.ts";
@@ -27,41 +28,20 @@ export type SshArgs = {
 
 export type ResumeArgs = { session?: string; repo?: string; hub?: string };
 
-/** Reads `--<name> <value>` flags from `names`, and at most `positionals` other arguments, from `args`. */
-const parseFlags = (args: string[], names: string[], positionals: number) => {
-  const values: Record<string, string> = {};
-  const rest: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg.startsWith("--")) {
-      const name = arg.slice(2);
-      if (!names.includes(name)) throw new Error(`${arg} isn't a flag of this command.`);
-      const value = args[++i];
-      if (value === undefined || value.startsWith("--")) throw new Error(`${arg} needs a value.`);
-      if (name in values) throw new Error(`${arg} is given twice.`);
-      values[name] = value;
-    } else {
-      rest.push(arg);
-    }
-  }
-  if (rest.length > positionals) throw new Error(`This command doesn't take ${rest.slice(positionals).join(" ")}.`);
-  return { values, rest };
-};
-
 /** The arguments of `factory container ssh`, which are those after `ssh`. */
 export const parseSshArgs = (args: string[]): SshArgs => {
   const split = args.indexOf("--");
   const own = split === -1 ? args : args.slice(0, split);
   const command = split === -1 ? undefined : args.slice(split + 1);
   if (command && !command.length) throw new Error("Give a command after --, or leave out -- to open a shell.");
-  const { values } = parseFlags(own, ["repo", "container", "branch", "conversation", "hub"], 0);
+  const { values } = parseFlags(own, { values: ["repo", "container", "branch", "conversation", "hub"] });
   if (values.branch && values.conversation) throw new Error("Pass --branch or --conversation, not both.");
   return { ...values, ...(command && { command }) };
 };
 
 /** The arguments of `factory container resume`, which are those after `resume`. */
 export const parseResumeArgs = (args: string[]): ResumeArgs => {
-  const { values, rest } = parseFlags(args, ["repo", "hub"], 1);
+  const { values, rest } = parseFlags(args, { values: ["repo", "hub"], positionals: 1 });
   return { ...values, ...(rest[0] && { session: rest[0] }) };
 };
 

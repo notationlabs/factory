@@ -8,6 +8,8 @@ The `factory` CLI deploys and inspects Notation Factory hubs from your infrastru
 
 Factory requires [Bun](https://bun.sh) on your `PATH`. Infrastructure commands run from the directory containing `factory.infra.ts`, while repository commands run anywhere inside an outpost repository containing `.factory/infra.ts`.
 
+Add `--help` or `-h` to any command to print the usage without running the command. A command fails before it does anything if you pass a flag or argument that it doesn't take.
+
 ## Configuration files
 
 Each repository type reads an optional TypeScript config file alongside its `infra.ts` entrypoint.

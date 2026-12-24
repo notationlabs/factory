@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { parseFlags, wantsHelp } from "../commands/args.ts";
 import { containerResume, containerSsh, parseResumeArgs, parseSshArgs } from "../commands/container.ts";
 import { infraDown, infraReplay, infraStatus, infraUp } from "../commands/infra.ts";
 import { signInTo } from "../commands/operator.ts";
@@ -26,30 +27,40 @@ const usage = `Usage:
                                  run <cmd...> in it
   factory container resume [<session>] [--repo <owner/name>] [--hub <url>]
                                  open the agent's interactive interface on
-                                 a session, by its ID or URL`;
+                                 a session, by its ID or URL
 
-const flag = (args: string[], name: string) => {
-  const index = args.indexOf(name);
-  return index === -1 ? undefined : args[index + 1];
-};
+Add --help or -h to any command to print this, without running the command.`;
 
-const flags = (args: string[], name: string) => args.flatMap((arg, i) => (arg === name && args[i + 1] ? [args[i + 1]!] : []));
-
-const [group, command, ...args] = process.argv.slice(2);
-const dryRun = args.includes("--dry-run");
-const repo = flag(args, "--repo");
+const argv = process.argv.slice(2);
+const [group, command, ...args] = argv;
 
 const run = async () => {
-  if (group === "infra" && command === "up") return infraUp({ dryRun, credentials: flags(args, "--credential") });
-  if (group === "infra" && command === "status") return infraStatus();
-  if (group === "infra" && command === "replay") return infraReplay({ delivery: args.find((a) => !a.startsWith("--")) });
-  if (group === "infra" && command === "down") return infraDown();
+  if (wantsHelp(argv)) {
+    console.log(usage);
+    return;
+  }
+  if (group === "infra" && command === "up") {
+    const { switches, lists } = parseFlags(args, { switches: ["dry-run"], lists: ["credential"] });
+    return infraUp({ dryRun: switches.has("dry-run"), credentials: lists.credential });
+  }
+  if (group === "infra" && command === "status") {
+    parseFlags(args, {});
+    return infraStatus();
+  }
+  if (group === "infra" && command === "replay") {
+    const { rest } = parseFlags(args, { positionals: 1 });
+    return infraReplay({ delivery: rest[0] });
+  }
+  if (group === "infra" && command === "down") {
+    parseFlags(args, {});
+    return infraDown();
+  }
   if (group === "infra" && command === "sign-in") {
-    const url = args.find((a) => !a.startsWith("--"));
+    const [url] = parseFlags(args, { positionals: 1 }).rest;
     if (url) return signInTo(url);
   }
-  if (group === "repo" && command === "install") return repoInstall({ repo });
-  if (group === "repo" && command === "status") return repoStatus({ repo });
+  if (group === "repo" && command === "install") return repoInstall({ repo: parseFlags(args, { values: ["repo"] }).values.repo });
+  if (group === "repo" && command === "status") return repoStatus({ repo: parseFlags(args, { values: ["repo"] }).values.repo });
   if (group === "container" && command === "ssh") return containerSsh(parseSshArgs(args));
   if (group === "container" && command === "resume") return containerResume(parseResumeArgs(args));
   console.error(usage);

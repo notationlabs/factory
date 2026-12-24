@@ -13,7 +13,7 @@ import { parseFlags } from "./args.ts";
 import { chosenHub, findHub, parseSession } from "./hub.ts";
 import { connect } from "./lease.ts";
 import { admin, adminIfSignedIn, knownHubs, signedInHubs, withLeaseToken } from "./operator.ts";
-import { outpostConfig, outpostDir, outpostRepo } from "./repo.ts";
+import { outpostConfig, outpostConfigIfAny, outpostDir, outpostRepo } from "./repo.ts";
 import type { OutpostCliConfig } from "./shell.ts";
 
 export type SshArgs = {
@@ -80,15 +80,6 @@ const outpost = async (given?: string): Promise<{ repo: string; config: OutpostC
   }
   const config = await outpostConfig(dir);
   return { repo: await outpostRepo(dir, given ?? config.repo), config };
-};
-
-/** `.factory/config.ts`, or no config outside an outpost or when it can't be read. */
-const configIfAny = async (): Promise<OutpostCliConfig> => {
-  try {
-    return await outpostConfig(await outpostDir());
-  } catch {
-    return {};
-  }
 };
 
 const servesPath = (repo: string) => `/admin/serves?repo=${encodeURIComponent(repo)}`;
@@ -177,7 +168,7 @@ export const age = (at: number, now: number) => {
 const findSession = async (args: ResumeArgs): Promise<{ hub: string; session: SessionInfo }> => {
   const parsed = args.session ? parseSession(args.session) : undefined;
   if (parsed?.hub) {
-    const hub = chosenHub(parsed.hub, { flag: args.hub, config: (await configIfAny()).hub, known: await knownHubs() });
+    const hub = chosenHub(parsed.hub, { flag: args.hub, config: (await outpostConfigIfAny()).hub, known: await knownHubs() });
     return { hub, session: await admin<SessionInfo>(hub, "GET", `/admin/sessions/${parsed.id}`) };
   }
   const { repo, config } = await outpost(args.repo);

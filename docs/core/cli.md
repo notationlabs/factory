@@ -6,7 +6,7 @@ The `factory` CLI deploys and inspects Notation Factory hubs from your infrastru
 @pm.add("-g @notation/factory-cli")
 ```
 
-Factory requires [Bun](https://bun.sh) on your `PATH`. Infrastructure commands run from the directory containing `factory.infra.ts`, while repository commands run anywhere inside an outpost repository containing `.factory/infra.ts`.
+Factory requires [Bun](https://bun.sh) on your `PATH`. Infrastructure commands run from the directory containing `factory.infra.ts`, while repository commands run anywhere inside an outpost repository containing `.factory/infra.ts`. `factory infra status`, `replay` and `sign-in` run from any directory.
 
 Add `--help` or `-h` to any command to print the usage without running the command. A command fails before it does anything if you pass a flag or argument that it doesn't take.
 
@@ -28,7 +28,7 @@ export default {
 | Field | Behavior |
 | :--- | :--- |
 | `loadEnv` | Command prefix executed before `factory infra up` and `factory infra down` |
-| `router` | Hub router URL used by `factory infra status` and `factory infra replay` |
+| `router` | Hub router URL used by `factory infra status` and `factory infra replay` in this directory. See [Finding the hub](#hub-commands-finding-the-hub) |
 
 `factory infra up` prints the router URL when creating the router or when its URL changes.
 
@@ -48,13 +48,24 @@ export default {
 | :--- | :--- |
 | `githubApps` | Maps each GitHub connection name in `.factory/infra.ts` to its numeric App ID |
 | `repo` | Explicit `owner/name` override when the git `origin` remote points elsewhere |
-| `hub` | The hub's router URL, which `factory container ssh` and `factory container resume` call. See [Finding the hub](#container-commands-finding-the-hub) |
+| `hub` | The hub's router URL, which the container commands, `factory infra status` and `factory infra replay` call. See [Finding the hub](#container-commands-finding-the-hub) |
 
 The remote deployer evaluates `.factory/infra.ts` and ignores `.factory/config.ts`. Set `repo` when `.factory/` lives inside a subdirectory rather than the git repository root.
 
 ## Hub commands
 
-Run `factory infra` commands from the root of your hub's infrastructure repository.
+Run `factory infra up` and `factory infra down` from the root of your hub's infrastructure repository. The other `factory infra` commands talk to the running hub, so you can run them from any directory.
+
+### Finding the hub
+
+`factory infra status` and `factory infra replay` use the first of these:
+
+1. The `--hub <url>` flag.
+2. `router` in `factory.config.ts`, in the current directory.
+3. `hub` in `.factory/config.ts`, when you are in an outpost repository.
+4. The hub that you have signed in to before, even if the session has expired. The command then signs you in again.
+
+If you have signed in to more than one hub, the command lists them and says to pass `--hub`.
 
 ### `factory infra up`
 
@@ -76,7 +87,7 @@ factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
 Sign in and print each repository's last deploy status, container build status, and any deliveries that failed in the last 7 days. The command lists deploys only for the repos where a role grants you `deploys:read`, and failed deliveries only for the repos where a role grants you `deliveries:read`. Without such a role, the lists are empty:
 
 ```sh [Terminal]
-factory infra status
+factory infra status [--hub <url>]
 ```
 
 `factory infra status` queries the router directly and requires no cloud provider credentials.
@@ -86,7 +97,7 @@ factory infra status
 Retry all failed deliveries from the last 7 days, or target one specific delivery by its `<connection>/<id>` identifier from `factory infra status`:
 
 ```sh [Terminal]
-factory infra replay [<delivery>]
+factory infra replay [<delivery>] [--hub <url>]
 ```
 
 Replaying evaluates against each repository's current outpost configuration. The command replays only the deliveries of repos where a role grants you `deliveries:replay`, and skips the others.

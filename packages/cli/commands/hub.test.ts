@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ServesResult } from "@notation/factory/router";
-import { chosenHub, findHub, type HubSources, parseSession } from "./hub.ts";
+import { chosenHub, findHub, type HubSources, operatorHub, parseSession } from "./hub.ts";
 
 const REPO = "acme/web";
 
@@ -64,6 +64,15 @@ test("two serving hubs ask for --hub", async () => {
 
 test("a hub that isn't a URL is an error", async () => {
   await assert.rejects(findHub(REPO, sources({ flag: "router" })), /isn't a hub's URL/);
+});
+
+test("an operator command's hub is --hub, then the config file's, then the only hub signed in to", () => {
+  const known = ["https://known.test"];
+  assert.equal(operatorHub({ flag: "https://flag.test/path", config: "https://config.test", known }), "https://flag.test");
+  assert.equal(operatorHub({ config: "https://config.test", known }), "https://config.test");
+  assert.equal(operatorHub({ known }), "https://known.test");
+  assert.throws(() => operatorHub({ known: [] }), /haven't signed in to any hub.*factory infra sign-in <url>/);
+  assert.throws(() => operatorHub({ known: ["https://a.test", "https://b.test"] }), /https:\/\/a\.test, https:\/\/b\.test\. Pass --hub/);
 });
 
 test("a session is a bare ID or a session URL", () => {

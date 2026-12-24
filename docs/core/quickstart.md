@@ -83,12 +83,10 @@ The first deploy creates the state store that `notation.config.ts` names. Notati
 
 On the first deploy, Factory opens your browser twice: first to confirm creating the GitHub App and obtain its numeric App ID, and second to paste a Cloudflare user API token for Workers Builds. See [Cloudflare Provider](./cloudflare.md).
 
-`factory infra up` also prints the router URL. Save it in `factory.config.ts` beside `factory.infra.ts` so the status and replay commands can reach the hub:
+`factory infra up` also prints the router URL. Sign in to the hub once, so that the status and replay commands can find it from any directory:
 
-```ts [factory.config.ts]
-export default {
-  router: "https://your-router-url.workers.dev",
-};
+```bash [Terminal]
+factory infra sign-in https://your-router-url.workers.dev
 ```
 
 ## 2. Declare the repository outpost

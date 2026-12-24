@@ -4,6 +4,7 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 
 ## Done
 
+- [x] **Find the hub from any directory.** `factory infra status` and `replay` call `--hub`, then the hub that a config file in the current directory names, then the only hub in `~/.config/notation-factory/sessions.json`, where `factory infra sign-in` saves it.
 - [x] **Start a new session from a comment.** A comment that starts with `/new`, on its own or after the agent's mention, starts a new session with the whole thread. The GitHub channel reads the command and sets `newSession` on the conversation, and the runner keeps the message's ID with the session, so a restart of the run resumes the new session. Not yet tested live.
 - [x] **Operators.** The router has admin routes under `/admin/`. An operator signs in with GitHub's web flow for the connection's App: the CLI listens on `http://127.0.0.1:47219/callback`, the GitHub channel exchanges the code with the App's client secret and reads the login and account ID, and the router checks them against `github.OperatorAuth`'s `users`, which lists logins or numeric account IDs, on sign-in and on each request, and returns an admin session that lasts 4 hours. The CLI caches the session per router in `~/.config/notation-factory/sessions.json`. A GitHub App that Factory creates keeps its client secret in the vault, as `<connection>-client-secret`, and has the callback URL. `factory infra status` lists each repo's last deploy and its containers' latest builds, which the router keeps in KV under their own keys, and the failed deliveries. `factory infra replay` replays every failed delivery, or the one it names. At the end of every deploy, `factory infra up` asks the router, with a request signed with the router's sync key, to deploy again every repo that the App can read and the code host's `allow` includes, one at a time, and to remove the outposts of the others. It doesn't sign the operator in, and doesn't wait. The sync key is a `RecordedKey` that Notation state records, apart from the root key. The CLI finds the router by `router` in `factory.config.ts`, and deploy prints the router's URL when it's new. `cloudflare.OperatorAuth` can't sign operators in yet. Not yet tested live.
 - [x] **Keep and retry deliveries.** The router saves each delivery that starts a run before it answers the webhook, in a `DeliveryInbox` Durable Object named by the delivery's connection and id, so a second delivery with the same id starts nothing. The object's alarm dispatches the delivery, and dispatches it again after the router restarts. When the container's first image build hasn't finished, the router posts `Booting container dev...` on the thread, and tries the run again with new tokens every 30 seconds, but not while the deploy log says the build is queued or in progress. The run's first reply replaces the message. The router stops waiting when the build fails or is cancelled, or after 3 hours. The deployer's `run` resolves to `queued` or `building`, and throws any other failure, which the router doesn't retry, since the outpost Worker may already have queued the run. Each failed trigger gets its own post, in place of its waiting message. The post says the event was kept and names `factory infra replay`. Failed deliveries are kept for 7 days and listed in KV, and the inbox's `replay` starts their failed runs again against the current outpost config. Not yet tested live.
@@ -28,7 +29,6 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 
 These items have to be done before Factory's agents work on `notationlabs/factory`. The repo is public, so anyone can open an issue on it. Do them in this order.
 
-- [ ] **Protect `main`.** Require a pull request for every change to `main`. Without that, an agent with `contents: write` could push to `main` directly, including to its own `.factory/`, and the push would redeploy the outpost. This is a repo setting, not code.
 - [x] **Give agents the runner's system prompt.** The runner passes a system prompt of its own to `--append-system-prompt`, followed by the agent's `systemPrompt`. It says the agent runs headless, that it acts only on the messages in its prompt, that its final message is the reply, and that it opens pull requests as drafts. Tested live: the reply on #1 reported its decisions and opened no pull request, as asked.
 - [x] **Trust only collaborators' threads.** A comment starts a run only if both its author and the issue's author match the selector's `from`, since the prompt quotes the opening post. Bot accounts never match, not just the hub's own App. Tested live: an owner's mention on their own issue started a run.
 - [x] **Deploy a hub for `notationlabs`.** [`notationlabs/factory-hub`](https://github.com/notationlabs/factory-hub) deploys the stage `prod`. The org owns its App, `notation-factory`, and its code host allows only `notationlabs/factory`.
@@ -36,13 +36,6 @@ These items have to be done before Factory's agents work on `notationlabs/factor
 - [x] **Release 0.1.2.** `factory infra` runs Notation on bun, since Node won't strip types from the packages' TypeScript under `node_modules`. `github.collaborators()` asks GitHub for an author's permission when the webhook's author association doesn't show write access, since it hides private org membership. Tested live: the hub deployed with `factory infra up`, and a private member's mention started a run.
 
 ## Next
-
-In priority order.
-
-- [ ] **Found while deploying the `notationlabs` hub:**
-  - Find a better way for the CLI to discover the router's URL. Today `factory infra status` and `replay` read `router` from `factory.config.ts`, which you paste in after each new hub.
-
-## Later
 
 In priority order.
 
@@ -74,4 +67,5 @@ In priority order.
 
 ## Dropped
 
+- **Protect `main`.** Require a pull request for every change to `main`, so that an agent with `contents: write` can't push to it directly. Reason: the maintainer decided against it.
 - **Deny agents the `gh` thread commands.** Deny the agent the `gh` commands that read threads or post to them, such as `gh issue view`, `gh issue comment`, `gh api` and `gh search`, so it can't read untrusted content or reply around the router. Reason: Agents are highly prompt injection tolerant today and already have access to the gh tools from local dev.

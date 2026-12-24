@@ -108,7 +108,7 @@ export default {
 
 | Field | Purpose |
 | :--- | :--- |
-| `router` | Hub router URL called by `factory infra status` and `factory infra replay` |
+| `router` | Hub router URL called by `factory infra status` and `factory infra replay` in this directory. Without it, they call the hub that you've signed in to |
 | `loadEnv` | Command prefix executed before `notation` during `up` and `down` |
 
 `factory infra up` prints the router URL on first deploy and whenever the URL changes.

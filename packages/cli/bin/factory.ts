@@ -9,9 +9,10 @@ const usage = `Usage:
   factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
                                  deploy the hub in this directory, and have
                                  it deploy its repos again
-  factory infra status           show each repo's last deploy, and the
+  factory infra status [--hub <url>]
+                                 show each repo's last deploy, and the
                                  failed deliveries
-  factory infra replay [<delivery>]
+  factory infra replay [<delivery>] [--hub <url>]
                                  start the failed deliveries' runs again
   factory infra down             destroy the hub in this directory
   factory infra sign-in <url>    sign in to the hub whose router is at <url>
@@ -44,12 +45,11 @@ const run = async () => {
     return infraUp({ dryRun: switches.has("dry-run"), credentials: lists.credential });
   }
   if (group === "infra" && command === "status") {
-    parseFlags(args, {});
-    return infraStatus();
+    return infraStatus({ hub: parseFlags(args, { values: ["hub"] }).values.hub });
   }
   if (group === "infra" && command === "replay") {
-    const { rest } = parseFlags(args, { positionals: 1 });
-    return infraReplay({ delivery: rest[0] });
+    const { values, rest } = parseFlags(args, { values: ["hub"], positionals: 1 });
+    return infraReplay({ delivery: rest[0], hub: values.hub });
   }
   if (group === "infra" && command === "down") {
     parseFlags(args, {});

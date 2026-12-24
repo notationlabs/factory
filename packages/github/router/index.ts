@@ -7,6 +7,7 @@ import {
   deriveKey,
   hmacHex,
   type Operator,
+  type Received,
   type RoleMatch,
   type ThreadMessage,
   timingSafeEqual,
@@ -81,6 +82,9 @@ export type GithubEvent = {
   labels: string[];
 };
 
+/** The data of an event that no selector reads. */
+const NO_POST: GithubEvent = { action: "", author: { login: "", bot: false, write: false }, body: "", before: "", labels: [] };
+
 type Post = {
   body?: string | null;
   user?: { login: string; id?: number; type?: string };
@@ -113,6 +117,21 @@ const parse = (event: string, payload: any): GithubEvent | undefined => {
     before: payload.changes?.body?.from ?? body,
     labels: (payload.issue?.labels ?? []).map((l: { name: string }) => l.name),
   };
+};
+
+/** The id of the conversation on an issue or pull request of `repo`. */
+const conversationId = (repo: string, number: number) => `github:${repo}#${number}`.toLowerCase();
+
+/** The conversation that the event ended: its issue or pull request closed, or its issue was deleted or moved to another repo. */
+const endedBy = (event: string, payload: any): string | undefined => {
+  const repo: string | undefined = payload.repository?.full_name;
+  const post =
+    event === "issues" && ["closed", "deleted", "transferred"].includes(payload.action)
+      ? payload.issue
+      : event === "pull_request" && payload.action === "closed"
+        ? payload.pull_request
+        : undefined;
+  return repo && post ? conversationId(repo, post.number) : undefined;
 };
 
 /** The parts of an issue or comment payload that worktree functions and prompts read. */
@@ -404,24 +423,33 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       const changes = sourceChanges(event, payload);
       if (changes?.length) return { status: "source", changes };
       const repo: string | undefined = payload.repository?.full_name;
+      const id = request.headers.get("x-github-delivery") ?? "";
+      const ended = endedBy(event, payload);
+      // Its event name matches no trigger, so it only tells the hub's services.
+      const onlyEnded = (reason: string): Received<GithubEvent> =>
+        repo && ended
+          ? {
+              status: "accepted",
+              delivery: { id, scope: repo, repo, event: "conversation_ended", data: NO_POST, payload: {}, ended },
+            }
+          : { status: "ignored", reason };
       const data = parse(event, payload);
-      if (!repo || !data) return { status: "ignored", reason: event };
+      if (!repo || !data) return onlyEnded(event);
       // The App's own replies would otherwise start runs.
       const post = event === "issue_comment" ? payload.comment : payload.issue;
-      if (String(post?.performed_via_github_app?.id ?? "") === appId) {
-        return { status: "ignored", reason: "posted by this App" };
-      }
+      if (String(post?.performed_via_github_app?.id ?? "") === appId) return onlyEnded("posted by this App");
       await resolveRoles(metadataToken(await auth(), repo), repo, [data.author, ...(data.actor ? [data.actor] : [])]);
       return {
         status: "accepted",
         delivery: {
-          id: request.headers.get("x-github-delivery") ?? "",
+          id,
           scope: repo,
           repo,
           event,
           data,
           payload: eventPayload(payload),
           ...(typeof post?.html_url === "string" && { url: post.html_url }),
+          ...(ended && { ended }),
         },
       };
     },
@@ -466,7 +494,7 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       const thread: Thread = { repo: delivery.repo, issue: issue.number, agent, from };
       const event = eventOf(payload, kind);
       return {
-        id: `github:${thread.repo}#${thread.issue}`.toLowerCase(),
+        id: conversationId(thread.repo, thread.issue),
         ...(event ? { event } : { message: payload.comment ? String(payload.comment.id) : OPENING_POST }),
         ...(payload.comment && commandOf(delivery.data.body, mention)),
         thread,

@@ -306,6 +306,24 @@ test("receive asks GitHub for the author's role, since an org member may not be 
 const collaborators = { kind: "collaborators" };
 const trigger = { selector: selector({ from: collaborators }), agent: "claude-coder" };
 
+test("a closed issue or pull request ends its conversation, even if the App opened it", async () => {
+  const repository = { full_name: "Acme/API" };
+  const issue = { number: 42, body: "", labels: [], user: { login: "alice", type: "User" } };
+  const closed = await accepted("issues", { action: "closed", issue, repository, sender: { login: "alice" } });
+  assert.equal(closed.event, "issues");
+  assert.equal(closed.ended, "github:acme/api#42");
+  assert.equal((await accepted("issues", { action: "opened", issue, repository, sender: { login: "alice" } })).ended, undefined);
+
+  const own = { ...issue, performed_via_github_app: { id: 123 } };
+  const ours = await accepted("issues", { action: "closed", issue: own, repository });
+  assert.deepEqual([ours.event, ours.ended], ["conversation_ended", "github:acme/api#42"]);
+
+  const pull = await accepted("pull_request", { action: "closed", pull_request: { number: 43 }, repository });
+  assert.deepEqual([pull.event, pull.ended], ["conversation_ended", "github:acme/api#43"]);
+  const opened = await keyed.receive(await request("pull_request", { action: "opened", pull_request: { number: 43 }, repository }));
+  assert.equal(opened.status, "ignored");
+});
+
 test("a comment's conversation names the issue, and the comment that started the run", async () => {
   await withGithub({}, async () => {
     const conversation = await keyed.conversation!(await accepted("issue_comment", commentPayload), trigger);

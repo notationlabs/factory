@@ -35,6 +35,9 @@ export type CodeHostEntry = {
 /** In the router's config: the name the router reaches a token provider by, and the repos whose outposts can get its tokens. */
 export type TokenProviderEntry = { binding: string; allowedRepos: RepoPattern[] };
 
+/** In the router's config: a service that gets events. `binding` is the name the router reaches it by, and `key` the name of the secret that signs its events. */
+export type ServiceEntry = { binding: string; key: string };
+
 /** What a role can let a person do. */
 export const ACCESS_PERMISSIONS = [
   "deploys:read",
@@ -70,6 +73,8 @@ export type RouterConfig = {
   operators: OperatorsEntry;
   /** Keyed by the `provider` that policies name. */
   tokenProviders: Record<string, TokenProviderEntry>;
+  /** The services that get events, by name. */
+  services: Record<string, ServiceEntry>;
 };
 
 type ConfigPartial<T> = T extends readonly unknown[]

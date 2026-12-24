@@ -41,6 +41,7 @@ export {
   type Router,
   type RouterChannelOptions,
   type RouterTokenProviderOptions,
+  type ServiceEntry,
   type TokenProviderEntry,
   type RouterConfig,
   type RouterConfigContribution,

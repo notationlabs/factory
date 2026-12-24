@@ -1,6 +1,6 @@
 # Services
 
-A service is a Worker that the hub runs for its containers. Every container on the hub reaches each service at `http://<name>.factory`, with no credential. The service gets each request with two headers that name the repo and the container that sent it. The hub sets these headers, and the container can't.
+A service is a Worker that the hub runs for its containers. Every container on the hub reaches each service at `http://<name>.factory`, with no credential. The service gets each request with headers that name the repo, the container and the conversation that sent it. The hub sets these headers, and the container can't.
 
 Factory ships no services, so each hub declares its own. This page uses a service named `drafts` as its example. Agents upload web pages to `drafts`, and the service stores them in an R2 bucket.
 
@@ -57,9 +57,50 @@ export default {
 
 The Worker gets the request at the URL that the container used, so a container's `PUT http://drafts.factory/a1b2/index.html` arrives with the pathname `/a1b2/index.html`.
 
-`SERVICE_HEADERS.repo` is `x-factory-repo`, and `SERVICE_HEADERS.container` is `x-factory-container`. **These headers are the only proof of who sent a request.** A service that keeps data per repo, or limits what a repo may do, should read them on every request.
+| Header | `SERVICE_HEADERS` | Value |
+| :--- | :--- | :--- |
+| `x-factory-repo` | `repo` | The repo, such as `acme/app` |
+| `x-factory-container` | `container` | The container's id in the outpost |
+| `x-factory-conversation` | `conversation` | The conversation whose run sent the request, such as `github:acme/app#42` |
+
+A request that no run sent, such as one from `factory container ssh`, has no `x-factory-conversation`. So a service must also handle a request without it.
+
+**These headers are the only proof of who sent a request.** A service that keeps data per repo, or limits what a repo may do, should read them on every request.
 
 The headers can be trusted only if nothing else can reach the Worker. For this reason, the `drafts` Worker sets `url: false`, so it has no workers.dev URL, and only Workers that bind it, such as the router, reach it. `cloudflare.Service`'s type rejects a Worker that has a URL. A service that also serves the public, such as one that publishes the drafts, should do so from a second Worker with a URL.
+
+## Learning when a conversation ends
+
+A service that keeps files for an issue may want to delete them when the issue closes. Set `events` to have the router tell the service:
+
+```ts [factory.infra.ts]
+new cloudflare.Service("drafts", { router, worker: drafts, events: true });
+```
+
+The router then sends a signed `POST` request to the service for each issue or pull request that ends. `readServiceEvent` checks the signature and returns the event, or `undefined` for any other request, so call it first:
+
+```ts [workers/drafts.ts]
+import { readServiceEvent } from "@notation/factory/router";
+
+const event = await readServiceEvent(request, env.FACTORY_EVENTS_KEY); // <-- cloudflare.Service binds the key
+if (event?.type === "conversation.ended") {
+  await deleteDrafts(event.conversation); // <-- the same id as x-factory-conversation
+  return new Response(null, { status: 204 });
+}
+```
+
+| Field | Value |
+| :--- | :--- |
+| `id` | The delivery's id, which stays the same when the router sends the event again |
+| `type` | `conversation.ended` |
+| `repo` | The conversation's repo |
+| `conversation` | The conversation's id |
+
+A conversation ends when its issue or pull request closes, or when its issue is deleted or moved to another repo. Someone can reopen the issue, and the conversation then goes on.
+
+If the service doesn't answer with a 2xx status within 30 seconds, the router sends the event again. It tries 7 times over about a day, and then gives up. A service that must not keep files forever should also delete them after a fixed age.
+
+The router sends events only for repos that have an outpost. GitHub sends the `pull_request` event only if the App subscribes to it. `factory infra up` opens the App's settings page if it doesn't.
 
 ## Calling the service from a container
 
@@ -89,7 +130,7 @@ flowchart LR
 The steps are:
 
 1. The outpost Worker's container class registers a handler for `*.factory` in `outboundByHost` from `@cloudflare/containers`. The handlers for `state.factory` and `runner.factory` match first, since exact hosts win over the glob.
-2. The handler drops every header whose name starts with `x-factory-`. It sets `x-factory-repo` and `x-factory-container` from the Worker's `REPO` and `CONTAINER` vars. Each outpost Worker runs one repo's container, and the deployer sets the vars when it builds the Worker.
+2. The handler drops every header whose name starts with `x-factory-`. It sets `x-factory-repo` and `x-factory-container` from the Worker's `REPO` and `CONTAINER` vars. To set `x-factory-conversation`, it asks the runner which run has the worktree, and looks up the conversation of the run with that id among the runs that the instance took. Each outpost Worker runs one repo's container, and the deployer sets the vars when it builds the Worker.
 3. The handler forwards the request over the outpost Worker's `SERVICES` binding, which reaches the router Worker's `ServiceGateway` entrypoint. Only a binding reaches that entrypoint. The router's public URL doesn't.
 4. `ServiceGateway` takes the name from the host, and forwards the request without changes over the router Worker's binding `SERVICE_<name>`. A host that names no service gets a 404.
 
@@ -101,7 +142,8 @@ A service that `factory infra up` adds or removes takes effect when the router W
 
 The `Service` contract in `packages/factory/contracts/hub.ts` has only `name`. A provider decides how a service runs, and must do the following:
 
-- Make `<name>.factory` reach the service from each container, with `SERVICE_HEADERS` set to the container's repo and id.
+- Make `<name>.factory` reach the service from each container, with `SERVICE_HEADERS` set to the container's repo and id, and to the conversation of the run in progress. The runner's `GET /status` answers the ids of the runs in progress as `running`.
 - Drop every `x-factory-*` header that the container sent.
+- For a service that takes events, generate a key, give it to both the router and the service, and add the service to `services` in the router's config. The router's store then answers `service(entry)` with a way to send a request to the service, and the key. The event is a plain HTTP request with a signature, so the service can run anywhere that the router can reach.
 
 Only the Cloudflare provider has services. `@notation/factory-railway` doesn't have them yet.

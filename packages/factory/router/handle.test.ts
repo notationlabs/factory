@@ -26,6 +26,7 @@ import { granted } from "./access.ts";
 import { advance, authorize, handle, redeployRepo, type RemoteDeployer, type RouterStore, watch } from "./handle.ts";
 import { LOST_AFTER_MS, type Run, signBuildReport, signMessage, signRestart, signTicket, signTokenTicket } from "./run.ts";
 import type { SessionRecord, SessionStore } from "./sessions.ts";
+import { readServiceEvent, type ServiceEvent } from "./service-events.ts";
 import type { PolicyTokenRequest } from "./token-provider.ts";
 import { SYNC_HEADER, signSync } from "./sync.ts";
 
@@ -1858,6 +1859,26 @@ test("a deploy fails for a policy whose token provider the hub lacks, or whose t
     }),
     "The policy code can't get a token. No such scope.",
   );
+});
+
+test("a delivery that ended its conversation tells the hub's services, apart from the runs it starts", async () => {
+  const { inbox, records } = memoryInbox();
+  const told: (ServiceEvent | undefined)[] = [];
+  const s: RouterStore = { ...runStore(accepted({ ended: "fake:acme/api" }), {}), inbox };
+  await call(s);
+  assert.deepEqual([...records.keys()], ["fake/main/d1"], "no service asked for events");
+
+  records.clear();
+  s.config.services = { drafts: { binding: "SERVICE_DRAFTS", key: "EVENTS_KEY_DRAFTS" } };
+  s.service = ({ binding }) => ({
+    key: async () => binding,
+    fetch: async (request) => (told.push(await readServiceEvent(request, binding)), new Response()),
+  });
+  await call(s);
+  assert.deepEqual([...records.keys()], ["fake/main/d1:events", "fake/main/d1"]);
+  const record = records.get("fake/main/d1:events")!;
+  assert.equal(await advance(record, s), undefined);
+  assert.deepEqual(told, [{ id: "d1", type: "conversation.ended", repo: "acme/api", conversation: "fake:acme/api" }]);
 });
 
 test("a config that doesn't evaluate is left to the deploy, which gives its error", async () => {

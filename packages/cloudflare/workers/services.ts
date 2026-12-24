@@ -8,16 +8,42 @@ export const SERVICE_SUFFIX = ".factory";
 export const serviceBinding = (name: string) => `SERVICE_${name.toUpperCase().replaceAll("-", "_")}`;
 
 /**
- * `request` with `SERVICE_HEADERS` set to the repo and container. It drops
+ * `request` with `SERVICE_HEADERS` set to the sender. It drops
  * every `x-factory-*` header first, so a container can't name another sender.
  */
-export const fromSender = (request: Request, repo: string, container: string) => {
+export const fromSender = (request: Request, repo: string, container: string, conversation?: string) => {
   const headers = new Headers(request.headers);
   for (const key of [...headers.keys()]) if (key.startsWith("x-factory-")) headers.delete(key);
   headers.set(SERVICE_HEADERS.repo, repo);
   headers.set(SERVICE_HEADERS.container, container);
+  if (conversation) headers.set(SERVICE_HEADERS.conversation, conversation);
   return new Request(request, { headers });
 };
+
+/** The conversations of the runs that an instance took, by run id. `at` is when it took the run. */
+export type RunConversations = Record<string, { conversation: string; at: number }>;
+
+/** How long an instance remembers a run's conversation, which is longer than any run waits and lasts. */
+const RUN_CONVERSATION_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** `runs` with a new run, and without the old ones. */
+export const noteRun = (runs: RunConversations, run: { id: string; conversation: { id: string } }, now = Date.now()): RunConversations => ({
+  ...Object.fromEntries(Object.entries(runs).filter(([, { at }]) => now - at < RUN_CONVERSATION_MS)),
+  [run.id]: { conversation: run.conversation.id, at: now },
+});
+
+/**
+ * The conversation of the run that has the instance's worktree. The runner
+ * only names runs by id, so the container can't name a conversation that it
+ * got no run for.
+ */
+export const runningConversation = (runs: RunConversations, running: string[] = []) => {
+  const conversations = new Set(running.flatMap((id) => runs[id]?.conversation ?? []));
+  return conversations.size === 1 ? [...conversations][0] : undefined;
+};
+
+/** The router Worker's binding of the key that signs events for the service `name`, such as `EVENTS_KEY_DRAFTS`. */
+export const eventsKeyBinding = (name: string) => `EVENTS_KEY_${name.toUpperCase().replaceAll("-", "_")}`;
 
 /**
  * Forwards a request to `<name>.factory` to the binding `serviceBinding(name)`,

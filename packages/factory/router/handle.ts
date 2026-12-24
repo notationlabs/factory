@@ -1,6 +1,6 @@
 import type { Instance, ReleaseRequest, ShellAccess, ShellRefusal, ShellRequest } from "../contracts/hub.ts";
 import type { OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
-import type { AccessPermission, RepoPattern, RouterConfig } from "../contracts/router.ts";
+import type { AccessPermission, RepoPattern, RouterConfig, ServiceEntry } from "../contracts/router.ts";
 import { allowsRepo } from "../lib/repos.ts";
 import { allowedRepos, granted } from "./access.ts";
 import {
@@ -78,6 +78,7 @@ import {
   verifyTicket,
   verifyTokenTicket,
 } from "./run.ts";
+import { endedEvents, type RemoteService, sendEvents } from "./service-events.ts";
 import type { RemoteTokenProvider } from "./token-provider.ts";
 import { checkOutpost, type OutpostCheck } from "./check.ts";
 import { containerRoutes, sessionPage } from "./containers.ts";
@@ -103,6 +104,8 @@ export type RouterStore = {
   channel(binding: string): RemoteChannel | undefined;
   /** The token provider that the router reaches by `binding`, the name in its entry. */
   tokenProvider?(binding: string): RemoteTokenProvider | undefined;
+  /** A service that gets events. */
+  service?(entry: ServiceEntry): RemoteService | undefined;
   outpost(repo: string): Promise<OutpostConfig | undefined>;
   deployer?: RemoteDeployer;
   /** The root key, which the router derives its own keys from. */
@@ -216,6 +219,13 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
   const outpost = await store.outpost(delivery.repo);
   if (!outpost) return json(202, { ...summary, ignored: "no outpost" });
 
+  const id = delivery.id || crypto.randomUUID();
+  const origin = new URL(request.url).origin;
+  const events = delivery.ended ? endedEvents(store.config, id, delivery.repo, delivery.ended) : [];
+  if (events.length) {
+    await store.inbox.receive({ id: `${id}:events`, connection: key, delivery, origin, received: Date.now(), dispatches: [], events });
+  }
+
   const matches: TriggerMatch[] = [];
   const dispatches: TriggerDispatch[] = [];
   const selectors = selectorsOf(outpost, entry.provider, delivery);
@@ -233,10 +243,10 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
   }
   if (dispatches.length) {
     const record: DeliveryRecord = {
-      id: delivery.id || crypto.randomUUID(),
+      id,
       connection: key,
       delivery,
-      origin: new URL(request.url).origin,
+      origin,
       received: Date.now(),
       dispatches,
     };
@@ -272,9 +282,10 @@ const selectorsOf = (outpost: OutpostConfig, provider: string, delivery: Deliver
     .map((t) => t.match);
 
 /**
- * Tries a saved delivery's dispatches that are due, and resolves to when
- * to call it again, if any dispatch is left to try. It changes `record`,
- * which the caller saves:
+ * Tries a saved delivery's dispatches that are due, or sends its events
+ * that are due, and resolves to when to call it again, if any is left to
+ * try. It changes `record`, which the caller saves. For dispatches, it does
+ * the following:
  * 1. Reads the repo's outpost config as it is now.
  * 2. Has the channel show on the delivery's post that a run is starting,
  *    once. It passes the channel the selectors of the delivery's triggers,
@@ -290,6 +301,10 @@ const selectorsOf = (outpost: OutpostConfig, provider: string, delivery: Deliver
  *    channel show that the delivery's post is answered.
  */
 export const advance = async (record: DeliveryRecord, store: RouterStore, now = Date.now()): Promise<number | undefined> => {
+  if (record.events) {
+    const { services = {} } = store.config;
+    await sendEvents(record.events, (name) => services[name] && store.service?.(services[name]), now);
+  }
   const due = record.dispatches.filter((d) => d.state === "pending" && (d.next ?? 0) <= now);
   const found = channels(store).find((c) => c.key === record.connection);
   if (due.length && !found) {

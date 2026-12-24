@@ -133,13 +133,13 @@ Valid `regions` codes in `cloudflare.Deployer`:
 
 ## Hub services
 
-A hub can run services for its containers. Each service is a Worker that `cloudflare.Service` binds to the router. Every container on the hub reaches the service at `http://<name>.factory`, with no credential, and the service gets each request with `x-factory-repo` and `x-factory-container`:
+A hub can run services for its containers. Each service is a Worker that `cloudflare.Service` binds to the router. Every container on the hub reaches the service at `http://<name>.factory`, with no credential, and the service gets each request with headers that name the repo, the container and the conversation:
 
 ```ts [factory.infra.ts]
 new cloudflare.Service("drafts", { router, worker: drafts });
 ```
 
-See [Services](../authoring/services.md) for how to write one.
+With `events: true`, the router also tells the service when a conversation ends. See [Services](../authoring/services.md) for how to write one.
 
 ## Deployed hub resources
 

@@ -96,6 +96,8 @@ new cloudflare.Service("drafts", { router, worker: drafts });
 | `router` | Required `cloudflare.Router` instance |
 | `worker` | Required Notation `worker()` whose default export handles the containers' requests. It must have `url: false`, and the type rejects a Worker with a URL |
 
+Set `events: true` to have the router tell the service when a conversation ends. The Worker then gets the key that signs the events as `FACTORY_EVENTS_KEY`.
+
 The id is the service's name, which must pass `isServiceName`. The constructor throws on an invalid name. A second `cloudflare.Service` with the same name fails, since Notation refuses a duplicate group id (`Duplicate cloudflare/Service id`). See [Services](../authoring/services.md).
 
 ## `OperatorAuth` status

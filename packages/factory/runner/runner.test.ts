@@ -1457,6 +1457,20 @@ test("during a long run, the runner refreshes the tokens that gh and git read", 
   assert.equal(readFileSync(join(data, "tokens", "publish"), "utf8"), "npm-fresh-token");
 });
 
+test("the runner's status names the run that has the worktree, and not the one that waits for it", async () => {
+  const id = "github:acme/api#910";
+  const place = { worktree: { branch: "issue-910" } };
+  const first = run({ id, message: say(id, "wait for it") }, place);
+  await post(first);
+  await post(run({ id, message: say(id, "hello") }, place));
+  const status = async () => (await (await fetch(`http://127.0.0.1:${port}/status`)).json()) as { active: number; running: string[] };
+  const { active, running } = await status();
+  assert.deepEqual({ active, running }, { active: 2, running: [first.id] });
+  // The first run reads both messages, so the runner skips the second.
+  assert.equal((await nextReply()).text, "done");
+  await idle();
+});
+
 test("runs that refresh their tokens at the same time don't stop each other's writes", async () => {
   const ids = Array.from({ length: 4 }, (_, i) => `github:acme/api#${900 + i}`);
   await Promise.all(ids.map((id) => post(run({ id, message: say(id, "hello") }))));
@@ -1723,19 +1737,19 @@ test("after the container sleeps, an attach restores the worktree, writes the cr
   assert.equal(readFileSync(tokenFile!, "utf8"), "push-token");
   assert.ok(path!.startsWith(join(data, "bin")));
   assert.deepEqual(rest, [home, "factory", "factory", "l1", ""]);
-  assert.deepEqual(await status(), { runtimes: ["codex", "droid"], active: 0, leases: 1 });
+  assert.deepEqual(await status(), { runtimes: ["codex", "droid"], active: 0, running: [], leases: 1 });
 
   assert.deepEqual(await (await attach({ lease: "l1", worktree: { branch: "issue-80" }, ms: 200 })).json(), answer);
   await until(() => output.includes('"lease":"l1","state":"released","reason":"lapsed"'));
-  assert.deepEqual(await status(), { runtimes: ["codex", "droid"], active: 0, leases: 0 });
+  assert.deepEqual(await status(), { runtimes: ["codex", "droid"], active: 0, running: [], leases: 0 });
   // A renewal of the lapsed lease doesn't attach again.
   assert.equal((await attach({ lease: "l1", renew: true, worktree: { branch: "issue-80" } })).status, 410);
-  assert.deepEqual(await status(), { runtimes: ["codex", "droid"], active: 0, leases: 0 });
+  assert.deepEqual(await status(), { runtimes: ["codex", "droid"], active: 0, running: [], leases: 0 });
 
   await attach({ lease: "l2", conversation: "github:acme/api#81" });
   assert.equal((await status()).leases, 1);
   assert.equal((await releaseLease("l2")).status, 200);
-  assert.deepEqual(await status(), { runtimes: ["codex", "droid"], active: 0, leases: 0 });
+  assert.deepEqual(await status(), { runtimes: ["codex", "droid"], active: 0, running: [], leases: 0 });
 });
 
 test("a resumed session holds its worktree: runs wait and post a notice once, and the session is saved while attached and when released", async () => {
@@ -1820,7 +1834,7 @@ test("a session can't be resumed while a run is in progress in its worktree", as
 
 test("status counts the runs that are running or queued", async () => {
   const response = await fetch(`http://127.0.0.1:${port}/status`);
-  assert.deepEqual(await response.json(), { runtimes: ["codex", "droid"], active: 0, leases: 0 });
+  assert.deepEqual(await response.json(), { runtimes: ["codex", "droid"], active: 0, running: [], leases: 0 });
 });
 
 test("when the container stops during a run, the runner stops the agent, saves the run's worktree, and then tells the router that the run stopped", async () => {

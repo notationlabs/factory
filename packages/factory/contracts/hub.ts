@@ -31,15 +31,26 @@ export interface Account extends ResourceGroup {
  * Something the hub runs for its containers. Every container on the hub
  * reaches a service at `http://<name>.factory`, with no credential. The
  * service gets each request with `SERVICE_HEADERS`, which the hub sets and
- * the container can't. The provider decides how the service runs.
+ * the container can't. A service can also ask for `ServiceEvent`s. The
+ * provider decides how the service runs.
  */
 export interface Service extends ResourceGroup {
   /** Containers reach the service at `<name>.factory`. */
   readonly name: string;
 }
 
-/** The headers that name the repo and the container of a request to a service. The hub drops any `x-factory-*` header that the container sent. */
-export const SERVICE_HEADERS = { repo: "x-factory-repo", container: "x-factory-container" } as const;
+/**
+ * The headers that name the sender of a request to a service. `conversation`
+ * is the id of the conversation whose run sent it, such as
+ * `github:acme/api#42`. A request that no run sent, such as one from
+ * `factory container ssh`, doesn't have it. The hub drops any `x-factory-*`
+ * header that the container sent.
+ */
+export const SERVICE_HEADERS = {
+  repo: "x-factory-repo",
+  container: "x-factory-container",
+  conversation: "x-factory-conversation",
+} as const;
 
 /** Whether `name` can be a service's name: a DNS label that isn't `state` or `runner`, which the outpost already serves. */
 export const isServiceName = (name: string) =>

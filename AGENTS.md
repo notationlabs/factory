@@ -24,6 +24,8 @@ pnpm typecheck
 pnpm test
 ```
 
+`pnpm test` includes `e2e/hub.test.ts`, which runs a hub and an outpost on your machine with fakes for GitHub, Cloudflare and Claude. When a channel or the runner starts to call something new, add it to the fake in `e2e/fakes/`.
+
 `pnpm test:e2e` tests outposts on a real Cloudflare account. Run it when you change how outposts are deployed. [Cloudflare builds](docs/internals/cloudflare-builds.md#end-to-end-tests) says what it needs.
 
 The docs site depends on a private repo over SSH, which outpost containers can't clone, and neither check needs it.

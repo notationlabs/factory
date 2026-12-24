@@ -14,6 +14,12 @@ import { ConnectionRef } from "./connection-ref.ts";
 
 const connectionConfig = v.object({
   org: v.optional(v.string()),
+  /**
+   * The slug of an existing App to use, such as the App of a hub that was
+   * destroyed. The first deploy asks for a private key and a client secret
+   * in the browser. Without it, the first deploy creates an App.
+   */
+  app: v.optional(v.string()),
   /** Permissions the App holds on top of its fixed set. An outpost's policies can only ask for permissions the App holds. */
   permissions: v.optional(permissionsSchema),
 });
@@ -36,7 +42,7 @@ export class Connection
   readonly app: AppInstance;
 
   constructor(id: string, { router, ...config }: ConnectionOptions) {
-    const { org, permissions } = v.parse(connectionConfig, config);
+    const { org, app, permissions } = v.parse(connectionConfig, config);
     super("github/Connection", id, config);
     this.name = id;
     this.router = router;
@@ -45,6 +51,7 @@ export class Connection
       new App(`${id}-app`, {
         config: {
           name: appName(getActiveResourceCollection()?.scope, id),
+          slug: app,
           org,
           hookUrl: text`${router.url}${webhookPath(key)}`,
           restartUrl: text`${router.url}${RESTART_CALLBACK_PATH}`,

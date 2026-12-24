@@ -1,5 +1,26 @@
 # @notation/factory-slack
 
+## 0.13.0
+
+### Minor Changes
+
+- 5fd8a2a: The packages are published as JavaScript with type declarations, so Node can import them without Bun. The `factory` CLI runs on Node 22.18 or later, and `factory infra` runs the `notation` command that the hub installs. `@notation/factory-cloudflare` no longer contains its tests' local files.
+
+### Patch Changes
+
+- Updated dependencies [dc1abaf]
+- Updated dependencies [7b310c0]
+- Updated dependencies [5fd8a2a]
+- Updated dependencies [e64d8b9]
+- Updated dependencies [5c20475]
+- Updated dependencies [bd1bd8f]
+- Updated dependencies [fb4ede8]
+- Updated dependencies [dc1abaf]
+- Updated dependencies [e418e0d]
+- Updated dependencies [85460b6]
+- Updated dependencies [85460b6]
+  - @notation/factory@0.13.0
+
 ## 0.12.0
 
 ### Patch Changes

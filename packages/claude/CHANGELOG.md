@@ -1,5 +1,28 @@
 # @notation/factory-claude
 
+## 0.13.0
+
+### Minor Changes
+
+- dc1abaf: Agents' commits no longer have the trailers that their CLIs add, such as `Co-Authored-By: Claude`, and pull requests no longer have the CLIs' `Generated with` lines. Codex can still add its line to pull requests if your ChatGPT workspace turns on attribution. Set `commitTrailer` on an agent to end each of its commits with a trailer of your own. Codex now runs commands without a login shell, so they get the container's `PATH`.
+- 7b310c0: A comment that starts with `/compact [focus]`, on its own or after the agent's mention, compacts the agent's session, and the reply gives the session's size before and after. Claude Code, Codex and Droid support it. Codex ignores the focus. A runtime supports it with `compact` in its runner module.
+- 5fd8a2a: The packages are published as JavaScript with type declarations, so Node can import them without Bun. The `factory` CLI runs on Node 22.18 or later, and `factory infra` runs the `notation` command that the hub installs. `@notation/factory-cloudflare` no longer contains its tests' local files.
+
+### Patch Changes
+
+- Updated dependencies [dc1abaf]
+- Updated dependencies [7b310c0]
+- Updated dependencies [5fd8a2a]
+- Updated dependencies [e64d8b9]
+- Updated dependencies [5c20475]
+- Updated dependencies [bd1bd8f]
+- Updated dependencies [fb4ede8]
+- Updated dependencies [dc1abaf]
+- Updated dependencies [e418e0d]
+- Updated dependencies [85460b6]
+- Updated dependencies [85460b6]
+  - @notation/factory@0.13.0
+
 ## 0.12.0
 
 ### Patch Changes

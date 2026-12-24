@@ -1,5 +1,33 @@
 # @notation/factory-github
 
+## 0.13.0
+
+### Minor Changes
+
+- fc0472a: A hub can use a GitHub App that it didn't create. Set `app` on `github.Connection` to the App's slug. The first `factory infra up` opens a local page that takes a private key and a client secret, which you generate on the App's settings page. So a hub that you recreate can keep its App and the App's installations.
+- 7b310c0: A comment that starts with `/compact [focus]`, on its own or after the agent's mention, compacts the agent's session, and the reply gives the session's size before and after. Claude Code, Codex and Droid support it. Codex ignores the focus. A runtime supports it with `compact` in its runner module.
+- 5fd8a2a: The packages are published as JavaScript with type declarations, so Node can import them without Bun. The `factory` CLI runs on Node 22.18 or later, and `factory infra` runs the `notation` command that the hub installs. `@notation/factory-cloudflare` no longer contains its tests' local files.
+- e64d8b9: The hub checks an outpost's config before it stores it. A deploy fails if a policy can't get a token, because the App isn't installed on the repo, is suspended, or lacks a permission. The outpost stays as it was. A trigger that can never run gives a warning. `factory repo install` refuses an App that lacks events or permissions that the outpost needs. If a deploy fails for a reason that you can fix on GitHub, it opens the page and waits for the hub to deploy again. The hub deploys an installation's repos again when its new permissions are accepted.
+- bd1bd8f: A comment that starts with `/new`, on its own or after the agent's mention, starts a new session. The new session gets the whole thread, and later comments resume it.
+- e418e0d: Services know which conversation a request came from. Each request that a run sends to a hub service has `x-factory-conversation`, such as `github:acme/api#42`, which the container can't set. With `events: true`, a service also gets a signed request when an issue or pull request closes, which it reads with `readServiceEvent`.
+
+  GitHub Apps now subscribe to the `pull_request` event. The next `factory infra up` opens the settings page of an existing App, where you tick **Pull request**.
+
+### Patch Changes
+
+- Updated dependencies [dc1abaf]
+- Updated dependencies [7b310c0]
+- Updated dependencies [5fd8a2a]
+- Updated dependencies [e64d8b9]
+- Updated dependencies [5c20475]
+- Updated dependencies [bd1bd8f]
+- Updated dependencies [fb4ede8]
+- Updated dependencies [dc1abaf]
+- Updated dependencies [e418e0d]
+- Updated dependencies [85460b6]
+- Updated dependencies [85460b6]
+  - @notation/factory@0.13.0
+
 ## 0.12.0
 
 ### Patch Changes

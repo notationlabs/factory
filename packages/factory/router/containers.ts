@@ -222,21 +222,22 @@ const leaseHolder = async (
 
 const CONNECT: AccessPermission[] = ["containers:ssh", "sessions:resume"];
 
-/** `GET /admin/serves`. A 502 if the platform can't say whether the person has a role. */
+/** `GET /admin/serves`. A 502 if the hub has an outpost for the repo, and the platform can't say whether the person has a role. */
 const serves = async (request: Request, url: URL, store: RouterStore) => {
   const repo = url.searchParams.get("repo");
   if (!repo) return json(400, { error: "name the repo with ?repo=<owner/name>" });
   const found = await signedIn(request, store);
   if (found instanceof Response) return found;
-  let usable = false;
+  const no: ServesResult = { repo, serves: false, containers: [] };
+  // Comes before the roles, which the platform can't say once the hub's App is uninstalled from the repo.
+  const outpost = await store.outpost(repo);
+  if (!outpost) return json(200, no);
   try {
-    usable = (await allowedRepos(store.config.operators, found.channel, found.person, CONNECT, [repo])).length > 0;
+    const usable = await allowedRepos(store.config.operators, found.channel, found.person, CONNECT, [repo]);
+    return json(200, usable.length ? ({ repo, serves: true, containers: Object.keys(outpost.containers ?? {}) } satisfies ServesResult) : no);
   } catch (error) {
     return json(502, { error: `the hub couldn't check ${found.person.login}'s roles: ${message(error)}` });
   }
-  const outpost = usable ? await store.outpost(repo) : undefined;
-  const result: ServesResult = { repo, serves: outpost !== undefined, containers: Object.keys(outpost?.containers ?? {}) };
-  return json(200, result);
 };
 
 /** `GET /admin/instances`. */

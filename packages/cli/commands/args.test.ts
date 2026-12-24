@@ -63,6 +63,7 @@ const commands = [
   "infra down",
   "infra sign-in",
   "repo install",
+  "repo uninstall",
   "repo status",
   "container ssh",
   "container resume",

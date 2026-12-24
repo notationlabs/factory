@@ -84,7 +84,8 @@ const outpost = async (given?: string): Promise<{ repo: string; config: OutpostC
 
 const servesPath = (repo: string) => `/admin/serves?repo=${encodeURIComponent(repo)}`;
 
-const hubFor = async (repo: string, flag: string | undefined, config: OutpostCliConfig) =>
+/** The hub that serves `repo`, and the outpost's containers. See `findHub`. */
+export const hubFor = async (repo: string, flag: string | undefined, config: OutpostCliConfig) =>
   findHub(repo, {
     flag,
     config: config.hub,

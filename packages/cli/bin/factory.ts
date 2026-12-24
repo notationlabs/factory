@@ -4,6 +4,7 @@ import { containerResume, containerSsh, parseResumeArgs, parseSshArgs } from "..
 import { infraDown, infraReplay, infraStatus, infraUp } from "../commands/infra.ts";
 import { signInTo } from "../commands/operator.ts";
 import { repoInstall, repoStatus } from "../commands/repo.ts";
+import { repoUninstall } from "../commands/uninstall.ts";
 
 const usage = `Usage:
   factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
@@ -21,6 +22,10 @@ const usage = `Usage:
   factory repo install [--repo <owner/name>]
                                  install the hub's GitHub Apps on this repo,
                                  and wait for its outpost to deploy
+  factory repo uninstall [--repo <owner/name>] [--hub <url>]
+                                 open the page to remove the hub's GitHub
+                                 Apps from this repo, and wait for the hub
+                                 to delete its outpost
   factory repo status [--repo <owner/name>]
                                  show how this repo's last deploy went
   factory container ssh [--repo <owner/name>] [--container <name>]
@@ -62,6 +67,7 @@ const run = async () => {
     if (url) return signInTo(url);
   }
   if (group === "repo" && command === "install") return repoInstall({ repo: parseFlags(args, { values: ["repo"] }).values.repo });
+  if (group === "repo" && command === "uninstall") return repoUninstall(parseFlags(args, { values: ["repo", "hub"] }).values);
   if (group === "repo" && command === "status") return repoStatus({ repo: parseFlags(args, { values: ["repo"] }).values.repo });
   if (group === "container" && command === "ssh") return containerSsh(parseSshArgs(args));
   if (group === "container" && command === "resume") return containerResume(parseResumeArgs(args));

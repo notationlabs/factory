@@ -141,6 +141,12 @@ test("the hub doesn't say it serves a repo to a person whom no role lets connect
   });
 });
 
+test("the hub says it doesn't serve a repo without an outpost, even if the platform can't say who has a role", async () => {
+  const { s } = store({ channel: () => ({ ...channel, matchRole: async () => { throw new Error("not installed"); } }) as unknown as RemoteChannel });
+  assert.deepEqual((await call(s, "GET", "/admin/serves?repo=acme/web", { login: "alice" })).body, { repo: "acme/web", serves: false, containers: [] });
+  assert.equal((await call(s, "GET", "/admin/serves?repo=acme/api", { login: "alice" })).status, 502);
+});
+
 test("a role whose check fails doesn't stop another role from allowing the person", async () => {
   const { s } = store({
     channel: () =>

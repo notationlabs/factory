@@ -212,6 +212,12 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const mentions = (body: string, mention: string) =>
   new RegExp(`(?<![\\w@.-])${escapeRegExp(mention)}(?![\\w-])`, "i").test(body);
 
+/** Whether a comment starts with the command `/new`, on its own or after `mention`. */
+const asksForNewSession = (body: string, mention?: string) => {
+  const own = mention ? `(?:${escapeRegExp(mention)}(?![\\w-])[\\s,:]*)?` : "";
+  return new RegExp(`^\\s*${own}/new(?!\\S)`, "i").test(body);
+};
+
 type Selector = {
   actions: string[];
   mention?: string;
@@ -441,12 +447,13 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       const payload = delivery.payload as Payload;
       const { issue } = payload;
       const kind = issue.pull_request ? "pull request" : "issue";
-      const { from } = selector as Selector;
+      const { from, mention } = selector as Selector;
       const thread: Thread = { repo: delivery.repo, issue: issue.number, agent, from };
       const event = eventOf(payload, kind);
       return {
         id: `github:${thread.repo}#${thread.issue}`.toLowerCase(),
         ...(event ? { event } : { message: payload.comment ? String(payload.comment.id) : OPENING_POST }),
+        ...(payload.comment && asksForNewSession(delivery.data.body, mention) && { newSession: true }),
         thread,
         channel: `GitHub ${kind}`,
         context: context(delivery.repo, kind, issue),

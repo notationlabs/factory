@@ -62,6 +62,20 @@ Only a `gh.issueComment` trigger listens. On a `gh.issue` trigger, `listen` only
 
 To stop the agent listening, remove the label. Removing a label needs triage access to the repo. The next mention adds the label again. Each agent has its own label, so a comment on an issue that several agents listen on starts a run for each of them.
 
+### Starting a new session
+
+An agent resumes its session on each run in the same conversation. To start a new session, begin a comment with `/new`:
+
+```md
+@claude /new The parser is fixed on main. Now update the docs.
+```
+
+If the agent is listening on the issue, you can leave out the mention. The comment starts a run only if it matches the trigger, like any other comment.
+
+The new session doesn't remember the agent's earlier turns, but its first prompt has the whole thread. The worktree keeps its files. Later comments resume the new session. If the comment is only `/new`, the agent is told to start no work and to reply that the session is ready.
+
+`/new` works only at the start of a comment, on its own or after the trigger's mention. It has no effect in an issue's opening post.
+
 ## Author trust selectors
 
 Every selector requires `from`. Pass a single rule or an array of rules built from `@notation/factory-github`:

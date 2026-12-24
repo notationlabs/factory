@@ -317,6 +317,22 @@ test("a comment's conversation names the issue, and the comment that started the
   });
 });
 
+test("a comment that starts with /new, on its own or after the agent's mention, asks for a new session", async () => {
+  const asks = async (body: string, mention?: string) => {
+    const delivery = await accepted("issue_comment", { ...commentPayload, comment: { ...commentPayload.comment, body } });
+    return (await keyed.conversation!(delivery, { ...trigger, selector: selector({ from: collaborators, ...(mention && { mention }) }) })).newSession;
+  };
+  await withGithub({}, async () => {
+    for (const body of ["/new", "/new fix it", "/NEW\nfix it", "@claude /new fix it", " @Claude, /new", "@claude\n/new"]) {
+      assert.equal(await asks(body, "@claude"), true, body);
+    }
+    for (const body of ["fix it", "@claude fix /new", "@claude /newer", "/new/path", "@claudette /new", "@bob /new", "> /new"]) {
+      assert.equal(await asks(body, "@claude"), undefined, body);
+    }
+    assert.equal(await asks("/new"), true);
+  });
+});
+
 test("an issue's conversation names its opening post as the message that started the run", async () => {
   const opened = { action: "opened", repository: commentPayload.repository, issue: commentPayload.issue };
   await withGithub({}, async () => {

@@ -424,7 +424,8 @@ before(async () => {
 after(() => {
   runner?.kill();
   server?.close();
-  rmSync(root, { recursive: true, force: true });
+  // The runner may still write to its directories while it stops, which makes the removal fail.
+  rmSync(root, { recursive: true, force: true, maxRetries: 10 });
 });
 
 const serverUrl = () => `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -1042,6 +1043,30 @@ test("a run whose session is lost gets the whole thread again", async () => {
   assert.equal((await nextReply()).text, "done");
   assert.doesNotMatch(lastCall()[2]!, /--resume/);
   assert.match(lastPrompt(), /^### Messages in thread\n\n[^]*\nfirst\n[^]*\nsecond\n[^]*<message [^>]+ trigger="true">\nagain\n<\/message>$/);
+});
+
+test("a run whose message asks for a new session gets the whole thread in one, which later runs resume", async () => {
+  const id = "github:acme/api#46";
+  const worktree = { branch: "issue-46" };
+  await post(run({ id, message: say(id, "first") }, { worktree }));
+  assert.equal((await nextReply()).text, "done");
+  const asked = say(id, "@claude /new second");
+  await post(run({ id, message: asked, newSession: true }, { worktree }));
+  assert.equal((await nextReply()).text, "done");
+  assert.doesNotMatch(lastCall()[2]!, /--resume/);
+  assert.match(
+    lastPrompt(),
+    /^### Note from Factory\n\nThe message that started this run begins with the command `\/new`[^]*### Messages in thread\n\n[^]*\nfirst\n[^]*trigger="true">\n@claude \/new second\n<\/message>$/,
+  );
+  // A restart of the run that asked for the new session resumes it.
+  await post(run({ id, message: asked, newSession: true }, { worktree, restarted: true }));
+  assert.equal((await nextReply()).text, "done");
+  assert.match(lastCall()[2]!, /--resume s-issue-46/);
+  assert.doesNotMatch(lastPrompt(), /the command `\/new`/);
+  await post(run({ id, message: say(id, "third") }, { worktree }));
+  assert.equal((await nextReply()).text, "done");
+  assert.match(lastCall()[2]!, /--resume s-issue-46/);
+  assert.match(lastPrompt(), /^### Messages in thread since last turn\n\n<message [^>]+>\nthird\n<\/message>$/);
 });
 
 test("a run whose thread the router can't read replies with the error", async () => {

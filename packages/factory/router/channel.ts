@@ -41,6 +41,8 @@ export type Conversation = {
    * as `The issue was labelled \`ready\`.` The runner never skips such a run.
    */
   event?: string;
+  /** Whether the message that started the run asks for a new session, such as a GitHub comment that starts with `/new`. */
+  newSession?: boolean;
   /** What the conversation is, such as `GitHub issue`, for the runner's system prompt. */
   channel?: string;
   /** Text that the runner adds to its system prompt, such as which repo the conversation is in. */

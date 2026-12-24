@@ -1,5 +1,29 @@
 # @notation/factory-cli
 
+## 0.13.0
+
+### Minor Changes
+
+- 5fd8a2a: The packages are published as JavaScript with type declarations, so Node can import them without Bun. The `factory` CLI runs on Node 22.18 or later, and `factory infra` runs the `notation` command that the hub installs. `@notation/factory-cloudflare` no longer contains its tests' local files.
+- e64d8b9: The hub checks an outpost's config before it stores it. A deploy fails if a policy can't get a token, because the App isn't installed on the repo, is suspended, or lacks a permission. The outpost stays as it was. A trigger that can never run gives a warning. `factory repo install` refuses an App that lacks events or permissions that the outpost needs. If a deploy fails for a reason that you can fix on GitHub, it opens the page and waits for the hub to deploy again. The hub deploys an installation's repos again when its new permissions are accepted.
+- 5c20475: `factory infra status` and `factory infra replay` run from any directory. They call the hub that you've signed in to, unless `--hub`, `router` in `factory.config.ts` or `hub` in `.factory/config.ts` names another.
+- fb4ede8: `factory repo uninstall` removes a repo from its hub. It opens the page where you remove the hub's GitHub App from the repo, then waits for the hub to delete the outpost. The hub's `GET /admin/serves` now answers `false` for a repo without an outpost, even when it can't check the person's role.
+- b6e5620: `factory infra down` lists what it deletes and what it leaves in place, and asks you to type `yes` before it destroys the hub. `--dry-run` only prints the lists. `--yes` skips the question, and is needed when there's no terminal. It also opens the page where you delete the hub's Cloudflare builds token.
+
+### Patch Changes
+
+- 752eba9: `--help` and `-h` print the usage and don't run the command. Before, `factory infra up --help` deployed the hub, and `factory infra down --help` destroyed it.
+
+  The `infra` and `repo` commands now fail when they are given a flag or argument that they don't take, instead of ignoring it.
+
+- Updated dependencies [fc0472a]
+- Updated dependencies [7b310c0]
+- Updated dependencies [5fd8a2a]
+- Updated dependencies [e64d8b9]
+- Updated dependencies [bd1bd8f]
+- Updated dependencies [e418e0d]
+  - @notation/factory-github@0.13.0
+
 ## 0.12.0
 
 ### Patch Changes

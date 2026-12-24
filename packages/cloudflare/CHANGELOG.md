@@ -1,5 +1,33 @@
 # @notation/factory-cloudflare
 
+## 0.13.0
+
+### Minor Changes
+
+- 5fd8a2a: The packages are published as JavaScript with type declarations, so Node can import them without Bun. The `factory` CLI runs on Node 22.18 or later, and `factory infra` runs the `notation` command that the hub installs. `@notation/factory-cloudflare` no longer contains its tests' local files.
+- e64d8b9: The hub checks an outpost's config before it stores it. A deploy fails if a policy can't get a token, because the App isn't installed on the repo, is suspended, or lacks a permission. The outpost stays as it was. A trigger that can never run gives a warning. `factory repo install` refuses an App that lacks events or permissions that the outpost needs. If a deploy fails for a reason that you can fix on GitHub, it opens the page and waits for the hub to deploy again. The hub deploys an installation's repos again when its new permissions are accepted.
+- b6e5620: `factory infra down` lists what it deletes and what it leaves in place, and asks you to type `yes` before it destroys the hub. `--dry-run` only prints the lists. `--yes` skips the question, and is needed when there's no terminal. It also opens the page where you delete the hub's Cloudflare builds token.
+- e418e0d: Services know which conversation a request came from. Each request that a run sends to a hub service has `x-factory-conversation`, such as `github:acme/api#42`, which the container can't set. With `events: true`, a service also gets a signed request when an issue or pull request closes, which it reads with `readServiceEvent`.
+
+  GitHub Apps now subscribe to the `pull_request` event. The next `factory infra up` opens the settings page of an existing App, where you tick **Pull request**.
+
+- 85460b6: A hub mints tokens for custom policies. `new TokenProvider("npm", { router, module, allowedRepos })` runs a module that mints the tokens of each `new Policy(id, { provider: "npm" })`. The runner writes them to `/data/tokens/<policy>` and refreshes them during the run. A policy whose provider the hub doesn't have, or that doesn't allow the repo, now fails the deploy and its runs. Before, the policy got no token.
+
+### Patch Changes
+
+- Updated dependencies [dc1abaf]
+- Updated dependencies [7b310c0]
+- Updated dependencies [5fd8a2a]
+- Updated dependencies [e64d8b9]
+- Updated dependencies [5c20475]
+- Updated dependencies [bd1bd8f]
+- Updated dependencies [fb4ede8]
+- Updated dependencies [dc1abaf]
+- Updated dependencies [e418e0d]
+- Updated dependencies [85460b6]
+- Updated dependencies [85460b6]
+  - @notation/factory@0.13.0
+
 ## 0.12.0
 
 ### Minor Changes

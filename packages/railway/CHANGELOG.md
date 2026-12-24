@@ -1,5 +1,28 @@
 # @notation/factory-railway
 
+## 0.13.0
+
+### Minor Changes
+
+- 5fd8a2a: The packages are published as JavaScript with type declarations, so Node can import them without Bun. The `factory` CLI runs on Node 22.18 or later, and `factory infra` runs the `notation` command that the hub installs. `@notation/factory-cloudflare` no longer contains its tests' local files.
+- 020c3f8: The Railway resources call Railway's API, with `RAILWAY_API_TOKEN` and an optional `RAILWAY_WORKSPACE_ID`. They create the hub's project, project token, services, volumes, domains and sealed variables. The router reads its config from the variable `FACTORY_CONFIG`. The router and deployer still have no code to run on Railway.
+- 85460b6: A hub mints tokens for custom policies. `new TokenProvider("npm", { router, module, allowedRepos })` runs a module that mints the tokens of each `new Policy(id, { provider: "npm" })`. The runner writes them to `/data/tokens/<policy>` and refreshes them during the run. A policy whose provider the hub doesn't have, or that doesn't allow the repo, now fails the deploy and its runs. Before, the policy got no token.
+
+### Patch Changes
+
+- Updated dependencies [dc1abaf]
+- Updated dependencies [7b310c0]
+- Updated dependencies [5fd8a2a]
+- Updated dependencies [e64d8b9]
+- Updated dependencies [5c20475]
+- Updated dependencies [bd1bd8f]
+- Updated dependencies [fb4ede8]
+- Updated dependencies [dc1abaf]
+- Updated dependencies [e418e0d]
+- Updated dependencies [85460b6]
+- Updated dependencies [85460b6]
+  - @notation/factory@0.13.0
+
 ## 0.12.0
 
 ### Patch Changes

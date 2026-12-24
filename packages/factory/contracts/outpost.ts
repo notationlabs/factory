@@ -29,6 +29,8 @@ export type ContainerEntry = {
   image?: string;
   /** The size of the machine: one of the provider's names, or its resources. */
   instanceType?: string | CustomInstanceType;
+  /** The longest that an agent may take in one run. An outpost deployed before this existed has none, and gets the runner's default. */
+  runTimeoutMs?: number;
   runtimes: string[];
   policies: string[];
   files: Record<string, string | Record<string, unknown>>;
@@ -37,8 +39,11 @@ export type ContainerEntry = {
 /** In an outpost's config: a policy. The rest is its provider's. */
 export type PolicyEntry = { provider: string } & Record<string, unknown>;
 
-/** In an outpost's config: an agent. The rest is its runtime's settings. */
-export type AgentEntry = { runtime: string } & Record<string, unknown>;
+/**
+ * In an outpost's config: an agent. The runner adds `commitTrailer` to each
+ * commit that the agent makes. The rest is its runtime's settings.
+ */
+export type AgentEntry = { runtime: string; commitTrailer?: string } & Record<string, unknown>;
 
 /**
  * In an outpost's config: the whole dispatch rule. A delivery of `event` on

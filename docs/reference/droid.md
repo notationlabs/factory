@@ -42,6 +42,7 @@ const coder = new droid.Agent("droid-coder", {
 | `effort` | Optional reasoning effort passed as `--reasoning-effort`: `"none"`, `"low"`, `"medium"`, or `"high"` |
 | `autonomy` | Optional level passed as `--auto`: `"low"`, `"medium"`, or `"high"` |
 | `systemPrompt` | Optional `.factory/`-relative file appended via `--append-system-prompt` |
+| `commitTrailer` | Optional trailer that ends each commit the agent makes, such as `"Co-authored-by: Acme Bot <bot@acme.com>"`; see [Commit trailers](../core/agents.md#commit-trailers) |
 | `settings` | Optional JSON object passed via `--settings` alongside `/data/agents/<agent>/settings.json` |
 | `files` | Optional map of `~/...` destinations to `.factory/`-relative source files |
 

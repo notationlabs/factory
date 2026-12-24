@@ -22,6 +22,7 @@ Declares a container environment inside `.factory/infra.ts` (`packages/factory/i
 new Container(id, {
   image: "./Dockerfile",
   instanceType: "standard-1",
+  runTimeout: "2h",
   runtimes: [claude.runtime],
   policies: [code],
   files: { "~/.npmrc": "./npmrc" },
@@ -32,6 +33,7 @@ new Container(id, {
 | :--- | :--- |
 | `image` | Optional Dockerfile path relative to `.factory/`, defaults to provider default image |
 | `instanceType` | Optional machine size: a size name for the hub provider, or `{ vcpu, memoryMib, diskMb }` |
+| `runTimeout` | Optional time limit for each run, in seconds, minutes or hours, from 1 minute to 12 hours, defaults to `"2h"` |
 | `runtimes` | Optional `Runtime[]` array defaulting to `[]`, must not repeat runtime IDs |
 | `policies` | Optional `PolicyContract[]` array defaulting to `[]` |
 | `files` | Optional map of `~/...` targets to `.factory/` paths or JSON objects, defaults to `{}` |

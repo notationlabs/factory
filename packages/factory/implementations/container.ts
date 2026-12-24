@@ -1,5 +1,6 @@
 import * as v from "valibot";
 import type { PolicyContract, Runtime } from "../contracts/outpost.ts";
+import { parseRunTimeout } from "../lib/run-timeout.ts";
 import { OutpostGroup } from "./outpost.ts";
 
 const containerConfig = v.object({
@@ -20,6 +21,21 @@ const containerConfig = v.object({
       v.string(),
       v.strictObject({ vcpu: v.number(), memoryMib: v.number(), diskMb: v.number() }),
     ]),
+  ),
+  /**
+   * The longest that an agent may take in one run, such as `"45m"` or
+   * `"4h"`, from 1 minute to 12 hours. At the limit, Factory stops the agent
+   * and saves its work.
+   */
+  runTimeout: v.optional(
+    v.pipe(
+      v.string(),
+      v.check(
+        (value) => parseRunTimeout(value) !== undefined,
+        'runTimeout is a number of seconds, minutes or hours, from 1 minute to 12 hours, such as "45m" or "4h".',
+      ),
+    ),
+    "2h",
   ),
   runtimes: v.optional(
     v.array(
@@ -54,7 +70,7 @@ export class Container extends OutpostGroup<ContainerConfig> {
   readonly policies: PolicyContract[];
 
   constructor(id: string, { policies = [], ...config }: ContainerOptions) {
-    const { image, instanceType, runtimes, files } = v.parse(containerConfig, config);
+    const { image, instanceType, runTimeout, runtimes, files } = v.parse(containerConfig, config);
     const seen = new Set<string>();
     for (const runtime of runtimes) {
       if (seen.has(runtime.id)) {
@@ -70,6 +86,7 @@ export class Container extends OutpostGroup<ContainerConfig> {
         [id]: {
           ...(image && { image }),
           ...(instanceType && { instanceType }),
+          runTimeoutMs: parseRunTimeout(runTimeout),
           runtimes: runtimes.map((r) => r.id),
           policies: policies.map((p) => p.id),
           files,

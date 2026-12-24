@@ -408,6 +408,18 @@ const runStore = (channel: RemoteChannel<FakeEvent>, deployer: Partial<RemoteDep
   },
 });
 
+test("a run gets its container's time limit, if the container has one", async () => {
+  const limitOf = async (limit: { runTimeoutMs?: number }) => {
+    const runs: Run[] = [];
+    const s = runStore(accepted(), { run: async (run) => (runs.push(run), "queued" as const) });
+    s.outpost = async () => ({ ...runOutpost, containers: { dev: { ...runOutpost.containers.dev!, ...limit } } });
+    await call(s);
+    return runs[0]!.timeoutMs;
+  };
+  assert.equal(await limitOf({ runTimeoutMs: 60_000 }), 60_000);
+  assert.equal(await limitOf({}), undefined);
+});
+
 test("a run says when its conversation asks for a new session, or to compact the session", async () => {
   for (const command of [{ newSession: true }, { compact: { focus: "the plan" } }]) {
     const runs: Run[] = [];

@@ -599,6 +599,7 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
     container: trigger.container,
     runtimes: container.runtimes,
     files: container.files ?? {},
+    ...(container.runTimeoutMs && { timeoutMs: container.runTimeoutMs }),
     agent: { id: trigger.agent, ...agent },
     conversation: {
       id: conversation.id,

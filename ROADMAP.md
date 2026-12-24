@@ -4,6 +4,7 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 
 ## Done
 
+- [x] **Set the commit trailer and the run timeout.** Agents' commits have no trailers unless the agent sets `commitTrailer`, which a `git` wrapper in `/data/bin` adds to `git commit`. Claude Code, Cursor Agent and Droid turn off their own trailers with their settings. Codex has no setting, so the wrapper removes its trailer, but Codex can still add its line to pull requests. `Container` takes `runTimeout`, from 1 minute to 12 hours. Claude Code, Codex and Droid were tested on a Mac. Cursor Agent's setting isn't tested, and neither option is tested live.
 - [x] **Compact a session from a comment.** A comment that starts with `/compact [focus]` compacts the agent's session, and the reply gives its size before and after. Claude Code takes `/compact` as a prompt. Codex and Droid compact over their JSON-RPC modes, so a runtime's `compact` can answer its CLI's output. Codex takes no focus, and Cursor Agent can't compact. Not yet tested live.
 - [x] **Find the hub from any directory.** `factory infra status` and `replay` call `--hub`, then the hub that a config file in the current directory names, then the only hub in `~/.config/notation-factory/sessions.json`, where `factory infra sign-in` saves it.
 - [x] **Start a new session from a comment.** A comment that starts with `/new`, on its own or after the agent's mention, starts a new session with the whole thread. The GitHub channel reads the command and sets `newSession` on the conversation, and the runner keeps the message's ID with the session, so a restart of the run resumes the new session. Not yet tested live.
@@ -40,9 +41,6 @@ These items have to be done before Factory's agents work on `notationlabs/factor
 
 In priority order.
 
-- [ ] **Runner:**
-  - Disable harness commit trailers. Optionally set a custom commit trailer.
-  - Make the run timeout configurable, instead of the fixed 2 hours.
 - [ ] **CLI:**
   - Have `factory repo install` refuse an App that lacks the events or permissions the outpost needs. When a deploy fails with a fix to make in the browser, open the fix's page, wait, and try again.
 - [ ] **Deployer:**

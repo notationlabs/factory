@@ -49,11 +49,15 @@ const hideThinking = async (configDir: string) => {
   await writeFile(path, `${JSON.stringify({ ...current, showThinkingInMainView: true }, null, 2)}\n`);
 };
 
-/** Writes the agent's settings to a file for `--settings`, which Droid merges for that process only, and resolves to its path. */
+/**
+ * Writes the agent's settings to a file for `--settings`, which Droid merges
+ * for that process only, and resolves to its path. Turns off Droid's own
+ * commit trailer unless the agent's settings set it.
+ */
 const settingsFile = async (agent: { id: string } & AgentEntry, dataDir: string) => {
   const path = join(dataDir, "agents", agent.id, "settings.json");
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(agent.settings, null, 2)}\n`);
+  await writeFile(path, `${JSON.stringify({ includeCoAuthoredByDroid: false, ...(agent.settings as object | undefined) }, null, 2)}\n`);
   return path;
 };
 
@@ -76,7 +80,7 @@ const readResponse = (line: string): RpcMessage | undefined => {
  * estimates. The session keeps the model that it last ran with.
  * See https://docs.factory.com/droid-exec/stream-jsonrpc-reference.md.
  */
-const compactCall = (sessionId: string, settings: string[], focus?: string): CompactCall => {
+const compactCall = (sessionId: string, settings: string, focus?: string): CompactCall => {
   const requests: [method: string, params: object][] = [
     ["droid.load_session", { sessionId }],
     ["droid.get_context_stats", {}],
@@ -89,7 +93,7 @@ const compactCall = (sessionId: string, settings: string[], focus?: string): Com
     return `${JSON.stringify({ jsonrpc: "2.0", factoryApiVersion: "1.0.0", type: "request", id: String(id), method, params })}\n`;
   };
   return {
-    args: ["exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc", ...settings],
+    args: ["exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc", "--settings", settings],
     input: request(1),
     respond: (line) => {
       const response = readResponse(line);
@@ -138,12 +142,12 @@ const droid: RuntimeRunner = {
     if (typeof agent.model === "string") args.push("--model", agent.model);
     if (typeof agent.effort === "string") args.push("--reasoning-effort", agent.effort);
     args.push("--append-system-prompt", systemPrompt);
-    if (agent.settings) args.push("--settings", await settingsFile(agent, dataDir));
+    args.push("--settings", await settingsFile(agent, dataDir));
     return args;
   },
   resume: (sessionId) => ["--session-id", sessionId],
   compact: async ({ agent }, { dataDir }, sessionId, focus) =>
-    compactCall(sessionId, agent.settings ? ["--settings", await settingsFile(agent, dataDir)] : [], focus),
+    compactCall(sessionId, await settingsFile(agent, dataDir), focus),
   // Droid's interactive interface has no flags for the model or the
   // reasoning effort, so the session keeps the ones it ran with. A person
   // is there to answer its permission prompts.
@@ -151,7 +155,7 @@ const droid: RuntimeRunner = {
     const argv = ["droid", "--resume", sessionId];
     if (typeof agent.autonomy === "string") argv.push("--auto", agent.autonomy);
     if (systemPrompt) argv.push("--append-system-prompt", systemPrompt);
-    if (agent.settings) argv.push("--settings", await settingsFile(agent, dataDir));
+    argv.push("--settings", await settingsFile(agent, dataDir));
     return { argv };
   },
   // A run that succeeds ends with a completion event. A run that fails ends

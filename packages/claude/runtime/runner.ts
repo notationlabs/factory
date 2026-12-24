@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RunStats, RuntimeOutput, RuntimeRunner } from "@notation/factory";
+import type { AgentEntry, RunStats, RuntimeOutput, RuntimeRunner } from "@notation/factory";
 
 // Claude Code removes CLAUDE_CODE_OAUTH_TOKEN from the commands the agent runs, so
 // a `claude` started by one of them isn't signed in. Claude Code runs CLAUDE_ENV_FILE
@@ -31,6 +31,17 @@ async function skipPrompts(configDir: string, cwd: string) {
   config.projects = { ...config.projects, [cwd]: { ...config.projects?.[cwd], hasTrustDialogAccepted: true } };
   await writeFile(path, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
 }
+
+/**
+ * The agent's settings, with Claude Code's own commit trailer and pull
+ * request footer turned off unless the agent's settings set them.
+ * `includeCoAuthoredBy` is the older setting for both.
+ */
+const settingsOf = (agent: AgentEntry) => {
+  const settings = (agent.settings ?? {}) as Record<string, unknown>;
+  if ("includeCoAuthoredBy" in settings) return settings;
+  return { ...settings, attribution: { commit: "", pr: "", ...(settings.attribution as object | undefined) } };
+};
 
 /** One line of Claude Code's stream-json output. */
 type StreamEvent = {
@@ -149,7 +160,7 @@ const claude: RuntimeRunner = {
     // A resumed session otherwise reuses the system prompt recorded on its
     // first request, so it never sees a changed runner or agent prompt.
     args.push("--system-prompt-snapshot", "off", "--append-system-prompt", systemPrompt);
-    if (agent.settings) args.push("--settings", JSON.stringify(agent.settings));
+    args.push("--settings", JSON.stringify(settingsOf(agent)));
     return args;
   },
   resume: (sessionId) => ["--resume", sessionId],
@@ -168,7 +179,7 @@ const claude: RuntimeRunner = {
     if (typeof agent.effort === "string") argv.push("--effort", agent.effort);
     argv.push("--system-prompt-snapshot", "off");
     if (systemPrompt) argv.push("--append-system-prompt", systemPrompt);
-    if (agent.settings) argv.push("--settings", JSON.stringify(agent.settings));
+    argv.push("--settings", JSON.stringify(settingsOf(agent)));
     return { argv };
   },
   parse: (stdout) => {

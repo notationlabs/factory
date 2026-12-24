@@ -18,8 +18,12 @@ test("parse reads the result, and reports no stats, since the CLI's output has n
 test("interactive opens the CLI's interface on the session, with the agent's model, mode and settings", async () => {
   const configDir = mkdtempSync(join(tmpdir(), "cursor-"));
   const context = { cwd: "/w", dataDir: "/data", configDir };
+  const config = () => JSON.parse(readFileSync(join(configDir, "cli-config.json"), "utf8"));
   assert.deepEqual(await cursor.interactive?.("s1", { id: "coder", runtime: "cursor" }, context), { argv: ["agent", "--resume", "s1"] });
-  const agent = { id: "coder", runtime: "cursor", model: "gpt-5", mode: "plan", settings: { editor: { vimMode: true } } };
+  assert.deepEqual(config().attribution, { attributeCommitsToAgent: false, attributePRsToAgent: false });
+  const settings = { editor: { vimMode: true }, attribution: { attributePRsToAgent: true } };
+  const agent = { id: "coder", runtime: "cursor", model: "gpt-5", mode: "plan", settings };
   assert.deepEqual(await cursor.interactive?.("s1", agent, context), { argv: ["agent", "--resume", "s1", "--model", "gpt-5", "--mode", "plan"] });
-  assert.deepEqual(JSON.parse(readFileSync(join(configDir, "cli-config.json"), "utf8")).editor, { vimMode: true });
+  assert.deepEqual(config().editor, { vimMode: true });
+  assert.deepEqual(config().attribution, { attributeCommitsToAgent: false, attributePRsToAgent: true });
 });

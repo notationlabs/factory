@@ -23,7 +23,11 @@ const parseLine = (line: string): StreamEvent | undefined => {
   }
 };
 
-/** Merges `settings` into the CLI's one config for the user, which it reads from `configDir`. */
+/**
+ * Merges `settings` into the CLI's one config for the user, which it reads
+ * from `configDir`. Turns off the CLI's own commit trailer and pull request
+ * footer unless `settings` sets them.
+ */
 const writeSettings = async (settings: Record<string, unknown>, configDir: string) => {
   const path = join(configDir, "cli-config.json");
   await mkdir(dirname(path), { recursive: true });
@@ -34,9 +38,10 @@ const writeSettings = async (settings: Record<string, unknown>, configDir: strin
   } catch {
     // The CLI creates the file itself when it has never run.
   }
+  const attribution = { attributeCommitsToAgent: false, attributePRsToAgent: false, ...(settings.attribution as object | undefined) };
   await writeFile(
     path,
-    `${JSON.stringify({ version: 1, editor: { vimMode: false }, permissions: { allow: [], deny: [] }, ...current, ...settings }, null, 2)}\n`,
+    `${JSON.stringify({ version: 1, editor: { vimMode: false }, permissions: { allow: [], deny: [] }, ...current, ...settings, attribution }, null, 2)}\n`,
   );
 };
 
@@ -64,7 +69,7 @@ const cursor: RuntimeRunner = {
     ];
     if (typeof agent.model === "string") args.push("--model", agent.model);
     if (agent.mode === "plan" || agent.mode === "ask") args.push("--mode", agent.mode);
-    if (agent.settings && typeof agent.settings === "object") await writeSettings(agent.settings as Record<string, unknown>, configDir);
+    await writeSettings((agent.settings ?? {}) as Record<string, unknown>, configDir);
     return args;
   },
   // Print mode reads the prompt from stdin when it has no prompt argument.
@@ -76,7 +81,7 @@ const cursor: RuntimeRunner = {
     const argv = ["agent", "--resume", sessionId];
     if (typeof agent.model === "string") argv.push("--model", agent.model);
     if (agent.mode === "plan" || agent.mode === "ask") argv.push("--mode", agent.mode);
-    if (agent.settings && typeof agent.settings === "object") await writeSettings(agent.settings as Record<string, unknown>, configDir);
+    await writeSettings((agent.settings ?? {}) as Record<string, unknown>, configDir);
     return { argv };
   },
   // A run that succeeds ends with a result event. A run that fails writes

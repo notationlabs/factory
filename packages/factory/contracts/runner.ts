@@ -101,6 +101,12 @@ export type RuntimeRunner = {
    * runner writes `~/<file>` to the agent's config directory.
    */
   homeFiles?: string[];
+  /**
+   * The trailer that the CLI adds to its commits, if the CLI has no setting
+   * to turn it off. The runner removes it from the CLI's `git commit`
+   * commands. A CLI with a setting turns it off in `args` and `interactive`.
+   */
+  commitTrailer?: string;
   /** Where the CLI keeps its sessions' transcripts, relative to its config directory. */
   transcripts: string;
   /** Returns paths relative to the transcript directory for CLIs that group sessions by date. */

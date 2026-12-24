@@ -40,6 +40,7 @@ const coder = new claude.Agent("coder", {
 | `model` | Required model string passed to `--model` |
 | `effort` | Optional reasoning effort: `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"` |
 | `systemPrompt` | Optional `.factory/`-relative file appended with `--append-system-prompt` |
+| `commitTrailer` | Optional trailer that ends each commit the agent makes, such as `"Co-authored-by: Acme Bot <bot@acme.com>"`; see [Commit trailers](../core/agents.md#commit-trailers) |
 | `settings` | Optional JSON object passed via `--settings` |
 | `files` | Optional map of `~/...` destinations to `.factory/`-relative source files |
 

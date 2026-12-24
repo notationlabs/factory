@@ -1,11 +1,16 @@
 import type { OutpostConfig } from "../contracts/outpost.ts";
 import type { RemoteChannel, TokenProblem } from "./channel.ts";
+import type { RemoteTokenProvider } from "./token-provider.ts";
 
 /** The hub's side of the check: its connections' keys, such as `github/gh`, and its code host. */
 export type CheckHub = {
   connections: string[];
   codeHost: { provider: string; channel: Pick<RemoteChannel, "checkToken"> };
+  /** The hub's token provider by its name. Throws if the hub doesn't have it, or it doesn't allow the repo. */
+  tokenProvider(name: string): Pick<RemoteTokenProvider, "checkToken">;
 };
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** What the check found. A deploy with a `problem` fails, and one with `warnings` goes on. */
 export type OutpostCheck = { problem?: TokenProblem; warnings: string[] };
@@ -14,9 +19,10 @@ export type OutpostCheck = { problem?: TokenProblem; warnings: string[] };
  * Checks a repo's evaluated outpost config against the hub:
  * 1. Warns about each trigger that no event can reach, since the hub doesn't
  *    have its connection, or its channel is scoped to another repo.
- * 2. Has the code host check that it can mint a token for each policy that a
- *    container lists. The first one that it can't is the problem.
- * Throws if the code host doesn't answer.
+ * 2. Has the code host or a token provider check that it can mint a token
+ *    for each policy that a container lists. The first one that it can't is
+ *    the problem.
+ * Throws if the code host or the token provider doesn't answer.
  */
 export const checkOutpost = async (repo: string, outpost: OutpostConfig, hub: CheckHub): Promise<OutpostCheck> => {
   const warnings: string[] = [];
@@ -32,9 +38,20 @@ export const checkOutpost = async (repo: string, outpost: OutpostConfig, hub: Ch
   const listed = new Set(Object.values(outpost.containers ?? {}).flatMap((container) => container.policies));
   for (const id of listed) {
     const policy = outpost.policies?.[id];
-    if (policy?.provider !== hub.codeHost.provider) continue;
-    const target = typeof policy.repo === "string" ? policy.repo : repo;
-    const problem = await hub.codeHost.channel.checkToken(target, policy.permissions as Record<string, "read" | "write">);
+    if (!policy) continue;
+    let problem: TokenProblem | undefined;
+    if (policy.provider === hub.codeHost.provider) {
+      const target = typeof policy.repo === "string" ? policy.repo : repo;
+      problem = await hub.codeHost.channel.checkToken(target, policy.permissions as Record<string, "read" | "write">);
+    } else {
+      let provider: Pick<RemoteTokenProvider, "checkToken"> | undefined;
+      try {
+        provider = hub.tokenProvider(policy.provider);
+      } catch (error) {
+        problem = { error: message(error) };
+      }
+      problem ??= await provider?.checkToken({ repo, policy: id, entry: policy });
+    }
     if (problem) return { problem: { ...problem, error: `The policy ${id} can't get a token. ${problem.error}` }, warnings };
   }
   return { warnings };

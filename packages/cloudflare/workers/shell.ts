@@ -164,6 +164,7 @@ export const openShell = async (access: OutpostAccess, request: ShellRequest): P
       files: request.files,
       cloneToken: request.cloneToken,
       tokens: request.tokens,
+      ...(request.providerTokens && { providerTokens: request.providerTokens }),
       ...(request.session && { session: request.session }),
     },
   };

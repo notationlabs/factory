@@ -183,6 +183,8 @@ Supported permission keys are listed below:
 
 Before each run, the router mints one token per policy plus a read-only clone token for the outpost repo. The runner writes policy tokens atomically to `/data/github/<policy>`, sets `FACTORY_TOKEN_FILE` to the token file matching the run's repo, and refreshes tokens via `/tokens` every 30 minutes during long runs. Before each run starts, the runner gets new tokens and a new clone token from `/tokens`.
 
+A policy can also get its tokens from one of the hub's [token providers](./secrets.md#token-providers). The runner writes those to `/data/tokens/<policy>` and refreshes them in the same way.
+
 GitHub's runner setup configures a global `git` credential helper and a `/data/bin/gh` wrapper – when `gh` is installed – that read `FACTORY_TOKEN_FILE` on each invocation so refreshed tokens take effect immediately.
 
 ## Persistence across container sleep
@@ -202,6 +204,7 @@ If a container fails during a run, the work up to the last save is kept. The nex
 ├── scratch/<conversation>/              # Detached scratch checkout
 ├── sessions/<conversation>/<agent>.json # Saved session ID, cwd, and seen message hashes
 ├── github/                              # Refreshed policy token files, ephemeral
+├── tokens/                              # Refreshed token files of the hub's token providers, ephemeral
 └── bin/                                 # Token-reading CLI wrappers such as gh, ephemeral
 ```
 

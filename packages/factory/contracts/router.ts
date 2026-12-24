@@ -32,6 +32,9 @@ export type CodeHostEntry = {
   allow: RepoPattern[];
 };
 
+/** In the router's config: the name the router reaches a token provider by, and the repos whose outposts can get its tokens. */
+export type TokenProviderEntry = { binding: string; allowedRepos: RepoPattern[] };
+
 /** What a role can let a person do. */
 export const ACCESS_PERMISSIONS = [
   "deploys:read",
@@ -65,6 +68,8 @@ export type RouterConfig = {
   connections: Record<string, ConnectionEntry>;
   codeHost: CodeHostEntry;
   operators: OperatorsEntry;
+  /** Keyed by the `provider` that policies name. */
+  tokenProviders: Record<string, TokenProviderEntry>;
 };
 
 type ConfigPartial<T> = T extends readonly unknown[]
@@ -101,6 +106,18 @@ export type RouterChannelOptions = {
   values?: Record<string, Input<string>>;
 };
 
+/** A token provider, which the router runs and calls for each token of a policy that names it. */
+export type RouterTokenProviderOptions = {
+  /** The `provider` that policies name. */
+  provider: string;
+  /** The absolute path of the module that exports `tokenProvider`, a `TokenProviderModule`. */
+  module: string;
+  /** The vault secrets that the module reads with `ctx.secret(name)`. */
+  secrets?: Record<string, VaultSecret>;
+  /** The values that the module reads with `ctx.value(name)`. */
+  values?: Record<string, Input<string>>;
+};
+
 /**
  * Receives every connection's deliveries, matches outposts' triggers, relays
  * channel replies and mints code host tokens. A provider decides where each
@@ -129,4 +146,9 @@ export interface Router extends ResourceGroup {
    * name the router reaches it by.
    */
   channel(options: RouterChannelOptions): void;
+  /**
+   * Runs a token provider's module, and records in its entry the name the
+   * router reaches it by. Declare one with `new TokenProvider`.
+   */
+  tokenProvider(options: RouterTokenProviderOptions): void;
 }

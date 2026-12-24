@@ -62,7 +62,7 @@ new Trigger(id, {
 
 ### `Policy` and `OutpostGroup`
 
-`new Policy(id, { provider, scopes? })` declares a generic policy entry with `scopes` defaulting to `[]`.
+`new Policy(id, { provider, scopes? })` declares a policy whose tokens the hub's `TokenProvider` named `provider` mints, with `scopes` defaulting to `[]`. See [Token providers](../core/secrets.md#token-providers).
 
 Plugin authors extend `OutpostGroup` or `Outpost` to contribute entries to `OutpostConfig` without passing an outpost object explicitly.
 
@@ -73,6 +73,7 @@ Exports marked hub-only below are omitted when `@notation/factory` resolves unde
 | Symbol | Role |
 | :--- | :--- |
 | `OutpostSecret` | Hub-only credential resource binding a secret as env var `name` for `allowedRepos` |
+| `TokenProvider` | Hub-only resource whose `module` mints the tokens of policies that name it, for `allowedRepos` |
 | `RandomKey` | Hub-only credential resource generating `Bytes` random hex bytes, minimum `16`, rotatable |
 | `RecordedKey` | Hub-only computed-output resource generating `Bytes` random hex bytes, minimum `16`, stored in state |
 | `RouterSync` | Hub-only resource calling `POST /sync` with `x-factory-sync` after deploy |

@@ -26,6 +26,7 @@ import { granted } from "./access.ts";
 import { advance, authorize, handle, redeployRepo, type RemoteDeployer, type RouterStore, watch } from "./handle.ts";
 import { LOST_AFTER_MS, type Run, signBuildReport, signMessage, signRestart, signTicket, signTokenTicket } from "./run.ts";
 import type { SessionRecord, SessionStore } from "./sessions.ts";
+import type { PolicyTokenRequest } from "./token-provider.ts";
 import { SYNC_HEADER, signSync } from "./sync.ts";
 
 const ROOT_KEY = "root";
@@ -633,6 +634,47 @@ test("tokens mints a container's policy tokens again with a ticket the router si
   assert.equal((await refresh(s, { ticket: expired, signature: await signTokenTicket(ROOT_KEY, expired) })).status, 401);
   // A reply ticket's signature doesn't sign a token ticket.
   assert.equal((await refresh(s, { ticket, signature: await signTicket(ROOT_KEY, ticket as never) })).status, 401);
+});
+
+/** A store whose container also lists a policy of the token provider `npm`, which allows `owner`'s repos. */
+const providerStore = (owner: string, asked: PolicyTokenRequest[], deployer: Partial<RemoteDeployer> = {}) => {
+  const s = runStore(accepted(), deployer);
+  s.config.tokenProviders = { npm: { binding: "TOKENS_NPM", allowedRepos: [{ owner }] } };
+  s.tokenProvider = (binding) =>
+    binding === "TOKENS_NPM"
+      ? { token: async (request) => (asked.push(request), `npm-${asked.length}`), checkToken: async () => undefined }
+      : undefined;
+  const dev = runOutpost.containers.dev!;
+  s.outpost = async () => ({
+    ...runOutpost,
+    containers: { dev: { ...dev, policies: [...dev.policies, "publish"] } },
+    policies: { ...runOutpost.policies, publish: { provider: "npm", scopes: ["@acme"] } },
+  });
+  return s;
+};
+
+test("a token provider mints its policies' tokens for a run and for a refresh, apart from the code host's tokens", async () => {
+  const runs: Run[] = [];
+  const asked: PolicyTokenRequest[] = [];
+  const s = providerStore("acme", asked, { run: async (run) => (runs.push(run), "queued" as const) });
+  await call(s);
+  assert.deepEqual(runs[0]!.tokens.map((t) => t.policy), ["code", "docs"]);
+  assert.deepEqual(runs[0]!.providerTokens, [{ policy: "publish", token: "npm-1" }]);
+  assert.deepEqual(asked, [{ repo: "acme/api", policy: "publish", entry: { provider: "npm", scopes: ["@acme"] } }]);
+
+  const { ticket, signature } = runs[0]!.refresh;
+  const refreshed = await (await refresh(s, { ticket, signature, clone: true })).json();
+  assert.deepEqual(refreshed.providerTokens, [{ policy: "publish", token: "npm-2" }]);
+});
+
+test("a token provider isn't asked for a token of a repo that it doesn't allow", async () => {
+  const asked: PolicyTokenRequest[] = [];
+  const s = providerStore("other", asked);
+  const ticket = { repo: "acme/api", container: "dev", expires: Date.now() + 60_000 };
+  const response = await refresh(s, { ticket, signature: await signTokenTicket(ROOT_KEY, ticket) });
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).error, /token provider npm doesn't allow acme\/api/);
+  assert.deepEqual(asked, []);
 });
 
 test("tokens also mints a read-only clone token when the request asks for one", async () => {
@@ -1798,6 +1840,24 @@ test("a policy that can't get a token fails the deploy and keeps the stored outp
   const unfixable = checkedStore({ error: "Not granted." }, []);
   await redeployRepo({ repo: "acme/api", ref: "abc" }, unfixable.s);
   assert.equal(unfixable.statuses[0]!.state, "failed");
+});
+
+test("a deploy fails for a policy whose token provider the hub lacks, or whose token provider finds a problem", async () => {
+  const errorOf = async (change: (s: RouterStore) => void) => {
+    const { s, statuses } = checkedStore(undefined, []);
+    s.deployer!.evaluate = async () => ({ ...checkedOutpost, policies: { code: { provider: "npm", scopes: [] } } });
+    change(s);
+    await redeployRepo({ repo: "acme/api", ref: "abc" }, s);
+    return statuses[0]!.error;
+  };
+  assert.equal(await errorOf(() => {}), "The policy code can't get a token. The hub has no token provider named npm.");
+  assert.equal(
+    await errorOf((s) => {
+      s.config.tokenProviders = { npm: { binding: "T", allowedRepos: [{ owner: "acme" }] } };
+      s.tokenProvider = () => ({ token: async () => "t", checkToken: async () => ({ error: "No such scope." }) });
+    }),
+    "The policy code can't get a token. No such scope.",
+  );
 });
 
 test("a config that doesn't evaluate is left to the deploy, which gives its error", async () => {

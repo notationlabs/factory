@@ -85,6 +85,8 @@ export type ShellRequest = Omit<Instance, "running"> & {
   cloneToken: string;
   /** A token for each of the container's code host policies. */
   tokens: { policy: string; repo: string; token: string }[];
+  /** A token for each of the container's policies whose provider is one of the hub's token providers. */
+  providerTokens?: { policy: string; token: string }[];
 };
 
 /** How the CLI connects to an instance. */

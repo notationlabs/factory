@@ -32,7 +32,7 @@ Because a run may wait behind an image build or in a worktree queue before start
 | Ticket | Route and scope |
 | :--- | :--- |
 | `ReplyTicket` | `POST /relay` and `POST /messages` to read threads and post or edit replies; `POST /heartbeat` for heartbeats |
-| `TokenTicket` | `POST /tokens` to mint 1-hour installation tokens matching container policies |
+| `TokenTicket` | `POST /tokens` to mint new tokens for the container's policies |
 
 The `ReplyTicket` names its delivery and run. The router uses them to match a heartbeat to its run, and to refuse replies from a lost run. It also names the run's session ID, container and instance, so a run's report can only change its own session's record, and only while the record still has the run's container and instance.
 

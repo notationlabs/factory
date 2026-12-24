@@ -97,6 +97,43 @@ Pass the array to `secrets` on `cloudflare.Deployer`. The `allowedRepos` field u
 
 Deploy fails if two outpost secrets with overlapping repositories share an environment variable `name`, or if one collides with an `Account` secret. Because agents inside matching containers can read injected environment variables, scope each credential to least privilege.
 
+## Token providers
+
+An `OutpostSecret` gives containers the credential itself. To give them short-lived tokens instead, declare a `TokenProvider`. The hub keeps the credential and mints a token for each run.
+
+```ts [factory.infra.ts]
+import { TokenProvider } from "@notation/factory";
+
+new TokenProvider("npm", {
+  router,
+  module: new URL("./npm-tokens.ts", import.meta.url),
+  allowedRepos: [{ owner: "acme" }],
+  secrets: { ADMIN_TOKEN: npmAdmin.credentials.value },
+});
+```
+
+The module exports `tokenProvider`. `createToken` below stands for your call to the service's API:
+
+```ts [npm-tokens.ts]
+import type { TokenProviderModule } from "@notation/factory/router";
+
+export const tokenProvider: TokenProviderModule["tokenProvider"] = (ctx) => ({
+  async token({ repo, entry }) {
+    return createToken(await ctx.secret("ADMIN_TOKEN"), { scopes: entry.scopes, note: repo });
+  },
+});
+```
+
+An outpost asks for a token with a policy whose `provider` is the token provider's name, and lists the policy in a container:
+
+```ts [.factory/infra.ts]
+const publish = new Policy("publish", { provider: "npm", scopes: ["@acme/ui"] });
+```
+
+The agent reads the token from `/data/tokens/publish`. The runner replaces the file every 30 minutes, so read it each time, and mint tokens that last longer than that.
+
+Anyone who can commit to an outpost's default branch chooses its `scopes`. Check them in `token`, and throw an error for a scope that the repository shouldn't have. A module can also export `checkToken`, which answers `{ error, fix? }` when it can't mint a token. A deploy then fails with that error.
+
 ## Losing or destroying the vault
 
 Running `factory infra down` destroys the hub's vault secrets along with the Router and Deployer. On Cloudflare, `factory infra down` deletes only this hub's `<app>--<stage>--` secret entries and leaves the shared Secrets Store intact.

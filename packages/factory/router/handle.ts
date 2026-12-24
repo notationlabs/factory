@@ -69,6 +69,7 @@ import {
   signTicket,
   signTokenTicket,
   type TokenRequest,
+  type ProviderTokens,
   type TokenResult,
   type Tokens,
   verifyBuildReport,
@@ -77,6 +78,7 @@ import {
   verifyTicket,
   verifyTokenTicket,
 } from "./run.ts";
+import type { RemoteTokenProvider } from "./token-provider.ts";
 import { checkOutpost, type OutpostCheck } from "./check.ts";
 import { containerRoutes, sessionPage } from "./containers.ts";
 import { replyFooter } from "./footer.ts";
@@ -99,6 +101,8 @@ export type RouterStore = {
   config: Partial<RouterConfig>;
   /** The channel that the router reaches by `binding`, the name in a connection's entry. */
   channel(binding: string): RemoteChannel | undefined;
+  /** The token provider that the router reaches by `binding`, the name in its entry. */
+  tokenProvider?(binding: string): RemoteTokenProvider | undefined;
   outpost(repo: string): Promise<OutpostConfig | undefined>;
   deployer?: RemoteDeployer;
   /** The root key, which the router derives its own keys from. */
@@ -486,23 +490,47 @@ const codeHostChannel = (store: RouterStore) => {
   return { provider: codeHost.provider, channel: channels(store).find((c) => c.key === key)?.channel };
 };
 
-/** Has the code host's channel mint a token for each of the container's code host policies, and a read-only token for the clone. */
+/**
+ * The hub's token provider named `provider`, for a policy of `repo`'s
+ * outpost. Throws if the hub doesn't have it, or it doesn't allow the repo.
+ */
+const tokenProvider = (store: RouterStore, provider: string, repo: string) => {
+  const entry = store.config.tokenProviders?.[provider];
+  const remote = entry && store.tokenProvider?.(entry.binding);
+  if (!remote) throw new Error(`The hub has no token provider named ${provider}.`);
+  if (!allowsRepo(entry.allowedRepos, repo)) throw new Error(`The hub's token provider ${provider} doesn't allow ${repo}.`);
+  return remote;
+};
+
+/**
+ * Mints a token for each of the container's policies, and a read-only token
+ * for the clone. The code host's channel mints its own policies' tokens, and
+ * the hub's token providers mint the others.
+ */
 export const mintTokens = async (store: RouterStore, outpost: OutpostConfig, repo: string, container: string): Promise<TokenResult> => {
   const codeHost = codeHostChannel(store);
   if (!codeHost?.channel) throw new Error("The hub has no code host whose channel mints tokens.");
   const entry = outpost.containers[container];
   if (!entry) throw new Error(`The outpost has no container ${container}.`);
   const tokens: Tokens = [];
+  const providerTokens: ProviderTokens = [];
   for (const policy of entry.policies) {
     const policyEntry = outpost.policies[policy];
     if (!policyEntry) throw new Error(`The outpost has no policy ${policy}.`);
-    // Policies of other providers aren't minted yet.
-    if (policyEntry.provider !== codeHost.provider) continue;
+    if (policyEntry.provider !== codeHost.provider) {
+      const token = await tokenProvider(store, policyEntry.provider, repo).token({ repo, policy, entry: policyEntry });
+      providerTokens.push({ policy, token });
+      continue;
+    }
     const target = typeof policyEntry.repo === "string" ? policyEntry.repo : repo;
     const permissions = policyEntry.permissions as Record<string, "read" | "write">;
     tokens.push({ policy, repo: target, token: await codeHost.channel.token(target, permissions) });
   }
-  return { tokens, cloneToken: await codeHost.channel.token(repo, { contents: "read" }) };
+  return {
+    tokens,
+    cloneToken: await codeHost.channel.token(repo, { contents: "read" }),
+    ...(providerTokens.length && { providerTokens }),
+  };
 };
 
 /**
@@ -540,9 +568,8 @@ const sessionOf = async (
  *    Signs a ticket for reading and replying to the thread, and for the
  *    run's heartbeats, which names the session. The run's first reply
  *    replaces the thread's waiting message, if there is one.
- * 4. Has the code host's channel mint a read-only token for the clone, and a
- *    token for each of the container's code host policies. Signs a ticket
- *    for new tokens.
+ * 4. Mints a read-only token for the clone, and a token for each of the
+ *    container's policies. Signs a ticket for new tokens.
  * 5. Hands the run to the deployer.
  */
 const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undefined> => {
@@ -591,7 +618,7 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
   const reply: Run["reply"] = { url: `${d.origin}/relay`, ticket, signature, heartbeat: `${d.origin}/heartbeat` };
   if (waiting) reply.message = { id: waiting, signature: await signMessage(rootKey, signature, waiting) };
 
-  const { tokens, cloneToken } = await mintTokens(store, outpost, repo, trigger.container);
+  const minted = await mintTokens(store, outpost, repo, trigger.container);
   const tokenTicket = { repo, container: trigger.container, expires: Date.now() + REPLY_TTL_MS };
   const refresh = { url: `${d.origin}/tokens`, ticket: tokenTicket, signature: await signTokenTicket(rootKey, tokenTicket) };
 
@@ -615,8 +642,7 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
     },
     ...(worktree && { worktree }),
     ...(d.dispatch.restarted && { restarted: true }),
-    cloneToken,
-    tokens,
+    ...minted,
     refresh,
     reply,
   });
@@ -1000,7 +1026,11 @@ const check = async (
   } catch {
     return { warnings: [] };
   }
-  return checkOutpost(repo, outpost, { connections: Object.keys(connections), codeHost: { provider: codeHost.provider, channel } });
+  return checkOutpost(repo, outpost, {
+    connections: Object.keys(connections),
+    codeHost: { provider: codeHost.provider, channel },
+    tokenProvider: (provider) => tokenProvider(store, provider, repo),
+  });
 };
 
 /** Deploys the outposts of the repos a delivery changed. Only the code host's connection reads repos. */

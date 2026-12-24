@@ -65,7 +65,7 @@ Errors are `{ error }`, with the message to show:
 | 501 | The hub's deployer has no `instances`, `shell` or `release` |
 | 502 | The deployer or the platform failed. The message says why, such as a container at its maximum instances |
 
-Before it calls `shell`, the router mints the same tokens as for a run: a read-only clone token and a token for each of the container's code host policies. It mints them again on each renewal. Each renewal costs a new set of scoped tokens, and Factory accepts that cost. It adds them to the `ShellRequest`, with the container's runtimes and files, and for a resume, the session's conversation, the agent's config and the runtime's session ID. The deployer's `shell` resolves to `"lapsed"` for a renewal of a lease that the instance no longer has, and the router answers 410. It resolves to a `ShellRefusal`, `{ refused, error }`, when the runner refuses the connection with 409 or 422, and the router answers with that status.
+Before it calls `shell`, the router mints the same tokens as for a run: a read-only clone token and a token for each of the container's policies. It mints them again on each renewal. Each renewal costs a new set of scoped tokens, and Factory accepts that cost. It adds them to the `ShellRequest`, with the container's runtimes and files, and for a resume, the session's conversation, the agent's config and the runtime's session ID. The deployer's `shell` resolves to `"lapsed"` for a renewal of a lease that the instance no longer has, and the router answers 410. It resolves to a `ShellRefusal`, `{ refused, error }`, when the runner refuses the connection with 409 or 422, and the router answers with that status.
 
 ## Runner leases
 

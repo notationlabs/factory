@@ -7,7 +7,7 @@ export const COMPATIBILITY_DATE = "2026-10-12";
 /** The code of one of the hub's Workers, from `workers/<worker>.ts` in this package, which deploy bundles. */
 export const workerBundle = (
   id: string,
-  worker: "router" | "deployer" | "channel",
+  worker: "router" | "deployer" | "channel" | "token-provider",
   modules?: Record<string, string>,
 ) =>
   bundle({

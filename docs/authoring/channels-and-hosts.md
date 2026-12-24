@@ -27,6 +27,8 @@ If the code host serves git repositories, expose the TypeScript source of a `Cod
 
 Each repository policy implements `PolicyContract` as an `OutpostGroup` that contributes a provider entry to the outpost's `policies` map. At dispatch and token-refresh time, the router calls the code host channel's `token` method to mint short-lived credentials.
 
+A policy for another service names a token provider instead. A plugin can wrap `TokenProvider` in a resource group of its own, and `Policy` in one with typed options. See [Token providers](../core/secrets.md#token-providers).
+
 ## Implementing `ChannelModule`
 
 Export `channel(ctx: ChannelContext): Channel<E>` from a dedicated module path registered with `router.channel`. Only Node-compatible or standard Web APIs should run here so the module bundles cleanly into Workers or lightweight services.

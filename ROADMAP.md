@@ -4,6 +4,7 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 
 ## Done
 
+- [x] **Tokens for custom policies.** `TokenProvider` runs a module on the hub that mints the tokens of the policies that name it, for the repos it allows. On Cloudflare it's a private Worker with its own secrets. Not yet tested live.
 - [x] **Check an outpost before its deploy.** The router evaluates the config and checks it before the deployer stores it. A trigger that can never run gives a warning, and a policy that can't get a token fails the deploy. The status names the GitHub page that fixes it, and accepting an App's new permissions deploys the installation's repos again. `factory repo install` refuses an App that lacks events or permissions that the outpost needs, and opens the page that fixes a failed deploy. `Trigger` already refused an agent whose runtime the container doesn't declare. Not yet tested live.
 - [x] **Set the commit trailer and the run timeout.** Agents' commits have no trailers unless the agent sets `commitTrailer`, which a `git` wrapper in `/data/bin` adds to `git commit`. Claude Code, Cursor Agent and Droid turn off their own trailers with their settings. Codex has no setting, so the wrapper removes its trailer, but Codex can still add its line to pull requests. `Container` takes `runTimeout`, from 1 minute to 12 hours. Claude Code, Codex and Droid were tested on a Mac. Cursor Agent's setting isn't tested, and neither option is tested live.
 - [x] **Compact a session from a comment.** A comment that starts with `/compact [focus]` compacts the agent's session, and the reply gives its size before and after. Claude Code takes `/compact` as a prompt. Codex and Droid compact over their JSON-RPC modes, so a runtime's `compact` can answer its CLI's output. Codex takes no focus, and Cursor Agent can't compact. Not yet tested live.
@@ -42,8 +43,6 @@ These items have to be done before Factory's agents work on `notationlabs/factor
 
 In priority order.
 
-- [ ] **Router:**
-  - Mint tokens for custom `Policy` types, not only `github.Policy`.
 - [ ] **Services know the conversation:** set a hub-made header on each service request that names the run's conversation, such as `github:<owner>/<repo>#<issue>`. Today a service gets only the repo and the container's name, so it can't tell which issue a request came from. A worktree instance can serve several conversations, so the outpost needs to know which run sent the request. Let services also learn when a conversation ends, such as when its issue closes. Then an artefacts service can store files under their issue, and delete them when the issue closes, instead of after a fixed age.
 - [ ] **Railway services:** run hub services on Railway. Each container reaches each service at `http://<name>.factory`, with `x-factory-repo` and `x-factory-container` set by the hub and any `x-factory-*` header from the container dropped. Today only `cloudflare.Service` does this. See [Services](docs/authoring/services.md).
 - [ ] **GitHub:** adopt an existing App by its slug, so a recreated hub keeps the App and its installations. GitHub returns a private key only when it creates an App, so adoption needs a key that you generate on the App's settings page.

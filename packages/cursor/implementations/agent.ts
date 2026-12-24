@@ -1,4 +1,4 @@
-import { type Agent as AgentContract, OutpostGroup } from "@notation/factory";
+import { type Agent as AgentContract, commitTrailerSchema, OutpostGroup } from "@notation/factory";
 import * as v from "valibot";
 import { runtime } from "./runtime.ts";
 
@@ -16,6 +16,8 @@ const agentConfig = v.object({
   mode: v.optional(v.picklist(["plan", "ask"])),
   /** Relative to `.factory/`. Appended to the runner's prompt. */
   systemPrompt: v.optional(v.string()),
+  /** Ends each commit that the agent makes, such as `Co-authored-by: Acme Bot <bot@acme.com>`. Without it, commits get no trailer. */
+  commitTrailer: v.optional(commitTrailerSchema),
   /** Merged into `/data/agents/<id>/.cursor/cli-config.json` before each run. */
   settings: v.optional(v.record(v.string(), v.unknown())),
   /** `~/.cursor/*` is written to `/data/agents/<id>/.cursor/`, other `~/*` to `/data/home/`. Relative to `.factory/`. */

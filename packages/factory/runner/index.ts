@@ -7,6 +7,7 @@ import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, join, normalize, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import type { AgentEntry } from "../contracts/outpost.ts";
 import type { CodeHostRunner, Compaction, CompactCall, RunStats, RuntimeRunner } from "../contracts/runner.ts";
 import type { ThreadMessage } from "../router/channel.ts";
 import type {
@@ -122,8 +123,11 @@ const RUNNER_OOM_SCORE_ADJ = (() => {
  */
 const AGENT_OOM_SCORE_ADJ = RUNNER_OOM_SCORE_ADJ < 0 ? 0 : 500;
 
-/** The longest a run's agent may take. */
-const RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+/** The longest a run's agent may take, if the run doesn't say. */
+const DEFAULT_RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+
+/** The longest a run waits for another session to release its account. */
+const ACCOUNT_WAIT_MS = 2 * 60 * 60 * 1000;
 
 /**
  * How long the runner waits for an agent's CLI output to close after the CLI
@@ -732,6 +736,77 @@ const loadCodeHost = async () => {
   return codeHost;
 };
 
+/**
+ * A `git` that changes the trailers of `git commit`, and otherwise runs `git`
+ * as it's called. It removes `FACTORY_REMOVED_TRAILER` from the command's
+ * arguments, and adds `FACTORY_COMMIT_TRAILER` unless the message has it.
+ * It finds `commit` after git's own options, some of which take a value.
+ */
+const gitWrapper = (git: string) => `#!/bin/sh
+if [ -n "$FACTORY_COMMIT_TRAILER$FACTORY_REMOVED_TRAILER" ]; then
+  commit=1 value='' found=''
+  for arg in "$@"; do
+    if [ -n "$value" ]; then value=''
+    else
+      case "$arg" in
+        -C|-c|--git-dir|--work-tree|--namespace|--config-env) value=1 ;;
+        -*) ;;
+        commit) found=1; break ;;
+        *) break ;;
+      esac
+    fi
+    commit=$((commit + 1))
+  done
+  if [ -n "$found" ]; then
+    # Moves each argument from the front to the back, so they end in the same order.
+    count=$# i=0
+    while [ "$i" -lt "$count" ]; do
+      arg=$1; shift; i=$((i + 1))
+      if [ "$i" -gt "$commit" ] && [ -n "$FACTORY_REMOVED_TRAILER" ]; then
+        case "$arg" in
+          --trailer) if [ "$1" = "$FACTORY_REMOVED_TRAILER" ]; then shift; i=$((i + 1)); continue; fi ;;
+          "--trailer=$FACTORY_REMOVED_TRAILER") continue ;;
+          *"$FACTORY_REMOVED_TRAILER"*) arg="\${arg%%"$FACTORY_REMOVED_TRAILER"*}\${arg#*"$FACTORY_REMOVED_TRAILER"}" ;;
+        esac
+      fi
+      set -- "$@" "$arg"
+      if [ "$i" -eq "$commit" ] && [ -n "$FACTORY_COMMIT_TRAILER" ]; then set -- "$@" --trailer "$FACTORY_COMMIT_TRAILER"; fi
+    done
+    set -- -c trailer.ifexists=addIfDifferent "$@"
+  fi
+fi
+exec ${shellQuote(git)} "$@"
+`;
+
+let gitWrapped: Promise<{ addsTrailers: boolean }> | undefined;
+
+/** Puts `gitWrapper` first on the agents' PATH, and says whether the image's git can add trailers, which needs git 2.32. */
+const wrapGit = () =>
+  (gitWrapped ??= (async () => {
+    const path = (await exec("sh", ["-c", "command -v git"])).stdout.trim();
+    const help = await exec("git", ["commit", "-h"]);
+    await mkdir(BIN, { recursive: true });
+    await writeFile(join(BIN, "git"), gitWrapper(path), { mode: 0o755 });
+    return { addsTrailers: `${help.stdout}${help.stderr}`.includes("--trailer") };
+  })());
+
+/**
+ * The environment that has `gitWrapper` add the agent's `commitTrailer`, and
+ * remove the CLI's own if the CLI can't turn it off. Adds to `notes` if the
+ * image's git can't add trailers.
+ */
+const trailerEnv = async (adapter: RuntimeRunner, { commitTrailer }: AgentEntry, notes: string[]): Promise<Record<string, string>> => {
+  if (!commitTrailer && !adapter.commitTrailer) return {};
+  const { addsTrailers } = await wrapGit();
+  if (commitTrailer && !addsTrailers) {
+    notes.push("Factory couldn't add the agent's `commitTrailer` to its commits, since the container's git is older than 2.32.");
+  }
+  return {
+    ...(commitTrailer && addsTrailers && { FACTORY_COMMIT_TRAILER: commitTrailer }),
+    ...(adapter.commitTrailer && { FACTORY_REMOVED_TRAILER: adapter.commitTrailer }),
+  };
+};
+
 const loadRuntime = (id: string) =>
   loadModule<RuntimeRunner>(`runtimes/${encodeURIComponent(id)}.ts`).catch((error) => {
     throw new Error(`The runner can't run agents of the runtime ${id}: ${message(error)}`);
@@ -1032,7 +1107,7 @@ const openCredential = async (
   }
 
   const acquire = async () => {
-    const deadline = Date.now() + RUN_TIMEOUT_MS;
+    const deadline = Date.now() + ACCOUNT_WAIT_MS;
     let uncertain = false;
     try {
       for (let attempt = 1; ; attempt++) {
@@ -1143,13 +1218,20 @@ const openCredential = async (
  * session's id. Once `signal` aborts, the runner stops the CLI. It also stops
  * the CLI `RESULT_GRACE_MS` after the CLI writes its final result, and a
  * result that isn't an error is the reply whatever the CLI's exit code.
- * With `compact`, the CLI compacts the session instead of answering
- * `prompt`, and the text says what that did.
+ * `env` is added to the CLI's environment. With `compact`, the CLI compacts
+ * the session instead of answering `prompt`, and the text says what that did.
  */
 const runAgent = async (
   adapter: RuntimeRunner,
   run: Run,
-  { cwd, configDir, prompt, sessionId, compact }: { cwd: string; configDir: string; prompt: string; sessionId?: string; compact?: { focus?: string } },
+  {
+    cwd,
+    configDir,
+    prompt,
+    sessionId,
+    compact,
+    env,
+  }: { cwd: string; configDir: string; prompt: string; sessionId?: string; compact?: { focus?: string }; env: Record<string, string> },
   progress: Progress,
   onSession: (id: string) => void,
   signal: AbortSignal,
@@ -1169,6 +1251,7 @@ const runAgent = async (
   const [command, commandArgs] = existsSync("/proc/self/oom_score_adj")
     ? ["sh", ["-c", `echo ${AGENT_OOM_SCORE_ADJ} > /proc/self/oom_score_adj; exec "$0" "$@"`, adapter.command, ...call.args]]
     : [adapter.command, call.args];
+  const timeout = run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
   const finished = new AbortController();
   let grace: ReturnType<typeof setTimeout> | undefined;
   const result = await exec(command, commandArgs, {
@@ -1177,11 +1260,12 @@ const runAgent = async (
       ...process.env,
       PATH: `${BIN}:${process.env.PATH}`,
       FACTORY_TOKEN_FILE: tokenFile(run),
+      ...env,
       ...adapter.env,
       ...adapter.configEnv?.(configDir),
       ...(adapter.credential && { [adapter.credential.env]: undefined }),
     },
-    timeout: RUN_TIMEOUT_MS,
+    timeout,
     input: call.input,
     ...(call.respond && { respond: (line) => call.respond!(line) }),
     signal: AbortSignal.any([signal, finished.signal]),
@@ -1210,13 +1294,20 @@ const runAgent = async (
     // stdout is the CLI's event stream, so only its result or its stderr can say what went wrong.
     const detail = output?.result ?? result.stderr.trim().slice(-4000);
     const what = result.timedOut
-      ? `${adapter.name} ran for longer than ${RUN_TIMEOUT_MS / (60 * 60 * 1000)} hours, so Factory stopped it`
+      ? `${adapter.name} ran for longer than ${duration(timeout)}, so Factory stopped it`
       : `${adapter.name} ${exitReason(result)}`;
     const error = detail ? `${what}: ${detail}` : `${what}.`;
     return { text: "", sessionId: output?.sessionId, stats: output?.stats, error };
   }
   const text = output.compaction ? compactionText(output.compaction) : (output.result ?? "");
   return { text, sessionId: output.sessionId, stats: output.stats };
+};
+
+/** A run's time limit in the largest unit that divides it, such as `45 minutes`. */
+const duration = (ms: number) => {
+  const [size, unit] = ([[3_600_000, "hour"], [60_000, "minute"], [1000, "second"]] as const).find(([size]) => ms % size === 0) ?? [1000, "second"];
+  const count = ms / size;
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
 };
 
 const tokenCount = (n: number) => (n < 1000 ? String(n) : `${Math.round(n / 1000)}k`);
@@ -1528,12 +1619,13 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
     );
     const stopSaving = saves.during();
     try {
+      const env = await trailerEnv(adapter, run.agent, notes);
       const credential = await openCredential(adapter, configDir, process.env, { signal: lost, progress });
       const startedAt = Date.now();
       const result = await runAgent(
         adapter,
         run,
-        { cwd: worktree.path, configDir, prompt, sessionId: session?.id, compact },
+        { cwd: worktree.path, configDir, prompt, sessionId: session?.id, compact, env },
         progress,
         (id) => {
           sessionId = id;
@@ -2010,6 +2102,7 @@ const attach = async (body: Attach): Promise<AttachResult> => {
         notes.push(`Factory couldn't read the agent's system prompt: ${message(error)}`);
         return undefined;
       });
+      const trailers = await trailerEnv(adapter, session.agent, notes);
       credential = await openCredential(adapter, configDir, body.env);
       const interactive = await adapter.interactive!(session.runtimeSession, session.agent, {
         cwd: worktree.path,
@@ -2017,7 +2110,7 @@ const attach = async (body: Attach): Promise<AttachResult> => {
         configDir,
         ...(own !== undefined && { systemPrompt: own }),
       });
-      const env = { ...adapter.env, ...adapter.configEnv?.(configDir), ...interactive.env };
+      const env = { ...adapter.env, ...adapter.configEnv?.(configDir), ...interactive.env, ...trailers };
       command = ["env", ...Object.entries(env).map(([name, value]) => `${name}=${value}`), ...interactive.argv];
     }
     // setpriv, and some runuser and su, keep root's HOME, USER and LOGNAME, so the file sets them for `factory`.

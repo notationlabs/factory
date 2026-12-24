@@ -15,7 +15,8 @@ const coder = new claude.Agent("claude-coder", {
   model: "claude-opus-5-5",
   effort: "high",
   systemPrompt: "./prompts/coder.md",
-  settings: { includeCoAuthoredBy: false },
+  commitTrailer: "Co-authored-by: Acme Bot <bot@acme.com>",
+  settings: { cleanupPeriodDays: 30 },
   files: { "~/.claude/CLAUDE.md": "./prompts/claude.md" },
 });
 ```
@@ -56,6 +57,7 @@ Runs `claude -p --output-format stream-json --verbose --dangerously-skip-permiss
 | `model` | Required model identifier passed via `--model` |
 | `effort` | Optional reasoning level: `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"` |
 | `systemPrompt` | Optional `.factory/` path appended via `--append-system-prompt` |
+| `commitTrailer` | Optional trailer that ends each commit the agent makes, such as `"Co-authored-by: Acme Bot <bot@acme.com>"`; see [Commit trailers](#commit-trailers) |
 | `settings` | Optional JSON object passed via `--settings` over `.claude/settings.json` |
 | `files` | Optional map of `~/...` targets to `.factory/` file paths |
 
@@ -63,7 +65,7 @@ When `CLAUDE_CODE_OAUTH_TOKEN` is bound on the container, Factory exports it thr
 
 ### `codex.Agent`
 
-Use `new codex.Agent("codex-coder", { effort: "medium" })` with `codex.runtime`. You can specify a model, reasoning effort, system prompt and files. [Register the ChatGPT login](../reference/codex.md#register-the-account) in the hub’s vault.
+Use `new codex.Agent("codex-coder", { effort: "medium" })` with `codex.runtime`. You can specify a model, reasoning effort, system prompt, [commit trailer](#commit-trailers) and files. [Register the ChatGPT login](../reference/codex.md#register-the-account) in the hub’s vault.
 
 ### `cursor.Agent`
 
@@ -74,6 +76,7 @@ Runs `agent -p --output-format stream-json --force --trust --sandbox disabled --
 | `model` | Required model string passed via `--model`, supporting bracket parameters |
 | `mode` | Optional read-only mode: `"plan"` or `"ask"`; omit for default command execution |
 | `systemPrompt` | Optional `.factory/` path prepended ahead of the thread prompt on stdin |
+| `commitTrailer` | Optional trailer that ends each commit the agent makes, such as `"Co-authored-by: Acme Bot <bot@acme.com>"`; see [Commit trailers](#commit-trailers) |
 | `settings` | Optional JSON object merged into `.cursor/cli-config.json` before each run |
 | `files` | Optional map of `~/...` targets to `.factory/` file paths |
 
@@ -89,10 +92,37 @@ Runs `droid exec --output-format stream-json` with `showThinkingInMainView: true
 | `effort` | Optional reasoning effort: `"none"`, `"low"`, `"medium"`, or `"high"` |
 | `autonomy` | Optional `--auto` level: `"low"`, `"medium"`, or `"high"` |
 | `systemPrompt` | Optional `.factory/` path appended via `--append-system-prompt` |
+| `commitTrailer` | Optional trailer that ends each commit the agent makes, such as `"Co-authored-by: Acme Bot <bot@acme.com>"`; see [Commit trailers](#commit-trailers) |
 | `settings` | Optional JSON object written to `/data/agents/<agent>/settings.json` via `--settings` |
 | `files` | Optional map of `~/...` targets to `.factory/` file paths |
 
 When `autonomy` is omitted, Droid runs with `--skip-permissions-unsafe`. See [Droid reference](../reference/droid.md).
+
+## Commit trailers
+
+Agents' commits have no trailers by default. Factory turns off the trailer that each CLI adds to commits, such as `Co-Authored-By: Claude`, and the line that it adds to pull requests, such as `Generated with Claude Code`.
+
+To end each commit with a trailer of your own, set `commitTrailer` on the agent. It works the same for every runtime:
+
+```ts [.factory/infra.ts]
+const coder = new claude.Agent("claude-coder", {
+  model: "claude-opus-5-5",
+  commitTrailer: "Co-authored-by: Acme Bot <bot@acme.com>",
+});
+```
+
+The trailer is one line, as `Key: value`. Factory adds it to the agent's `git commit` commands, which needs git 2.32 or later in the image. Commits that git makes in other commands, such as `git merge` and `git revert`, don't get it.
+
+| Runtime | How Factory turns off the CLI's own attribution |
+| :--- | :--- |
+| `claude` | Sets `attribution` to empty strings in `--settings` |
+| `codex` | Removes the `Co-authored-by: Codex` trailer from the arguments of `git commit` |
+| `cursor` | Sets `attributeCommitsToAgent` and `attributePRsToAgent` to `false` under `attribution` in `cli-config.json` |
+| `droid` | Sets `includeCoAuthoredByDroid` to `false` in `--settings` |
+
+An agent's `settings` override these, so `settings: { includeCoAuthoredBy: true }` turns Claude Code's attribution back on.
+
+Codex has no setting for this. Your ChatGPT workspace decides whether Codex adds attribution. If it does, Codex can still add `Generated with Codex` to pull requests, and its trailer to a commit whose message it reads from a file.
 
 ## Built-in runner prompt
 

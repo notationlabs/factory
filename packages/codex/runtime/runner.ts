@@ -110,7 +110,8 @@ const LOGIN = ["-c", 'forced_login_method="chatgpt"', "-c", 'cli_auth_credential
 
 const options = (agent: AgentEntry) => {
   // The container isolates the CLI. Git also needs the bare clone outside the worktree.
-  const args = ["--dangerously-bypass-approvals-and-sandbox", ...LOGIN];
+  // A login shell resets PATH, which drops the runner's `gh` and `git` wrappers and the image's own PATH.
+  const args = ["--dangerously-bypass-approvals-and-sandbox", "-c", "allow_login_shell=false", ...LOGIN];
   if (typeof agent.model === "string") args.push("--model", agent.model);
   if (typeof agent.effort === "string") args.push("-c", `model_reasoning_effort="${agent.effort}"`);
   return args;
@@ -144,6 +145,9 @@ const codex: RuntimeRunner = {
       }
     },
   },
+  // ChatGPT's workspace settings decide whether Codex adds it, and Codex has no setting to turn it off.
+  // See https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/ext/git-attribution.
+  commitTrailer: "Co-authored-by: Codex <noreply@openai.com>",
   transcripts: "sessions",
   transcriptPaths,
   transcriptSettings: async (dir, id, startedAt) => {

@@ -44,7 +44,7 @@ const context = { cwd: "/w", dataDir: "/data", configDir: mkdtempSync(join(tmpdi
 
 test("interactive opens the CLI's interface on the session, with the agent's model, effort, settings and own system prompt", async () => {
   assert.deepEqual(await claude.interactive?.("s1", { id: "coder", runtime: "claude" }, context), {
-    argv: ["claude", "--resume", "s1", "--system-prompt-snapshot", "off"],
+    argv: ["claude", "--resume", "s1", "--system-prompt-snapshot", "off", "--settings", '{"attribution":{"commit":"","pr":""}}'],
   });
   const agent = { id: "coder", runtime: "claude", model: "opus", effort: "high", settings: { theme: "dark" } };
   assert.deepEqual(await claude.interactive?.("s1", agent, { ...context, systemPrompt: "Be brief." }), {
@@ -61,9 +61,18 @@ test("interactive opens the CLI's interface on the session, with the agent's mod
       "--append-system-prompt",
       "Be brief.",
       "--settings",
-      '{"theme":"dark"}',
+      '{"theme":"dark","attribution":{"commit":"","pr":""}}',
     ],
   });
+});
+
+test("the agent's settings can turn Claude Code's attribution back on", async () => {
+  const settingsFor = async (settings: object) => {
+    const { argv } = (await claude.interactive?.("s1", { id: "coder", runtime: "claude", settings }, context))!;
+    return JSON.parse(argv.at(-1)!);
+  };
+  assert.deepEqual(await settingsFor({ includeCoAuthoredBy: true }), { includeCoAuthoredBy: true });
+  assert.deepEqual(await settingsFor({ attribution: { pr: "By Claude" } }), { attribution: { commit: "", pr: "By Claude" } });
 });
 
 test("interactive marks onboarding as done and the worktree as trusted, and keeps the config's other entries", async () => {

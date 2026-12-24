@@ -10,6 +10,7 @@ Define a `Container` in `.factory/infra.ts` with its runtime dependencies, scope
 const dev = new Container("dev", {
   image: "./Dockerfile",
   instanceType: "standard-2",
+  runTimeout: "4h",
   runtimes: [claude.runtime, droid.runtime],
   policies: [code, shared],
   files: {
@@ -23,6 +24,7 @@ const dev = new Container("dev", {
 | :--- | :--- |
 | `image` | Dockerfile path relative to `.factory/`, built with `.factory/` as context |
 | `instanceType` | Machine size: a provider's size name, or `{ vcpu, memoryMib, diskMb }`; defaults to `"standard-1"` on Cloudflare |
+| `runTimeout` | Longest that an agent may take in one run, such as `"45m"` or `"4h"`, from 1 minute to 12 hours; defaults to `"2h"` |
 | `runtimes` | List of unique runtime definitions whose credentials and CLIs the container needs |
 | `policies` | List of policy objects whose short-lived tokens the container may request |
 | `files` | Map of `~/...` target paths to `.factory/` file paths or inline JSON objects |

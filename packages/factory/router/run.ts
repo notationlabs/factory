@@ -136,6 +136,8 @@ export type Run = {
   runtimes: string[];
   /** The container's startup files, read from `.factory/` in the checkout. */
   files: ContainerEntry["files"];
+  /** The longest that the agent may take. */
+  timeoutMs?: number;
   agent: { id: string } & AgentEntry;
   /**
    * The conversation. `message` is the id of the thread's message that

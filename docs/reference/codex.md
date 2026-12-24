@@ -53,6 +53,7 @@ Use the container and agent in a [trigger](../core/triggers-and-worktrees.md). T
 | `model` | Selects a model with `--model`. Omit it to use the CLI default. |
 | `effort` | Sets `model_reasoning_effort` to `minimal`, `low`, `medium`, `high` or `xhigh`. Choose a level the model supports. |
 | `systemPrompt` | Reads a file relative to `.factory/` and puts it before the thread messages on stdin. |
+| `commitTrailer` | Ends each commit with this trailer. Without it, Factory removes Codex's own. See [Commit trailers](../core/agents.md#commit-trailers). |
 | `files` | Maps home paths to files under `.factory/`. Factory routes `~/.codex/` to the agent's own `CODEX_HOME`. |
 
 ## Login refresh and replacement
@@ -68,5 +69,7 @@ The runtime installs the full Linux CLI package in `/opt/codex` and links `/usr/
 ## Runs and follow-ups
 
 Factory reads the model and reasoning effort from the latest `turn_context` entry for the current run. The final reply shows these settings even when you let the CLI choose them. Codex omits the model from its progress events, so it only appears in the final footer.
+
+Factory sets `allow_login_shell=false`, so Codex runs commands with the container's `PATH`. A login shell resets `PATH`, which would drop the `gh` and `git` that Factory puts first on it.
 
 Factory passes `--dangerously-bypass-approvals-and-sandbox` to both `codex exec --json` and `codex resume`. The container provides isolation. Codex can write to the bare Git clone outside the worktree, push commits and run `gh` without prompting. Only let trusted users trigger runs. Codex sends commentary to the progress comment and the completed answer to the thread. Later mentions resume the thread by ID. Use [`factory container resume`](./cli.md#factory-container-resume) to open it interactively.

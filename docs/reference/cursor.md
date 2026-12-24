@@ -40,6 +40,7 @@ const coder = new cursor.Agent("cursor-coder", {
 | `model` | Required model string passed to `--model` |
 | `mode` | Optional mode `"plan"` or `"ask"`; omit for default edit and command execution |
 | `systemPrompt` | Optional `.factory/`-relative file prepended to `stdin` before thread messages |
+| `commitTrailer` | Optional trailer that ends each commit the agent makes, such as `"Co-authored-by: Acme Bot <bot@acme.com>"`; see [Commit trailers](../core/agents.md#commit-trailers) |
 | `settings` | Optional object merged into `/data/agents/<agent>/.cursor/cli-config.json` |
 | `files` | Optional map of `~/...` destinations to `.factory/`-relative source files |
 

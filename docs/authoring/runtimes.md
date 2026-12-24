@@ -36,6 +36,7 @@ The container runner loads `runtimes/<id>.ts` dynamically without `node_modules`
 | `name` | Required; display name shown in error messages |
 | `configDir` | Required; relative config dotdir such as `".claude"` persisted across sleeps |
 | `credential` | Optional. For a CLI that refreshes its login, set `env` to the account secret’s environment variable, `file` to the path under the config directory and `valid` to a function that checks the file contents. The [Cloudflare hub](../internals/runner-execution.md#account-credentials) coordinates access across containers. |
+| `commitTrailer` | Optional; the exact trailer that the CLI adds to commits, if the CLI has no setting to turn it off. The runner removes it. If the CLI has a setting, turn off its commit trailer and pull request line in `args` and `interactive`, and let the agent's own settings override that. The runner adds the agent's [`commitTrailer`](../core/agents.md#commit-trailers) for every runtime |
 | `transcriptSettings` | Optional. Read the model and effort for the final footer from the session transcript. The runner passes the transcript directory, session ID and run start time in Unix milliseconds. Ignore turns from earlier runs. |
 | `transcriptPaths` | Optional. Return the session’s paths relative to the transcript directory when the CLI uses a different layout, such as dated rollout files. |
 | `transcripts` | Required; transcript subdirectory relative to `configDir`, such as `"projects"` |

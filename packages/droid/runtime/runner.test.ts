@@ -16,19 +16,22 @@ test("parse reads the run's turns from the completion event", () => {
 test("interactive opens the CLI's interface on the session, with the agent's autonomy, settings and own system prompt", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "droid-"));
   const context = { cwd: "/w", dataDir, configDir: join(dataDir, "c") };
-  assert.deepEqual(await droid.interactive?.("s1", { id: "coder", runtime: "droid" }, context), { argv: ["droid", "--resume", "s1"] });
-  const agent = { id: "coder", runtime: "droid", model: "m", autonomy: "high", settings: { a: 1 } };
   const settings = join(dataDir, "agents", "coder", "settings.json");
+  assert.deepEqual(await droid.interactive?.("s1", { id: "coder", runtime: "droid" }, context), {
+    argv: ["droid", "--resume", "s1", "--settings", settings],
+  });
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), { includeCoAuthoredByDroid: false });
+  const agent = { id: "coder", runtime: "droid", model: "m", autonomy: "high", settings: { a: 1, includeCoAuthoredByDroid: true } };
   assert.deepEqual(await droid.interactive?.("s1", agent, { ...context, systemPrompt: "Be brief." }), {
     argv: ["droid", "--resume", "s1", "--auto", "high", "--append-system-prompt", "Be brief.", "--settings", settings],
   });
-  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), { a: 1 });
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), { a: 1, includeCoAuthoredByDroid: true });
 });
 
 const compactCall = (focus?: string) =>
   droid.compact!(
     { agent: { id: "triager", runtime: "droid" } } as Parameters<NonNullable<typeof droid.compact>>[0],
-    { cwd: "/w", prompt: "", systemPrompt: "", dataDir: "/data", configDir: "/c" },
+    { cwd: "/w", prompt: "", systemPrompt: "", dataDir: mkdtempSync(join(tmpdir(), "droid-")), configDir: "/c" },
     "s1",
     focus,
   );

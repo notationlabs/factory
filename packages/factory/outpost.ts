@@ -1,6 +1,7 @@
 export * from "./contracts/index.ts";
 export { single } from "./lib/collect.ts";
 export { bindingName } from "./lib/binding-name.ts";
+export { commitTrailerSchema } from "./lib/commit-trailer.ts";
 export { scopedName } from "./lib/scoped-name.ts";
 export {
   Container,

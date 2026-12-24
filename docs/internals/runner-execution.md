@@ -24,7 +24,13 @@ A run may wait in the queue for longer than its tokens last, since the router mi
 
 Before launching the agent CLI, `writeTokens` atomically writes each policy token to `/data/github/<policy>` with mode 0600 using a temporary file and rename.
 
-While the agent runs up to the 2-hour `RUN_TIMEOUT_MS` limit, a 30-minute timer posts `TokenTicket` requests to `/tokens` and rotates those token files before GitHub's 1-hour expiry.
+While the agent runs, up to the container's `runTimeout`, a 30-minute timer posts `TokenTicket` requests to `/tokens` and rotates those token files before GitHub's 1-hour expiry.
+
+## Commit trailers
+
+The runner writes a `git` wrapper to `/data/bin`, which is first on the agent's `PATH`, when the agent has a `commitTrailer` or its runtime's runner module does. The wrapper changes only `git commit`. It adds the agent's trailer with `--trailer`, and removes the runtime's own trailer from the command's arguments. It reads them from `FACTORY_COMMIT_TRAILER` and `FACTORY_REMOVED_TRAILER`. The runner's own git commands don't use the wrapper.
+
+If the container's git is older than 2.32, which has no `--trailer`, the run goes on without the agent's trailer and its reply says so.
 
 ## Account credentials
 
@@ -73,7 +79,7 @@ If the router answers a heartbeat with `lost`, or refuses a reply with 409, the 
 
 ## Stopping the agent
 
-The runner starts each command in its own process group. To stop the agent, it sends `SIGTERM` to the group, and `SIGKILL` 10 seconds later. This also stops the processes that the agent started, such as `tsc` or a dev server. The runner stops the agent when the run is lost, when it has run for 2 hours, or 30 seconds after the CLI writes its final result (`RESULT_GRACE_MS`). When it stops the agent at 2 hours, the run's error says that the run hit the time limit, not the CLI's exit code. The runner waits for the CLI's output to close, which a process that the agent started, such as a dev server, can keep open.
+The runner starts each command in its own process group. To stop the agent, it sends `SIGTERM` to the group, and `SIGKILL` 10 seconds later. This also stops the processes that the agent started, such as `tsc` or a dev server. The runner stops the agent when the run is lost, when it has run for the container's `runTimeout`, or 30 seconds after the CLI writes its final result (`RESULT_GRACE_MS`). When it stops the agent at that limit, the run's error says that the run hit the time limit, not the CLI's exit code. The runner waits for the CLI's output to close, which a process that the agent started, such as a dev server, can keep open.
 
 The final result is the reply if it isn't an error, whatever the CLI's exit code.
 

@@ -67,6 +67,9 @@ case "$prompt" in
     echo committed > committed.txt
     git add committed.txt
     git commit -q -m "local work"
+    git -c core.abbrev=7 commit -q --allow-empty -F - <<'END'
+piped work
+END
     echo draft > notes.txt
     rm README.md ;;
   *"wait for it"*) printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill | grep password= >> "${calls}" ;;
@@ -153,6 +156,17 @@ if [ "$1" = app-server ]; then
 fi
 cat > "${calls}.prompt"
 printf '%s\\n' "$(pwd)" "$(gh)" "$*" >> "${calls}"
+case "$(cat "${calls}.prompt")" in
+  *"commit it"*)
+    codex="Co-authored-by: Codex <noreply@openai.com>"
+    git commit -q --allow-empty -m "two arguments" -m "$codex"
+    git commit -q --allow-empty -m "one argument
+
+It's a body.
+
+$codex"
+    git commit -q --allow-empty -m "an option" --trailer "$codex" "--trailer=$codex" ;;
+esac
 test -z "$CODEX_AUTH_JSON"
 auth="$CODEX_HOME/auth.json"
 test "$(ls -l "$auth" | cut -c1-10)" = "-rw-------"
@@ -608,7 +622,7 @@ test("a Codex follow-up restores the dated transcript and resumes the same threa
   assert.ok(!existsSync(join(home, "auth.json")));
   await send("fix it");
   assert.equal((await nextReply()).text, "done");
-  assert.equal(lastCall()[2], 'exec --json --dangerously-bypass-approvals-and-sandbox -c forced_login_method="chatgpt" -c cli_auth_credentials_store="file" --model gpt-5 -c model_reasoning_effort="medium"');
+  assert.equal(lastCall()[2], 'exec --json --dangerously-bypass-approvals-and-sandbox -c allow_login_shell=false -c forced_login_method="chatgpt" -c cli_auth_credentials_store="file" --model gpt-5 -c model_reasoning_effort="medium"');
   assert.match(lastPrompt(), /You're running headless.*fix it/s);
   assert.ok(!existsSync(join(home, "auth.json")));
   rmSync(home, { recursive: true });
@@ -667,6 +681,26 @@ for (const { failures, notice, issue } of [
     assert.equal(authStore.get("credential").owner, undefined);
   });
 }
+
+test("each commit ends with the agent's commitTrailer, and has no trailer of the CLI's own", async () => {
+  const commitsOf = (issue: number, count: number) =>
+    sh(join(data, "worktrees", "acme-api", `issue-${issue}`), "log", `-${count}`, "--reverse", "--format=%B%x00").split("\0").map((body) => body.trim()).slice(0, count);
+  const send = async (issue: number, body: string, runtime: string, commitTrailer?: string) => {
+    const id = `github:acme/api#${issue}`;
+    const agent = { id: `committer-${issue}`, runtime, ...(commitTrailer && { commitTrailer }) };
+    await post(run({ id, message: say(id, body) }, { runtimes: [runtime], agent, worktree: { branch: `issue-${issue}` } }));
+    assert.equal((await nextReply()).text, "done");
+  };
+  const trailer = "Co-authored-by: Acme's Bot <bot@acme.com>";
+  await send(330, "edit the code", "claude", trailer);
+  assert.deepEqual(commitsOf(330, 2), [`local work\n\n${trailer}`, `piped work\n\n${trailer}`]);
+  authStore.clear();
+  await send(331, "commit it", "codex");
+  assert.deepEqual(commitsOf(331, 3), ["two arguments", "one argument\n\nIt's a body.", "an option"]);
+  authStore.clear();
+  await send(332, "commit it", "codex", trailer);
+  assert.deepEqual(commitsOf(332, 3), [`two arguments\n\n${trailer}`, `one argument\n\nIt's a body.\n\n${trailer}`, `an option\n\n${trailer}`]);
+});
 
 test("a refused account fails immediately without polling", async () => {
   authStore.clear();
@@ -829,7 +863,7 @@ test("a droid run invokes droid exec with the prompt on stdin, skipping permissi
   assert.equal(token, "push-token");
   assert.match(
     args!,
-    /^exec --output-format stream-json --skip-permissions-unsafe --model claude-opus-5-5 --reasoning-effort medium --append-system-prompt You're running headless, .* Be brief\.$/,
+    /^exec --output-format stream-json --skip-permissions-unsafe --model claude-opus-5-5 --reasoning-effort medium --append-system-prompt You're running headless, .* Be brief\. --settings \S*agents\/coder\/settings\.json$/,
   );
   assert.match(lastPrompt(), /^### Messages in thread\s+<message [^>]+>\s+droid it\s+<\/message>$/);
 });
@@ -1309,7 +1343,7 @@ test("after the container sleeps, a run restores its worktree and its conversati
   const worktree = join(data, "worktrees", "acme-api", "issue-9");
   assert.match(lastCall()[2]!, /--resume s-issue-9/);
   assert.equal(sh(worktree, "branch", "--show-current"), "issue-9");
-  assert.equal(sh(worktree, "log", "-1", "--format=%s"), "local work");
+  assert.equal(sh(worktree, "log", "-2", "--format=%B").replace(/\n+/g, "\n"), "piped work\nlocal work");
   assert.equal(readFileSync(join(worktree, "notes.txt"), "utf8"), "draft\n");
   assert.equal(sh(worktree, "status", "--porcelain"), "D README.md\n?? notes.txt");
   const transcript = join(data, "agents", "coder", ".claude", "projects", "-p-issue-9", "s-issue-9.jsonl");
@@ -1512,6 +1546,12 @@ test("a running run that the router marks lost stops its agent, saves its work, 
   assert.match(lastPrompt(), /### Messages in thread since last turn[^]*run forever[^]*carry on/);
 });
 
+test("a run that reaches its container's time limit is stopped, and its error gives the limit", async () => {
+  const id = "github:acme/api#66";
+  await post(run({ id, message: say(id, "run forever") }, { worktree: { branch: "issue-66" }, timeoutMs: 1000 }));
+  assert.match((await nextReply()).text, /ran for longer than 1 second, so Factory stopped it/);
+});
+
 test("a CLI that keeps running after its result is stopped, and its result is the reply", async () => {
   const id = "github:acme/api#65";
   await post(run({ id, message: say(id, "linger") }, { worktree: { branch: "issue-65" } }));
@@ -1697,6 +1737,8 @@ test("a resumed session holds its worktree: runs wait and post a notice once, an
     "claude-opus-5-5",
     "--system-prompt-snapshot",
     "off",
+    "--settings",
+    '{"attribution":{"commit":"","pr":""}}',
   ]);
   const transcript = join(configDir, "projects", "-p-issue-82", "s-issue-82.jsonl");
   assert.match(readFileSync(transcript, "utf8"), /go/);

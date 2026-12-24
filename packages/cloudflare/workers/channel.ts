@@ -1,31 +1,13 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type {
   BuildCheck,
-  ChannelContext,
   ConversationTrigger,
   Delivery,
   FactoryStatus,
   Operator,
 } from "@notation/factory/router";
 import { channel } from "factory:channel";
-import type { SecretsStoreSecret } from "./types.ts";
-
-type Env = Record<string, unknown>;
-
-// The secrets and values that the connection declared are bound under their
-// own names.
-const context = (env: Env): ChannelContext => ({
-  secret: async (name) => {
-    const binding = env[name] as SecretsStoreSecret | undefined;
-    if (!binding) throw new Error(`no secret bound as ${name}`);
-    return binding.get();
-  },
-  value: (name) => {
-    const value = env[name];
-    if (typeof value !== "string") throw new Error(`no value bound as ${name}`);
-    return value;
-  },
-});
+import { context, type Env } from "./context.ts";
 
 /** One connection's channel, which the router calls over its service binding. */
 export default class ChannelWorker extends WorkerEntrypoint<Env> {

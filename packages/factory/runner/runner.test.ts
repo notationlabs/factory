@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 import { type CredentialRequest, updateCredential } from "../../cloudflare/workers/credentials.ts";
 import type { ThreadMessage } from "../router/channel.ts";
 import type { Attach, AttachResult, Heartbeat, MessagesRequest, Relay, Run, TokenRequest } from "../router/run.ts";
@@ -30,6 +30,10 @@ const alive = (pid: number) => {
   }
 };
 
+// A shell function for the fake agents, which waits until the runner has posted the message $1 to the thread.
+const SHOWN = `shown() { until grep -qF "$1" "${calls}.shown" 2>/dev/null; do sleep 0.02; done; }
+`;
+
 // A fake Claude Code: it records how it was called, the prompt on its stdin
 // and the token that gh gets, and writes a transcript for a session named after its
 // working directory, and writes stream-json. It fails, edits the worktree,
@@ -38,7 +42,7 @@ const alive = (pid: number) => {
 // before its result, has the fake earlyoom stop it, keeps running after its result, stalls after it edits the worktree and reports its
 // session the first time, or writes to or empties /tmp, when the prompt says so.
 const FAKE_CLAUDE = `#!/bin/sh
-prompt="$(cat)"
+${SHOWN}prompt="$(cat)"
 case "$prompt" in
   *"wait for it"*) sleep 1 ;;
   *hang*) sleep 5 ;;
@@ -76,15 +80,15 @@ END
   *"talk to me"*)
     echo '{"type":"system","subtype":"init","model":"claude-opus-5-5"}'
     echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Looking."}]}}'
-    sleep 0.3
+    shown "Looking."
     echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"thinking","thinking":"hidden"}]}}'
     echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"thinking","thinking":"still hidden"}]}}'
-    sleep 0.3
+    shown "Thinking..."
     echo '{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[{"type":"text","text":"A subagent."}]}}'
     printf '%s\\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"npm test\\n  -- --watch=false","timeout":60000}}]}}'
     echo '{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/src/a.ts"}}]}}'
     echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Found it."}]}}'
-    sleep 0.3 ;;
+    shown "Found it." ;;
   *"stay quiet"*)
     echo '{"type":"system","subtype":"init","model":"claude-opus-5-5"}'
     echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Looking."}]}}'
@@ -197,7 +201,7 @@ echo '{"type":"turn.completed"}'
 // when the prompt says so. A subagent's text is nested in the task tool's
 // result, which is where the CLI puts it.
 const FAKE_CURSOR = `#!/bin/sh
-prompt="$(cat)"
+${SHOWN}prompt="$(cat)"
 printf '%s\\n' "$(pwd)" "$(gh)" "$(printf '%s' "$*" | tr '\\n' ' ')" >> "${calls}"
 printf '%s' "$prompt" > "${calls}.prompt"
 session="s-$(basename "$(pwd)")"
@@ -212,7 +216,7 @@ case "$prompt" in
   *talk*)
     echo '{"type":"system","subtype":"init","session_id":"'"$session"'","model":"Composer 2.5"}'
     echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Looking."}]},"model_call_id":"m1","timestamp_ms":1}'
-    sleep 0.3
+    shown "Looking."
     echo '{"type":"tool_call","subtype":"started","tool_call":{"shellToolCall":{"args":{"command":"ls -la"}}}}'
     echo '{"type":"tool_call","subtype":"completed","tool_call":{"shellToolCall":{"args":{"command":"ls -la"},"result":{}}}}'
     echo '{"type":"tool_call","subtype":"started","tool_call":{"function":{"name":"search","arguments":"{\\"q\\":1}"}}}'
@@ -221,9 +225,9 @@ case "$prompt" in
     sleep 0.15
     echo '{"type":"thinking","subtype":"delta","text":"still hidden"}'
     echo '{"type":"thinking","subtype":"completed"}'
-    sleep 0.3
+    shown "Thinking..."
     echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Found it."}]}}'
-    sleep 0.3 ;;
+    shown "Found it." ;;
 esac
 echo "{\\"type\\":\\"result\\",\\"subtype\\":\\"success\\",\\"is_error\\":false,\\"result\\":\\"done\\",\\"session_id\\":\\"$session\\"}"
 `;
@@ -232,7 +236,7 @@ echo "{\\"type\\":\\"result\\",\\"subtype\\":\\"success\\",\\"is_error\\":false,
 // stream-json events. It fails, or writes messages and reasoning before its
 // completion, when the prompt says so.
 const FAKE_DROID = `#!/bin/sh
-prompt="$(cat)"
+${SHOWN}prompt="$(cat)"
 printf '%s\\n' "$(pwd)" "$(gh)" "$(printf '%s' "$*" | tr '\\n' ' ')" >> "${calls}"
 printf '%s' "$prompt" > "${calls}.prompt"
 session="s-$(basename "$(pwd)")"
@@ -248,14 +252,14 @@ case "$prompt" in
     exit 1 ;;
   *"talk to me"*)
     echo '{"type":"message","role":"assistant","text":"Looking."}'
-    sleep 0.3
+    shown "Looking."
     echo '{"type":"reasoning","text":"The bug is in the parser."}'
-    sleep 0.3
+    shown "Thinking..."
     echo '{"type":"tool_call","toolName":"Task","parameters":{"subagent_type":"worker"}}'
     echo "{\\"type\\":\\"tool_call\\",\\"toolName\\":\\"Execute\\",\\"parameters\\":{\\"command\\":\\"echo $(printf '%0300d' 0)\\"}}"
     echo '{"type":"tool_result","toolId":"Task","value":"A subagent."}'
     echo '{"type":"message","role":"assistant","text":"Found it."}'
-    sleep 0.3 ;;
+    shown "Found it." ;;
 esac
 echo "{\\"type\\":\\"completion\\",\\"finalText\\":\\"done\\",\\"numTurns\\":1,\\"session_id\\":\\"$session\\"}"
 `;
@@ -329,9 +333,12 @@ const say = (conversation: string, body: string, over: Partial<ThreadMessage> = 
   return message.id;
 };
 
+/** How long a test waits for the runner before it fails. A busy machine can take many times longer than a quiet one. */
+const WAIT_MS = 90_000;
+
 const nextReply = () =>
   new Promise<Relay>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("no reply")), 20_000);
+    const timer = setTimeout(() => reject(new Error("no reply")), WAIT_MS);
     const check = () => {
       const reply = replies.shift();
       if (!reply) return void (waiting = check);
@@ -431,7 +438,8 @@ before(async () => {
         tokenRequests.push(body);
         const tokens = [{ policy: "code", repo: body.ticket.repo, token: freshToken }];
         if (!body.clone || oldRouter) return response.end(JSON.stringify(tokens));
-        return response.end(JSON.stringify({ tokens, cloneToken: `clone-${freshToken}` }));
+        const providerTokens = [{ policy: "publish", token: `npm-${freshToken}` }];
+        return response.end(JSON.stringify({ tokens, cloneToken: `clone-${freshToken}`, providerTokens }));
       }
       // Like the router, it names the message that each reply posted or replaced.
       const relay = JSON.parse(Buffer.concat(chunks).toString()) as Relay;
@@ -446,6 +454,7 @@ before(async () => {
         response.statusCode = 502;
         return response.end(JSON.stringify({ error: "GitHub failed with status 525" }));
       }
+      writeFileSync(`${calls}.shown`, relay.text ?? "");
       replies.push(relay);
       relays++;
       waiting?.();
@@ -461,6 +470,14 @@ after(() => {
   server?.close();
   // The runner may still write to its directories while it stops, which makes the removal fail.
   rmSync(root, { recursive: true, force: true, maxRetries: 10 });
+});
+
+// A test that fails may leave a run whose replies the next tests would take for their own.
+afterEach(async (t) => {
+  if ("passed" in t && t.passed) return;
+  await idle();
+  replies.length = 0;
+  waiting = undefined;
 });
 
 const serverUrl = () => `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -554,7 +571,7 @@ const post = (body: Run) =>
 
 /** Resolves once `check` is true. */
 const until = async (check: () => boolean) => {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + WAIT_MS;
   while (!check()) {
     if (Date.now() > deadline) throw new Error("timed out");
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -763,6 +780,8 @@ test("an outage at release preserves the reply and retries the refresh before th
   authStore.clear();
   accountRequests.length = 0;
   accountFailures.release = [503, 503, 503];
+  // A renewal would save the new login before the release does.
+  accountFailures.renew = Array(1000).fill(503);
   await sendAccountRun(307, "finish during outage");
   const reply = await nextReply();
   assert.match(reply.text, /^done\n\n> Factory couldn't finish saving the Codex login/);
@@ -771,6 +790,7 @@ test("an outage at release preserves the reply and retries the refresh before th
   assert.equal(releases.length, 3);
   const path = join(data, "agents", "assistant", ".codex", `auth.json.pending-${releases[0]!.lease}`);
   assert.equal(readFileSync(path, "utf8"), login("fresh"));
+  accountFailures.renew = [];
   accountRequests.length = 0;
   await sendAccountRun(307, "continue after outage");
   assert.equal((await nextReply()).text, "done");
@@ -809,13 +829,13 @@ test("a cursor agent's messages during a run share one comment, which its final 
   const body = run({ id: conversation, message: say(conversation, "talk to me") }, { runtimes: ["cursor"], agent });
   await post(body);
   const first = await nextReply();
-  assert.match(first.text, /^> Looking\.\n\n<sub>Composer 2\.5 working • 0:0\d<\/sub>$/);
+  assert.match(first.text, /^> Looking\.\n\n<sub>Composer 2\.5 working • \d+:\d\d<\/sub>$/);
   assert.equal(first.message, undefined);
   const thinking = await nextReply();
-  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>Composer 2\.5 working • 0:0\d<\/sub>$/);
+  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>Composer 2\.5 working • \d+:\d\d<\/sub>$/);
   assert.deepEqual(thinking.message, { id, signature: "msig" });
   const second = await nextReply();
-  assert.match(second.text, /^> Found it\.\n\n<sub>Composer 2\.5 working • 0:0\d<\/sub>$/);
+  assert.match(second.text, /^> Found it\.\n\n<sub>Composer 2\.5 working • \d+:\d\d<\/sub>$/);
   assert.deepEqual(second.message, { id, signature: "msig" });
   const final = await nextReply();
   assert.equal(final.text, "done");
@@ -890,12 +910,12 @@ test("a droid agent's messages during a run share one comment, which its final r
   const body = run({ id: conversation, message: say(conversation, "talk to me") }, { runtimes: ["droid"], agent });
   await post(body);
   const first = await nextReply();
-  assert.match(first.text, /^> Looking\.\n\n<sub>claude-sonnet-5-5 working • 0:0\d<\/sub>$/);
+  assert.match(first.text, /^> Looking\.\n\n<sub>claude-sonnet-5-5 working • \d+:\d\d<\/sub>$/);
   const thinking = await nextReply();
-  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>claude-sonnet-5-5 working • 0:0\d<\/sub>$/);
+  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>claude-sonnet-5-5 working • \d+:\d\d<\/sub>$/);
   assert.deepEqual(thinking.message, { id, signature: "msig" });
   const second = await nextReply();
-  assert.match(second.text, /^> Found it\.\n\n<sub>claude-sonnet-5-5 working • 0:0\d<\/sub>$/);
+  assert.match(second.text, /^> Found it\.\n\n<sub>claude-sonnet-5-5 working • \d+:\d\d<\/sub>$/);
   assert.deepEqual(second.message, { id, signature: "msig" });
   const final = await nextReply();
   assert.equal(final.text, "done");
@@ -944,7 +964,7 @@ test("agents in the same conversation and worktree keep their own sessions", asy
 
 /** Waits until the runner has no runs running or queued. */
 const idle = async () => {
-  for (let i = 0; i < 100; i++) {
+  for (const deadline = Date.now() + WAIT_MS; Date.now() < deadline; ) {
     const { active } = (await (await fetch(`http://127.0.0.1:${port}/status`)).json()) as { active: number };
     if (active === 0) return;
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1238,14 +1258,14 @@ test("the agent's messages during a run share one comment, which its final reply
   const body = run({ id: conversation, message: say(conversation, "talk to me") }, { worktree: { branch: "issue-5" } });
   await post(body);
   const first = await nextReply();
-  assert.match(first.text, /^> Looking\.\n\n<sub>claude-opus-5-5 working • 0:0\d<\/sub>$/);
+  assert.match(first.text, /^> Looking\.\n\n<sub>claude-opus-5-5 working • \d+:\d\d<\/sub>$/);
   assert.equal(first.message, undefined);
   // Each thought shows as "Thinking...", posted once.
   const thinking = await nextReply();
-  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>claude-opus-5-5 working • 0:0\d<\/sub>$/);
+  assert.match(thinking.text, /^> Thinking\.\.\.\n\n<sub>claude-opus-5-5 working • \d+:\d\d<\/sub>$/);
   assert.deepEqual(thinking.message, { id, signature: "msig" });
   const second = await nextReply();
-  assert.match(second.text, /^> Found it\.\n\n<sub>claude-opus-5-5 working • 0:0\d<\/sub>$/);
+  assert.match(second.text, /^> Found it\.\n\n<sub>claude-opus-5-5 working • \d+:\d\d<\/sub>$/);
   assert.deepEqual(second.message, { id, signature: "msig" });
   const final = await nextReply();
   assert.equal(final.text, "done");
@@ -1434,6 +1454,15 @@ test("during a long run, the runner refreshes the tokens that gh and git read", 
   const { ticket, signature } = tokenRequests[0]!;
   assert.deepEqual([ticket.repo, ticket.container, signature], ["acme/api", "dev", "token-sig"]);
   assert.equal(readFileSync(join(data, "github", "code"), "utf8"), "fresh-token");
+  assert.equal(readFileSync(join(data, "tokens", "publish"), "utf8"), "npm-fresh-token");
+});
+
+test("runs that refresh their tokens at the same time don't stop each other's writes", async () => {
+  const ids = Array.from({ length: 4 }, (_, i) => `github:acme/api#${900 + i}`);
+  await Promise.all(ids.map((id) => post(run({ id, message: say(id, "hello") }))));
+  const texts: string[] = [];
+  for (const _ of ids) texts.push((await nextReply()).text!);
+  assert.deepEqual(texts, ids.map(() => "done"));
 });
 
 test("before a run starts, the runner asks the router for new tokens and a new clone token", async () => {
@@ -1657,7 +1686,7 @@ const attach = (body: Partial<Attach> & { lease: string }) =>
 /** The next reply in the conversation `id`. Replies in other conversations stay for the tests that wait for them. */
 const nextReplyIn = (id: string) =>
   new Promise<Relay>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("no reply")), 20_000);
+    const timer = setTimeout(() => reject(new Error("no reply")), WAIT_MS);
     const check = () => {
       const index = replies.findIndex((r) => (r.ticket.thread as { conversation: string }).conversation === id);
       if (index < 0) return void (waiting = check);

@@ -18,6 +18,7 @@ export type {
   ThreadMessage,
   TokenProblem,
 } from "./channel.ts";
+export type { PolicyTokenRequest, RemoteTokenProvider, TokenProvider, TokenProviderModule } from "./token-provider.ts";
 export type {
   ContainerBuild,
   DeliveriesResult,

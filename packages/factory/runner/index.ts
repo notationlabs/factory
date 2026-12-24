@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -616,18 +616,28 @@ const writeFiles = async (
   }
 };
 
+/**
+ * Replaces the file at `path` whole, so a reader never sees half of it.
+ * Runs in different worktrees replace the same files at the same time, so
+ * each call has a temporary file of its own.
+ */
+const replaceFile = async (path: string, content: string, mode?: number) => {
+  const temporary = `${path}.${randomUUID()}.new`;
+  await writeFile(temporary, content, { mode });
+  await rename(temporary, path);
+};
+
 const TOKENS = join(DATA, "github");
+const PROVIDER_TOKENS = join(DATA, "tokens");
 
 /**
- * Writes each policy's token to `/data/github/<policy>`. Each file is
- * replaced whole, so a reader never sees half a token.
+ * Writes each code host policy's token to `/data/github/<policy>`, and each
+ * token provider's to `/data/tokens/<policy>`.
  */
-const writeTokens = async (tokens: Tokens) => {
-  await mkdir(TOKENS, { recursive: true, mode: 0o700 });
-  for (const { policy, token } of tokens) {
-    const path = join(TOKENS, slug(policy));
-    await writeFile(`${path}.new`, token, { mode: 0o600 });
-    await rename(`${path}.new`, path);
+const writeTokens = async ({ tokens, providerTokens = [] }: Pick<Run, "tokens" | "providerTokens">) => {
+  for (const [dir, minted] of [[TOKENS, tokens], [PROVIDER_TOKENS, providerTokens]] as const) {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    for (const { policy, token } of minted) await replaceFile(join(dir, slug(policy)), token, 0o600);
   }
 };
 
@@ -637,12 +647,9 @@ const tokenFile = (run: Pick<Run, "repo" | "tokens">) => {
   return found && join(TOKENS, slug(found.policy));
 };
 
-/**
- * Asks the router for new tokens, puts them in `run`, and writes them. With
- * `clone`, it also asks for a new clone token.
- */
-const refreshTokens = async (run: Run, clone = false) => {
-  const body: TokenRequest = { ticket: run.refresh.ticket, signature: run.refresh.signature, clone };
+/** Asks the router for new tokens and a new clone token, puts them in `run`, and writes the policies' tokens. */
+const refreshTokens = async (run: Run) => {
+  const body: TokenRequest = { ticket: run.refresh.ticket, signature: run.refresh.signature, clone: true };
   const response = await fetch(run.refresh.url, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -651,12 +658,8 @@ const refreshTokens = async (run: Run, clone = false) => {
   if (!response.ok) throw new Error(`The router refused new tokens with status ${response.status}: ${await response.text()}`);
   const result = (await response.json()) as Tokens | TokenResult;
   // A router older than the runner ignores `clone` and answers with the policy tokens alone.
-  if (Array.isArray(result)) run.tokens = result;
-  else {
-    run.tokens = result.tokens;
-    run.cloneToken = result.cloneToken;
-  }
-  await writeTokens(run.tokens);
+  Object.assign(run, Array.isArray(result) ? { tokens: result } : result);
+  await writeTokens(run);
 };
 
 /** The thread's messages that a session has seen: a hash of each one's body, by its id. */
@@ -714,8 +717,7 @@ const loadModule = async <T>(path: string): Promise<T> => {
   const file = join(DATA, "modules", `${createHash("sha256").update(source).digest("hex").slice(0, 16)}.ts`);
   if (!existsSync(file)) {
     await mkdir(dirname(file), { recursive: true });
-    await writeFile(`${file}.new`, source);
-    await rename(`${file}.new`, file);
+    await replaceFile(file, source);
   }
   return ((await import(pathToFileURL(file).href)) as { default: T }).default;
 };
@@ -1592,7 +1594,7 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
   const seen = compact ? { ...session?.seen, ...hashes(messages.filter((m) => m.id === run.conversation.message)) } : hashes(messages);
   // The router minted the run's tokens when it dispatched the run, and they
   // may have expired while the run waited in the queue.
-  await refreshTokens(run, true).catch((error) => log({ run: run.id, state: "token refresh failed", error: message(error) }));
+  await refreshTokens(run).catch((error) => log({ run: run.id, state: "token refresh failed", error: message(error) }));
   const repo = await fetchRepo(run, await loadCodeHost());
   await checkout(run, repo, worktree, notes);
   let sessionId = session?.id;
@@ -1606,7 +1608,7 @@ const perform = async (run: Run, notes: string[], report: RunReport, progress: P
       prefix: `~/${adapter.configDir}/`,
       moved: adapter.configEnv ? (adapter.homeFiles ?? []) : [],
     });
-    await writeTokens(run.tokens);
+    await writeTokens(run);
     const refreshing = setInterval(
       () =>
         refreshTokens(run).catch((error) => {
@@ -1923,8 +1925,7 @@ const writeLeaseScript = async (lease: string, cwd: string, command: string[] | 
       : [`if command -v bash >/dev/null 2>&1; then exec bash; fi`, `exec sh`]),
   ];
   await mkdir(LEASE_SCRIPTS, { recursive: true, mode: 0o700 });
-  await writeFile(`${script}.new`, `${lines.join("\n")}\n`, { mode: 0o700 });
-  await rename(`${script}.new`, script);
+  await replaceFile(script, `${lines.join("\n")}\n`, 0o700);
   return script;
 };
 
@@ -1980,8 +1981,7 @@ const writeEnvFile = async (env: Record<string, string | undefined>) => {
     value !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? [`export ${name}=${shellQuote(value)}\n`] : [],
   );
   await mkdir(dirname(ENV_FILE), { recursive: true, mode: 0o700 });
-  await writeFile(`${ENV_FILE}.new`, lines.join(""), { mode: 0o600 });
-  await rename(`${ENV_FILE}.new`, ENV_FILE);
+  await replaceFile(ENV_FILE, lines.join(""), 0o600);
 };
 
 /**
@@ -2042,7 +2042,7 @@ const release = async (id: string, reason: string) => {
 const attach = async (body: Attach): Promise<AttachResult> => {
   const existing = leases.get(body.lease);
   if (existing) {
-    await writeTokens(body.tokens);
+    await writeTokens(body);
     renew(body.lease, existing, body.ms);
     return existing.answer;
   }
@@ -2077,7 +2077,7 @@ const attach = async (body: Attach): Promise<AttachResult> => {
   try {
     const notes: string[] = [];
     const worktree = worktreeOf(place);
-    await writeTokens(body.tokens);
+    await writeTokens(body);
     const repo = await fetchRepo(body, await loadCodeHost());
     await checkout(place, repo, worktree, notes);
     const owner = session && { conversation: place.conversation, agent: session.agent };

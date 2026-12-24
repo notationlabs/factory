@@ -8,6 +8,7 @@ import {
   outpostKey,
   type RemoteChannel,
   type RemoteDeployer,
+  type RemoteTokenProvider,
   type RepoDeploy,
   type RouterConfig,
   type RouterStore,
@@ -152,6 +153,7 @@ export const routerStore = async (env: RouterEnv, background?: (task: Promise<un
   config: ((await env.FACTORY_KV.get("config", "json")) ?? {}) as Partial<RouterConfig>,
   // Each channel is a Worker that the router binds as a service.
   channel: (binding) => env[binding] as RemoteChannel | undefined,
+  tokenProvider: (binding) => env[binding] as RemoteTokenProvider | undefined,
   outpost: async (repo) =>
     ((await env.FACTORY_KV.get(outpostKey(repo), "json")) ?? undefined) as OutpostConfig | undefined,
   deployer: env.FACTORY_DEPLOYER,

@@ -109,8 +109,11 @@ export type TokenRequest = { ticket: TokenTicket; signature: string; clone?: boo
 /** A token for each of a container's code host policies. */
 export type Tokens = { policy: string; repo: string; token: string }[];
 
+/** A token for each of a container's policies whose provider is one of the hub's token providers. */
+export type ProviderTokens = { policy: string; token: string }[];
+
 /** The policy tokens, with a read-only token for cloning the repo. */
-export type TokenResult = { tokens: Tokens; cloneToken: string };
+export type TokenResult = { tokens: Tokens; cloneToken: string; providerTokens?: ProviderTokens };
 
 /** A container image's build, as the deployer reports it. `ref` is the code host's commit that the build's source was read at. `expires` is in ms since the epoch. */
 export type BuildReport = {
@@ -169,6 +172,8 @@ export type Run = {
   cloneToken: string;
   /** A token for each of the container's code host policies. */
   tokens: Tokens;
+  /** Left out if the container has no policies of the hub's token providers. */
+  providerTokens?: ProviderTokens;
   /** The runner posts a `TokenRequest` with this ticket and signature to `url` for new tokens, before the old ones expire. */
   refresh: { url: string; ticket: TokenTicket; signature: string };
   /**
@@ -288,6 +293,7 @@ export type Attach = {
   files: ContainerEntry["files"];
   cloneToken: string;
   tokens: Tokens;
+  providerTokens?: ProviderTokens;
   env: Record<string, string>;
   session?: { conversation: string; agent: { id: string } & AgentEntry; runtimeSession: string };
 };

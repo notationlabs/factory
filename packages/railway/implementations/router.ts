@@ -6,6 +6,7 @@ import {
   type RandomKeyInstance,
   type Router as RouterContract,
   type RouterChannelOptions,
+  type RouterTokenProviderOptions,
   scopedName,
   type VaultSecret,
 } from "@notation/factory";
@@ -74,6 +75,12 @@ export class Router extends ResourceGroup implements RouterContract {
   channel({ connection }: RouterChannelOptions): void {
     throw new Error(
       `The Railway router ${this.id} can't run the channel of ${connection} yet: its service has no router code.`,
+    );
+  }
+
+  tokenProvider({ provider }: RouterTokenProviderOptions): void {
+    throw new Error(
+      `The Railway router ${this.id} can't run the token provider ${provider} yet: its service has no router code.`,
     );
   }
 }

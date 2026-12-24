@@ -141,8 +141,8 @@ const prepare = async (store: RouterStore, repo: string, container: string) => {
   const entry = outpost.containers[container];
   if (!entry) return json(404, { error: `The outpost of ${repo} has no container ${container}.` });
   try {
-    const { tokens, cloneToken } = await mintTokens(store, outpost, repo, container);
-    return { shell, outpost, grant: { runtimes: entry.runtimes, files: entry.files ?? {}, tokens, cloneToken } };
+    const minted = await mintTokens(store, outpost, repo, container);
+    return { shell, outpost, grant: { runtimes: entry.runtimes, files: entry.files ?? {}, ...minted } };
   } catch (error) {
     return json(502, { error: message(error) });
   }

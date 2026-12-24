@@ -10,6 +10,7 @@ import {
   RouterSync,
   type Router as RouterContract,
   type RouterChannelOptions,
+  type RouterTokenProviderOptions,
   scopedName,
   type VaultSecret,
 } from "@notation/factory";
@@ -51,7 +52,7 @@ const workerId = (...parts: string[]) =>
  * bucket, and the KV entry its config is contributed to. It generates the
  * root key and the sync key, and keeps both in the vault's store. Each
  * connection's channel is a Worker of its own, which the router binds as a
- * service, and so is each hub service. The router's `ServiceGateway`
+ * service, and so is each token provider and hub service. The router's `ServiceGateway`
  * entrypoint forwards outposts' requests to the hub's services.
  */
 export class Router extends ResourceGroup implements RouterContract {
@@ -174,22 +175,44 @@ export class Router extends ResourceGroup implements RouterContract {
   channel({ connection, module, secrets = {}, values = {} }: RouterChannelOptions) {
     const provider = connection.split("/")[0]!;
     const code = this.#channelBundle(provider, module);
+    const name = `CHANNEL_${bindingName(connection)}`;
+    this.#privateWorker(name, workerId(this.id, connection), code, secrets, values);
+    this.store.contribute({ connections: { [connection]: { channel: name } } });
+  }
+
+  /** Runs the token provider as a Worker with no URL, which the router binds as `TOKENS_<provider>`. */
+  tokenProvider({ provider, module, secrets = {}, values = {} }: RouterTokenProviderOptions) {
+    const id = workerId(this.id, "tokens", provider);
+    const code = workerBundle(id, "token-provider", {
+      "factory:token-provider": `export { tokenProvider } from ${JSON.stringify(module)};`,
+    });
+    const binding = `TOKENS_${bindingName(provider)}`;
+    this.#privateWorker(binding, id, code, secrets, values);
+    this.store.contribute({ tokenProviders: { [provider]: { binding } } });
+  }
+
+  /** Declares a Worker with no URL that has `secrets` and `values` bound under their own names, and binds it to the router as `binding`. */
+  #privateWorker(
+    binding: string,
+    id: string,
+    code: ReturnType<typeof workerBundle>,
+    secrets: Record<string, VaultSecret>,
+    values: NonNullable<RouterChannelOptions["values"]>,
+  ) {
     const bindings: Bindings = { ...values };
     for (const [name, secret] of Object.entries(secrets)) {
       assertCloudflareSecret(secret);
       bindings[name] = secret.secret;
     }
-    const channel = worker({
-      id: workerId(this.id, connection),
+    const declared = worker({
+      id,
       compatibilityDate: COMPATIBILITY_DATE,
       code,
       url: false,
       observability: { enabled: true },
       bindings: () => bindings,
     });
-    const name = `CHANNEL_${bindingName(connection)}`;
-    addBindings(this.worker, { [name]: channel });
-    this.store.contribute({ connections: { [connection]: { channel: name } } });
+    addBindings(this.worker, { [binding]: declared });
   }
 
   /**

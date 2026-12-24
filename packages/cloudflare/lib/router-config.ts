@@ -10,10 +10,14 @@ const connectionEntry = v.object({
   channel: v.optional(v.string()),
 });
 
+const repoPatterns = v.array(v.object({ owner: v.string(), repo: v.optional(v.string()) }));
+
+const tokenProviderEntry = v.object({ binding: v.string(), allowedRepos: repoPatterns });
+
 const codeHostEntry = v.object({
   provider: v.string(),
   connection: v.string(),
-  allow: v.array(v.object({ owner: v.string(), repo: v.optional(v.string()) })),
+  allow: repoPatterns,
 });
 
 // The fields other than `provider` are the provider's own, such as GitHub's users.
@@ -24,4 +28,5 @@ export const RouterConfigSchema = v.object({
   connections: v.optional(v.record(v.string(), connectionEntry)),
   codeHost: v.optional(codeHostEntry),
   operators: v.optional(operatorsEntry),
+  tokenProviders: v.optional(v.record(v.string(), tokenProviderEntry)),
 });

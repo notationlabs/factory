@@ -109,6 +109,7 @@ type ShellRequest = Omit<Instance, "running"> & {
   files: Record<string, string | Record<string, unknown>>;
   cloneToken: string;
   tokens: { policy: string; repo: string; token: string }[];
+  providerTokens?: { policy: string; token: string }[];
 };
 
 type ShellAccess = {

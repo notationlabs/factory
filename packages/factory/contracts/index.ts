@@ -40,6 +40,8 @@ export {
   type RoleEntry,
   type Router,
   type RouterChannelOptions,
+  type RouterTokenProviderOptions,
+  type TokenProviderEntry,
   type RouterConfig,
   type RouterConfigContribution,
   type RouterConfigStore,

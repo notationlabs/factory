@@ -10,11 +10,12 @@ import { listInstances, type OutpostAccess, openShell, releaseShell, remoteComma
 
 const access: OutpostAccess = { accountId: "acct", worker: "hub-outpost-abc", url: "https://hub-outpost-abc.acme.workers.dev", rootKey: "root" };
 
-const grant: Pick<ShellRequest, "runtimes" | "files" | "cloneToken" | "tokens"> = {
+const grant: Pick<ShellRequest, "runtimes" | "files" | "cloneToken" | "tokens" | "providerTokens"> = {
   runtimes: ["claude"],
   files: {},
   cloneToken: "clone",
   tokens: [{ policy: "code", repo: "acme/api", token: "push" }],
+  providerTokens: [{ policy: "publish", token: "npm" }],
 };
 
 /** `openShell`'s answer, which these tests expect to connect. */
@@ -72,7 +73,7 @@ test("a shell wakes the instance through its outpost Worker, and connects with s
     container: "dev",
     lease: shell.lease,
     runtimes: ["claude"],
-    attach: { repo: "acme/api", files: {}, cloneToken: "clone", tokens: grant.tokens },
+    attach: { repo: "acme/api", files: {}, cloneToken: "clone", tokens: grant.tokens, providerTokens: grant.providerTokens },
   });
   assert.match(shell.argv[2] ?? "", /^ProxyCommand=sh -c '.*' %h$/);
   assert.deepEqual([...shell.argv.slice(0, 2), ...shell.argv.slice(3, -1)], [

@@ -66,6 +66,8 @@ export const infraStatus = async ({ hub }: { hub?: string } = {}) => {
     const from = status.ref ? ` from ${short(status.ref)}` : "";
     console.log(`${repo}: ${status.state}${from} at ${status.at}`);
     if (status.error) console.log(`  ${status.error.split("\n").join("\n  ")}`);
+    if (status.fix) console.log(`  Fix it on ${status.fix}`);
+    for (const warning of status.warnings ?? []) console.log(`  Warning: ${warning}`);
     for (const [container, build] of Object.entries(builds)) {
       console.log(`  ${container}: build ${build.state} at ${short(build.ref)}${build.url ? ` ${build.url}` : ""}`);
     }

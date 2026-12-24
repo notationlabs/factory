@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { OutpostConfig } from "../contracts/outpost.ts";
-import type { Delivery, Received, RemoteChannel } from "./channel.ts";
+import type { Delivery, FactoryStatus, Received, RemoteChannel, TokenProblem } from "./channel.ts";
 import {
   BUILD_POLL_MS,
   BUILD_WAIT_MS,
@@ -54,6 +54,7 @@ const fake = (
   reply: async () => undefined,
   remove: async () => {},
   token: async (repo, permissions) => `token:${repo}:${JSON.stringify(permissions)}`,
+  checkToken: async () => undefined,
   repos: async () => [],
   signInUrl: async (state, redirect) => `https://sign-in.test/?state=${encodeURIComponent(state)}${redirect ? `&redirect=${redirect}` : ""}`,
   // A code of `code-<login>-<id>` signs in as that user.
@@ -1743,6 +1744,70 @@ test("a source change goes to the store's queue, where it has one", async () => 
   await call({ ...sourceStore(sourceChannel(changes, calls), calls), queueDeploys: async (queue) => void queued.push(queue) });
   assert.deepEqual(queued, [changes]);
   assert.deepEqual(calls, []);
+});
+
+const checkedOutpost: OutpostConfig = {
+  channels: {
+    here: { provider: "fake", connection: "main", scope: "acme/api" },
+    docs: { provider: "fake", connection: "main", scope: "acme/docs" },
+    gone: { provider: "fake", connection: "gone", scope: "acme/api" },
+  },
+  containers: { dev: { runtimes: [], policies: ["code"], files: {} } },
+  policies: {
+    code: { provider: "fake", repo: "acme/docs", permissions: { contents: "write" } },
+    unlisted: { provider: "fake", permissions: { checks: "write" } },
+  },
+  agents: {},
+  triggers: Object.fromEntries(
+    ["here", "docs", "gone"].map((channel) => [`on-${channel}`, { channel, event: "post", match: {}, agent: "a", container: "dev" }]),
+  ),
+};
+
+/** A store whose deployer evaluates every config to `checkedOutpost`, and the statuses it writes. */
+const checkedStore = (problem: TokenProblem | undefined, calls: string[]) => {
+  const channel = sourceChannel([{ repo: "acme/api", ref: "abc" }], calls);
+  const statuses: FactoryStatus[] = [];
+  channel.read = async () => ({ ref: "abc", files: { "infra.ts": "" } });
+  channel.writeStatus = async (_repo, status) => void statuses.push(status);
+  channel.checkToken = async (repo, permissions) => (calls.push(`check ${repo} ${JSON.stringify(permissions)}`), problem);
+  const s = sourceStore(channel, calls);
+  s.deployer!.evaluate = async () => checkedOutpost;
+  return { s, statuses };
+};
+
+test("a deploy warns about triggers that can never run, and checks the policies that containers list", async () => {
+  const calls: string[] = [];
+  const { s, statuses } = checkedStore(undefined, calls);
+  await redeployRepo({ repo: "acme/api", ref: "abc" }, s);
+  assert.deepEqual(calls, ['check acme/docs {"contents":"write"}', "deploy acme/api abc"]);
+  assert.equal(statuses[0]!.state, "deployed");
+  assert.deepEqual(statuses[0]!.warnings, [
+    "The trigger on-docs can never run, since its channel docs is for acme/docs, and acme/api's outpost only gets acme/api's events.",
+    "The trigger on-gone can never run, since the hub has no fake connection named gone.",
+  ]);
+});
+
+test("a policy that can't get a token fails the deploy and keeps the stored outpost, and the queue retries if a page fixes it", async () => {
+  const calls: string[] = [];
+  const { s, statuses } = checkedStore({ error: "Not installed.", fix: "https://fix.test" }, calls);
+  await assert.rejects(redeployRepo({ repo: "acme/api", ref: "abc" }, s), /Not installed/);
+  assert.ok(!calls.some((c) => c.startsWith("deploy")));
+  const { at, ...status } = statuses[0]!;
+  assert.deepEqual(status, { state: "failed", ref: "abc", error: "The policy code can't get a token. Not installed.", fix: "https://fix.test" });
+
+  const unfixable = checkedStore({ error: "Not granted." }, []);
+  await redeployRepo({ repo: "acme/api", ref: "abc" }, unfixable.s);
+  assert.equal(unfixable.statuses[0]!.state, "failed");
+});
+
+test("a config that doesn't evaluate is left to the deploy, which gives its error", async () => {
+  const calls: string[] = [];
+  const { s } = checkedStore(undefined, calls);
+  s.deployer!.evaluate = async () => {
+    throw new Error("syntax error");
+  };
+  await redeployRepo({ repo: "acme/api", ref: "abc" }, s);
+  assert.deepEqual(calls, ["deploy acme/api abc"]);
 });
 
 test("a deploy that throws shows its error on the repo, and redeployRepo throws it so that the queue retries", async () => {

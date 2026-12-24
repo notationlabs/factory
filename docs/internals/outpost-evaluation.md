@@ -41,6 +41,8 @@ Because `OutpostGroup` records resources as side effects when `.factory/infra.ts
 
 On deploy, the deployer invokes `collectOutpost` in `packages/factory/deployer/collect.ts`, defaults any unset channel `scope` to the repository name, and persists the config and raw source to KV only after container build scheduling succeeds.
 
+Before that, the router calls the deployer's `evaluate`, and passes the config to `checkOutpost` in `packages/factory/router/check.ts`. It warns about triggers that can never run, and asks the code host's `checkToken` about each policy that a container lists. If a policy has a problem, the router doesn't call `deploy`, so the stored config stays as it was. If a person can fix the problem on a web page, the deploy counts as one to retry. GitHub's `installation.new_permissions_accepted` event also starts a deploy of each of the installation's repositories.
+
 Deleting `.factory/infra.ts` triggers `deleteOutpost` to remove the repository's outpost. If an edit fails evaluation, the previous valid outpost stays active and `FACTORY_STATUS` records a failed check.
 
 ## Runtime `worktree` callbacks

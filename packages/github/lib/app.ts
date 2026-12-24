@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { OPERATOR_CALLBACK_URL } from "../router/operators.ts";
+import { type AppGrants, type AppNeeds, lacks } from "./needs.ts";
 import type { GithubEvent, Permissions } from "./permissions.ts";
 
 export { OPERATOR_CALLBACK_URL };
@@ -220,19 +221,11 @@ const APP_CHANGE_TIMEOUT_MS = 15 * 60 * 1000;
 
 const APP_CHANGE_POLL_MS = 5000;
 
-/** The requested permissions and events that the App doesn't have yet. */
-const missingFromApp = async (slug: string, change: { events?: GithubEvent[]; permissions?: Permissions }) => {
-  const app = await github<{ permissions: Record<string, string>; events: string[] }>(
-    "GET",
-    `/apps/${encodeURIComponent(slug)}`,
-    await ghToken(),
-  );
-  const permissions = Object.entries(change.permissions ?? {}).filter(
-    ([name, level]) => app.permissions[name] !== "write" && app.permissions[name] !== level,
-  );
-  const events = (change.events ?? []).filter((event) => !app.events.includes(event));
-  return { permissions, events };
-};
+/** The App's permissions and events. The lookup needs your gh login or GH_TOKEN if the App is private. */
+export const appGrants = async (slug: string) => github<AppGrants>("GET", `/apps/${encodeURIComponent(slug)}`, await ghToken());
+
+/** The permissions and events of `needs` that the App doesn't have. */
+const missingFromApp = async (slug: string, needs: Partial<AppNeeds>) => lacks(await appGrants(slug), needs);
 
 /**
  * GitHub has no API for an App's events and permissions, so you change them

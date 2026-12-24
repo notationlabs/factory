@@ -77,6 +77,7 @@ import {
   verifyTicket,
   verifyTokenTicket,
 } from "./run.ts";
+import { checkOutpost, type OutpostCheck } from "./check.ts";
 import { containerRoutes, sessionPage } from "./containers.ts";
 import { replyFooter } from "./footer.ts";
 import {
@@ -125,6 +126,8 @@ export type RouterStore = {
 export type RemoteDeployer = {
   /** Evaluates the repo's `.factory/` files and stores its outpost config. Resolves to the status to show on the repo. */
   deploy(repo: string, source: SourceFiles): Promise<FactoryStatus>;
+  /** Evaluates the repo's `.factory/` files, by their path in it, and resolves to the outpost config. Throws the config's error. Without it, the router deploys a config that it hasn't checked. */
+  evaluate?(repo: string, files: Record<string, string>): Promise<OutpostConfig>;
   /** Removes the repo's outpost config. */
   remove(repo: string): Promise<void>;
   /** Calls the worktree function of the repo's trigger with `payload`, in the isolate that evaluates configs. */
@@ -917,15 +920,17 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * Deploys one repo's outpost again:
  * 1. A repo that the hub can no longer read, or that the code host doesn't
  *    allow, loses its outpost.
- * 2. Otherwise the channel reads `.factory/`, and the deployer evaluates and
- *    stores it.
+ * 2. Otherwise the channel reads `.factory/`, `check` checks it, and the
+ *    deployer evaluates and stores it. A config that fails the check isn't
+ *    stored, so the outpost stays as it was.
  * 3. The channel shows the outcome on the repo, and a queued check on the
  *    commit for each container whose image started building. The deployer
  *    reports each build's progress to `/builds`.
  * 4. After a deploy that succeeds, the log drops the builds of containers
  *    that the outpost no longer has.
- * If reading `.factory/` or deploying it throws, this shows the error on the
- * repo and then throws it, so that the caller can retry.
+ * If reading `.factory/` or deploying it throws, or the check finds a problem
+ * that a person can fix on a web page, this shows the error on the repo and
+ * then throws it, so that the caller can retry.
  */
 const redeploy = async (
   change: SourceChange,
@@ -952,7 +957,13 @@ const redeploy = async (
     try {
       const files = await channel.read(repo, FACTORY_DIR, ref);
       ref = files.ref;
-      status = await deployer.deploy(repo, files);
+      const { problem, warnings } = await check(repo, files, channel, deployer, store);
+      if (problem) {
+        status = { state: "failed", ref, ...problem, at: at() };
+        if (problem.fix) failure = { error: new Error(problem.error) };
+      } else {
+        status = { ...(await deployer.deploy(repo, files)), ...(warnings.length && { warnings }) };
+      }
     } catch (error) {
       failure = { error };
       status = { state: "failed", ref, error: message(error), at: at() };
@@ -971,6 +982,25 @@ const redeploy = async (
   }
   console.log(JSON.stringify({ repo, ...status }));
   if (failure) throw failure.error;
+};
+
+/** Checks the config in `files` with `checkOutpost`. A config that doesn't evaluate passes, since the deploy then fails with its error. */
+const check = async (
+  repo: string,
+  { files }: SourceFiles,
+  channel: RemoteChannel,
+  deployer: RemoteDeployer,
+  store: RouterStore,
+): Promise<OutpostCheck> => {
+  const { codeHost, connections = {} } = store.config;
+  if (!deployer.evaluate || !codeHost || !("infra.ts" in files)) return { warnings: [] };
+  let outpost: OutpostConfig;
+  try {
+    outpost = await deployer.evaluate(repo, files);
+  } catch {
+    return { warnings: [] };
+  }
+  return checkOutpost(repo, outpost, { connections: Object.keys(connections), codeHost: { provider: codeHost.provider, channel } });
 };
 
 /** Deploys the outposts of the repos a delivery changed. Only the code host's connection reads repos. */

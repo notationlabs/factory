@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
-import { comment, commentText, forgetTokens, githubRetry, isTeamMember, readDir, sharedRepoToken, sourceChanges } from "./repos.ts";
+import { comment, commentText, forgetTokens, githubRetry, isTeamMember, readDir, sharedRepoToken, sourceChanges, tokenProblem } from "./repos.ts";
 
 githubRetry.delays = [0, 0];
 
@@ -28,7 +28,10 @@ test("an install adds its repos, and an uninstall removes them", () => {
     { repo: "acme/api", removed: true },
     { repo: "acme/web", removed: true },
   ]);
-  assert.equal(sourceChanges("installation", { action: "new_permissions_accepted", repositories }), undefined);
+  assert.deepEqual(sourceChanges("installation", { action: "new_permissions_accepted", repositories }), [
+    { repo: "acme/api" },
+    { repo: "acme/web" },
+  ]);
 });
 
 test("repos added to and removed from an install change", () => {
@@ -94,6 +97,41 @@ const testKey = () =>
     privateKeyEncoding: { type: "pkcs8", format: "pem" },
     publicKeyEncoding: { type: "spki", format: "pem" },
   }).privateKey;
+
+test("a token's problem names the page that fixes it, unless only the hub's config can", async () => {
+  const privateKey = testKey();
+  const realFetch = globalThis.fetch;
+  const page = "https://github.com/organizations/acme/settings/installations/7";
+  const problem = async (installation: object | undefined, held: object = { checks: "write" }) => {
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const { pathname } = new URL(String(input instanceof Request ? input.url : input));
+      if (pathname === "/app") return Response.json({ slug: "factory", permissions: held });
+      if (installation && pathname === "/repos/acme/api/installation") return Response.json({ html_url: page, ...installation });
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+    return tokenProblem({ appId: "123", privateKey }, "acme/api", { checks: "read" });
+  };
+  try {
+    assert.equal(await problem({ permissions: { checks: "write" } }), undefined);
+    assert.deepEqual(await problem(undefined), {
+      error: "The GitHub App factory isn't installed on acme/api.",
+      fix: "https://github.com/apps/factory/installations/new",
+    });
+    assert.deepEqual(await problem({ permissions: { checks: "read" }, suspended_at: "2026-01-01" }), {
+      error: "The GitHub App's installation on acme/api is suspended.",
+      fix: page,
+    });
+    assert.deepEqual(await problem({ permissions: {} }), {
+      error: "The GitHub App factory's installation on acme/api hasn't accepted checks: read.",
+      fix: page,
+    });
+    const unset = await problem({ permissions: {} }, {});
+    assert.match(unset!.error, /doesn't have checks: read\. .*github\.Connection/);
+    assert.equal(unset!.fix, undefined);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
 
 /**
  * Runs `body` with a GitHub whose token mints answer `mint`, and counts the

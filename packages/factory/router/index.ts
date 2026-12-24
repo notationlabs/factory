@@ -16,6 +16,7 @@ export type {
   SourceChange,
   SourceFiles,
   ThreadMessage,
+  TokenProblem,
 } from "./channel.ts";
 export type {
   ContainerBuild,

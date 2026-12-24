@@ -46,6 +46,7 @@ Export `channel(ctx: ChannelContext): Channel<E>` from a dedicated module path r
 | `writeStatus` | Code hosts; updates `FACTORY_STATUS` on the repository |
 | `writeCheck` | Code hosts; creates or updates a named commit check |
 | `token` | Code hosts; mints a short-lived scoped repository token |
+| `checkToken` | Code hosts, optional; answers why `token` can't mint a token for a repository and permissions, as `{ error, fix? }`, or `undefined` if it can. `fix` is the web page where a person can fix it. Without it, a deploy doesn't check its policies |
 | `repos` | Code hosts; lists repositories readable by the hub |
 | `signInUrl` | Sign-in; builds the OAuth URL. It returns to `redirect` if given, otherwise to the CLI's callback |
 | `signIn` | Sign-in; exchanges the callback code for an `Operator` identity. Pass the same `redirect` |

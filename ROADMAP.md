@@ -4,6 +4,7 @@ A temporary list of the work that's left. Delete it once the list is empty, or o
 
 ## Done
 
+- [x] **Railway infra resources.** `packages/railway` creates the project, project token, services, volumes, domains and sealed variables through Railway's API. They live in this repo until Notation has them. They are tested against a fake of the API, and not yet on a Railway account.
 - [x] **`factory repo uninstall` removes a repo from its hub.** It opens the page where the hub's GitHub App is removed from the repo, waits for the hub to delete the outpost, and deletes the repo's `FACTORY_STATUS`.
 - [x] **`factory infra down` asks first.** It lists what it deletes and what it leaves in place, and asks you to type `yes`. It opens the pages where you delete the hub's GitHub App and its builds token. `--dry-run` only prints the lists, and `--yes` skips the question.
 - [x] **The packages are published as JavaScript with type declarations.** `pnpm build` compiles them, then packs them and loads the example hub from the packed copies with Node. So a hub's tests can import Factory with `node --test`, and the `factory` CLI and the Notation that it runs no longer need Bun.
@@ -49,11 +50,10 @@ These items have to be done before Factory's agents work on `notationlabs/factor
 
 In priority order.
 
-- [ ] **Railway services:** run hub services on Railway. Each container reaches each service at `http://<name>.factory`, with `x-factory-repo` and `x-factory-container` set by the hub and any `x-factory-*` header from the container dropped. Today only `cloudflare.Service` does this. See [Services](docs/authoring/services.md).
+- [ ] **Railway services:** run hub services on Railway. Each container reaches each service at `http://<name>.factory`, with `x-factory-repo` and `x-factory-container` set by the hub and any `x-factory-*` header from the container dropped. Today only `cloudflare.Service` does this. See [Services](docs/authoring/services.md). It needs a Railway hub that runs, and the router and deployer have no code for Railway yet.
 
 ## Depends on Notation features
 
-- [ ] **Railway:** Create infra resources.
 - [ ] **Deployer:** Once Notation has queues, watch builds through a queue of Workers Builds events instead of the `OutpostDeployment` alarm. Events carry the build's uuid and arrive within seconds, so the deployer no longer polls or matches commit hashes. The deployer subscribes each outpost Worker when it creates it, and maps each Artifacts commit to its repo, commit and container in KV. A build that never starts still needs a timeout.
 
 ## Dropped

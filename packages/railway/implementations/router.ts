@@ -17,14 +17,14 @@ import {
 } from "../resources/router-config.ts";
 import { Service, type ServiceInstance } from "../resources/service.ts";
 import { bindSecret } from "./bind-secrets.ts";
-import type { RailwaySecret, Vault } from "./vault.ts";
+import { type RailwaySecret, type Vault, variableName } from "./vault.ts";
 
 export type RouterOptions = { vault: Vault };
 
 /**
  * `new railway.Router(...)`: the hub's Railway project, a public router
- * service with a `/data` volume and the webhook's domain, and the config
- * file on that volume. Creating it binds the vault to the project and
+ * service with a `/data` volume and the webhook's domain, and the config,
+ * which the service reads as `FACTORY_CONFIG`. Creating it binds the vault to the project and
  * generates the root key into it.
  */
 export class Router extends ResourceGroup implements RouterContract {
@@ -59,12 +59,14 @@ export class Router extends ResourceGroup implements RouterContract {
     );
     this.url = this.service.outputRef("Url");
     this.bind(this.rootKey, "FACTORY_ROOT_KEY");
+    const configName = variableName(`${id}-config`);
     this.store = this.add(
       new RouterConfig(`${id}-config`, {
-        config: { path: "/data/config.json" },
-        dependencies: { service: this.service },
+        config: { name: configName },
+        dependencies: { project: this.project },
       }),
     );
+    this.service.contribute({ vars: { FACTORY_CONFIG: `\${{shared.${configName}}}` } });
   }
 
   bind(secret: VaultSecret, name = bindingName(secret.id)): string {

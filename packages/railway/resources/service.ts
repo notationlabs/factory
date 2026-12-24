@@ -9,22 +9,24 @@ import {
 import type { ProjectInstance } from "./project.ts";
 
 type ServiceApi = {
-  Key: { id: string };
+  Key: { projectId: string; environmentId: string; id: string };
   CreateParams: {
     projectId: string;
+    environmentId: string;
     name: string;
+    image?: string;
     public?: boolean;
     volume?: string;
     sleep?: boolean;
     vars?: Record<string, string>;
   };
   UpdateParams: {
+    image?: string;
     public?: boolean;
-    volume?: string;
     sleep?: boolean;
     vars?: Record<string, string>;
   };
-  ReadResult: { id: string; Url: string };
+  ReadResult: { Url: string };
 };
 
 const service = resource<ServiceApi>({
@@ -37,6 +39,14 @@ const serviceSchema = service.defineSchema({
     propertyType: "param",
     presence: "required",
     immutable: true,
+    secondaryKey: true,
+    value: v.string(),
+  },
+  environmentId: {
+    propertyType: "param",
+    presence: "required",
+    immutable: true,
+    secondaryKey: true,
     value: v.string(),
   },
   name: {
@@ -45,10 +55,12 @@ const serviceSchema = service.defineSchema({
     immutable: true,
     value: v.string(),
   },
+  /** The container image that it runs. Without one, the service exists but runs nothing. */
+  image: { propertyType: "param", presence: "optional", value: v.string() },
   /** Gets a public domain. Otherwise it's reached on the private network. */
   public: { propertyType: "param", presence: "optional", value: v.boolean() },
-  /** Mount path of its persistent volume. */
-  volume: { propertyType: "param", presence: "optional", value: v.string() },
+  /** Mount path of its persistent volume. A new path replaces the service, and deletes the volume's data. */
+  volume: { propertyType: "param", presence: "optional", immutable: true, value: v.string() },
   /** Scales to zero when idle. */
   sleep: { propertyType: "param", presence: "optional", value: v.boolean() },
   /**
@@ -79,6 +91,9 @@ export const Service = serviceSchema
     delete: async (key) => deleteService(key),
   })
   .requireDependencies<{ project: ProjectInstance }>()
-  .deriveParams(({ deps }) => ({ projectId: deps.project.output.id }));
+  .deriveParams(({ deps }) => ({
+    projectId: deps.project.output.id,
+    environmentId: deps.project.output.environmentId,
+  }));
 
 export type ServiceInstance = InstanceType<typeof Service>;

@@ -8,10 +8,10 @@ import {
 import type { ProjectInstance } from "./project.ts";
 
 type ProjectTokenApi = {
-  Key: { id: string };
+  Key: { projectId: string; id: string };
   CreateParams: { projectId: string; environmentId: string; name: string };
   UpdateParams: undefined;
-  ReadResult: { id: string };
+  ReadResult: {};
 };
 
 const projectToken = resource<ProjectTokenApi>({
@@ -24,6 +24,7 @@ const projectTokenSchema = projectToken.defineSchema({
     propertyType: "param",
     presence: "required",
     immutable: true,
+    secondaryKey: true,
     value: v.string(),
   },
   environmentId: {
@@ -60,7 +61,10 @@ export const ProjectToken = projectTokenSchema
       value:
         "Create a token in the project's settings, under Tokens, and delete the old one.",
     },
-    read: async (key) => getProjectToken(key),
+    read: async (key) => {
+      await getProjectToken(key);
+      return {};
+    },
     delete: async (key) => deleteProjectToken(key),
   })
   .requireDependencies<{ project: ProjectInstance }>()

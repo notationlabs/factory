@@ -149,6 +149,8 @@ Each container build reports progress on the pushed GitHub commit as a check nam
 
 When a build fails or is terminated, the deployer waits 2 minutes and starts it once more. Failures on Cloudflare's side, such as a timeout while pushing the image to the registry, often pass in that time. The deployer skips the retry if a newer source has been pushed, because that source is already building. If the second build also fails, the check reports `failure`.
 
+After each build, the deployer deletes the container's old images from Cloudflare's registry. It keeps the three newest and the one that's running. Cloudflare limits an account's images to 50 GB by default, and builds fail once they reach it. The deployer doesn't delete the images of a removed container, or images that other projects pushed. Delete those with `wrangler containers images delete <image>:<tag>`.
+
 If an event triggers a run before the outpost Worker has deployed with the requested runtime, the router posts `> Booting container \`<container>\`...` on the thread and polls every 30 seconds for up to 3 hours before failing.
 
 Cloudflare can still route requests to the previous image after the build check succeeds. If the running image lacks the requested runtime, the Worker posts a waiting message and checks again every minute for up to 30 minutes. If the image's build failed or was cancelled, it stops waiting and replies with a link to the build's log. Runs that need a runtime already in the image can start immediately.

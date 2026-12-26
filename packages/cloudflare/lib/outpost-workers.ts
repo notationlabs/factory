@@ -24,7 +24,8 @@ export const createPlaceholder = async (token: string, accountId: string, worker
   return (await cloudflare<{ tag: string }>(token, "PUT", `/accounts/${accountId}/workers/scripts/${worker}`, form)).tag;
 };
 
-type Application = { id: string; name: string };
+/** A container application. `image` is what its containers run, by digest. */
+type Application = { id: string; name: string; configuration?: { image?: string } };
 
 // Cloudflare refuses a container application's name with `--`, so the
 // outpost config collapses dashes, and names are compared the same way.
@@ -32,6 +33,13 @@ const collapse = (name: string) => name.replace(/-{2,}/g, "-");
 
 const applications = (token: string, accountId: string) =>
   cloudflare<Application[]>(token, "GET", `/accounts/${accountId}/containers/applications`);
+
+/** The repository in Cloudflare's registry that the builds of the outpost Worker `worker` push to. It's the container application's name. */
+export const imageRepository = collapse;
+
+/** The container application of the outpost Worker `worker`, if a build has deployed it. */
+export const getApplication = async (token: string, accountId: string, worker: string) =>
+  (await applications(token, accountId)).find(({ name }) => name === collapse(worker));
 
 const deleteApplication = (token: string, accountId: string, application: Application) =>
   cloudflareOrNone(token, "DELETE", `/accounts/${accountId}/containers/applications/${application.id}`);

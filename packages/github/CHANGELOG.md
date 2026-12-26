@@ -1,5 +1,16 @@
 # @notation/factory-github
 
+## 0.14.0
+
+### Minor Changes
+
+- b6ad6d9: Run unattended jobs from labelled GitHub issues. The hub queues work, collects reviews and test results, requests repairs and merges the approved commit. Job nodes receive only the outpost secrets they request.
+
+### Patch Changes
+
+- Updated dependencies [b6ad6d9]
+  - @notation/factory@0.14.0
+
 ## 0.13.2
 
 ### Patch Changes

@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as github from "@notation/factory-github";
+import * as claude from "@notation/factory-claude";
+import { collectOutpost } from "../deployer/collect.ts";
+import { Container } from "./container.ts";
+import { Job, type JobOptions } from "./job.ts";
+
+const collect = (workflow: (node: Parameters<JobOptions["workflow"]>[0], agent: claude.Agent) => ReturnType<JobOptions["workflow"]>, labels = ["resource"]) =>
+  collectOutpost(async () => {
+    const channel = github.Connection.get("gh").channel({ id: "issues" });
+    const agent = new claude.Agent("coder", { model: "claude-opus-5-5" });
+    new Job("resource", {
+      event: channel.issue({ labels, from: github.collaborators() }),
+      container: new Container("dev", { runtimes: [claude.runtime] }),
+      workflow: (node) => workflow(node, agent),
+    });
+  });
+
+test("a job contributes its graph, including parallel checks and the sign-off", async () => {
+  const { jobs } = await collect((node, agent) => {
+    const build = node("build", { agent, secrets: ["TOKEN"] });
+    const review = node("review", [build], { agent });
+    const test = node("test", [build], { agent, check: "test.sh" });
+    return node("sign", [review, test], { agent });
+  });
+  assert.deepEqual(jobs?.resource.nodes.map(({ id, needs }) => [id, needs]), [
+    ["build", []], ["review", ["build"]], ["test", ["build"]], ["sign", ["review", "test"]],
+  ]);
+  assert.deepEqual(jobs?.resource.match.actions, ["opened", "labeled"]);
+  assert.deepEqual(jobs?.resource.nodes[0].secrets, ["TOKEN"]);
+});
+
+test("a job rejects ambiguous or incomplete workflows", async () => {
+  await assert.rejects(collect((node, agent) => node("root", { agent }), []), /labels/);
+  await assert.rejects(collect((node, agent) => node("root", { agent })), /sign-off/);
+  await assert.rejects(collect((node, agent) => node("root", [{ id: "root" }], { agent })), /earlier/);
+  await assert.rejects(collect((node, agent) => node("root", [node("root", { agent })], { agent })), /repeated/);
+  await assert.rejects(collect((node, agent) => {
+    const root = node("root", { agent });
+    node("ignored", [root], { agent });
+    return node("end", [root], { agent });
+  }), /sign-off/);
+});

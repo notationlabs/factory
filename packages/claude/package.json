@@ -25,7 +25,7 @@
     }
   },
   "dependencies": {
-    "@notation/resource": "0.38.0",
+    "@notation/resource": "0.39.0",
     "valibot": "^1.1.0"
   },
   "peerDependencies": {

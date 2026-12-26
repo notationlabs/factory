@@ -1,5 +1,7 @@
 # Runner Execution & Prompts
 
+The following sections describe trigger runs. [Job nodes](../core/jobs.md) run in dedicated instances. The runner checks out the requested commit without restoring a worktree, temporary files or a transcript. It reads the prompt and startup files from a separate base checkout. It sends the verdict and any check results to the [job queue](./routing-and-deliveries.md#job-queue). Only the builder sends committed file changes.
+
 Notation Factory runs the container HTTP server (`packages/factory/runner/index.ts`) as PID 1 on port 8080. Rather than baking runner or plugin versions into repository Dockerfiles, the container entrypoint downloads `runner.ts` at boot from `http://runner.factory/runner.ts` and dynamically imports runtime and code-host modules per version.
 
 ## Request intake and locking

@@ -1,0 +1,87 @@
+# Unattended jobs
+
+Use a `Job` to take a labelled GitHub issue through implementation, review, testing and sign-off. The hub opens the pull request, merges the approved commit and posts the outcome on the issue. If the job stops, the comment explains why.
+
+## Declare a job
+
+Use the GitHub connection that the hub uses as its code host. Give each agent a prompt in the default branch's `.factory/` directory. In this example, the repository runs a GitHub Actions check called `integration-tests` on pull requests.
+
+```ts [.factory/infra.ts]
+import { Container, Job } from "@notation/factory";
+import * as claude from "@notation/factory-claude";
+import * as github from "@notation/factory-github";
+
+const issues = github.Connection.get("gh").channel({ id: "issues" });
+const dev = new Container("dev", { runtimes: [claude.runtime] });
+const agent = (id: string) => new claude.Agent(id, {
+  model: "claude-opus-5-5",
+  systemPrompt: `./prompts/${id}.md`,
+});
+const builder = agent("builder");
+const reviewer = agent("reviewer");
+const tester = agent("tester");
+const lead = agent("lead");
+
+new Job("feature", {
+  event: issues.issue({ labels: ["build"], from: github.collaborators() }),
+  container: dev,
+  requiredChecks: ["integration-tests"],
+  workflow: (node) => {
+    const implement = node("implement", { agent: builder });
+    const review = node("review", [implement], { agent: reviewer });
+    const test = node("test", [implement], {
+      agent: tester,
+      check: 'node "$FACTORY_BASE_DIR/.factory/check.mjs"',
+      secrets: ["TEST_API_TOKEN"],
+    });
+    return node("sign-off", [review, test], { agent: lead });
+  },
+});
+```
+
+Open an issue with the `build` label or add it later. Factory checks the issue author against `from`. When someone adds a label, they must also match `from`. With multiple labels, the issue must have all of them and the added label must be among them. To listen only for added labels, set `actions: ["labeled"]`.
+
+Declare another job with a different name and label for another workflow. The hub queues each matching job once per repository, issue number and job name. Repeated webhooks and reapplying a label do not start it again. Each repository processes its queue in order. Ordinary triggers still run independently.
+
+## Review and repair
+
+Declare dependencies before the nodes that need them. Start with a builder and return the final sign-off node. Every node must contribute to sign-off, directly or through its dependants.
+
+The builder commits locally. The hub publishes those files on a branch and opens a pull request. Review and test agents can now run in parallel. Each gets a fresh checkout of the same commit, the issue as it arrived, and completed results. Agents get their instructions and startup files from the base commit. They get no container policy tokens and cannot use the hub's GitHub credentials to push.
+
+Factory asks agents for a JSON reply such as `{"verdict":"fix","summary":"The parser drops empty lines."}`. Give each agent the criteria for its decision in its prompt.
+
+| Verdict | What the hub does |
+| --- | --- |
+| `approved` | Starts dependants once all their dependencies approve. |
+| `fix` | Collects findings from the running agents and asks the builder to repair the existing pull request. |
+| `blocked` | Stops and reports the reason on the issue. |
+
+After a repair, the hub requires fresh reviews, checks and sign-off on the new commit. It allows up to three rounds of repairs. If a container disappears, the hub retries the interrupted node up to three times. Completed siblings keep their results for that commit. Make external operations safe to repeat if a container stops before reporting success.
+
+## Require evidence from tests
+
+Set `check` on a node after the builder. Before starting that agent, the runner executes the command with `sh -c` in the candidate checkout. `FACTORY_BASE_SHA` is the base commit and `FACTORY_BASE_DIR` is a separate checkout of it. Use the latter for the script that decides which tests to run.
+
+Print a nonempty JSON array on standard output. Send other output to standard error. Include the name of each test and its status, including skipped tests.
+
+```json
+[
+  { "name": "create a record", "status": "passed" },
+  { "name": "delete a record", "status": "skipped" }
+]
+```
+
+A skipped or failed test requests a repair even if the agent approves. The same applies if the command times out, exits unsuccessfully, or returns invalid or empty evidence. The runner accepts up to 64,000 characters of JSON. The sign-off agent sees the named test results and the passing GitHub Actions checks.
+
+Use `secrets` to request [outpost secrets](./secrets.md#outpost-secrets) by environment variable name. A missing or empty required secret prevents the run from starting. The check and its agent can read the requested credentials. Grant only the access they need. Code in the checkout can use these credentials too.
+
+## Merge requirements
+
+If you set `requiredChecks`, the hub waits up to two hours for the named GitHub Actions checks on the candidate commit. A failed, skipped or cancelled check requires repairs. The hub checks again after sign-off.
+
+The pull request must still be open, ready for review and on the expected branch and commit. If the default branch advances, the builder integrates the new base and the agents check the result again. If someone changes the pull request head outside Factory, the job stops.
+
+The GitHub App must be able to fast-forward the default branch. Factory advances it directly to the approved SHA without a force push. GitHub calls this an [indirect merge](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/about-pull-request-merges#indirect-merges). Review your repository rules before enabling jobs. Configure the checks you need explicitly. An App with bypass permissions can update the branch without satisfying pull request rules.
+
+Jobs can publish up to 512 KiB of serialized changes to regular UTF-8 files. They cannot change `.factory/` or `.github/workflows/`.

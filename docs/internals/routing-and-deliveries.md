@@ -56,6 +56,14 @@ When a webhook hits `/webhook/<key>`, the router delegates signature checks and 
 
 Before responding 202, the router calls `store.inbox.receive(record)`. Because `DeliveryInbox` uses `idFromName("<connection>/<id>")` and checks whether a record exists, duplicate platform deliveries return 200 without creating duplicate runs.
 
+## Job queue
+
+For a matching [job](../core/jobs.md), the router saves the issue snapshot and graph in the repository's `JobQueue` Durable Object before answering the webhook. A storage transaction records the issue and job name, assigns the queue position and schedules the alarm. The queue keeps the deduplication key after completion.
+
+The alarm advances the oldest job. It saves each attempt ID before dispatch. The runner claims the ID through `/heartbeat` before starting the agent. The queue accepts a single claim. Heartbeats and final reports go into separate records so that an alarm waiting for a remote call cannot overwrite them. Job replies to `/relay` update the queue without posting progress to the issue.
+
+Before publishing the builder's changes, the queue saves the files, parent commits, branch name and commit date. The hub can recreate the same commit and find an existing pull request after an interrupted API call. The GitHub channel checks the branch before merging and uses a non-forced update to the exact approved commit. A hidden marker on the issue comment identifies the terminal notice on retries.
+
 ## Alarm loop and build waiting
 
 `DeliveryInbox` immediately arms an alarm to run `advance(record, store)`. On its first pass, `advance` executes five steps:

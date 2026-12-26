@@ -97,6 +97,8 @@ Pass the array to `secrets` on `cloudflare.Deployer`. The `allowedRepos` field u
 
 Deploy fails if two outpost secrets with overlapping repositories share an environment variable `name`, or if one collides with an `Account` secret. Because agents inside matching containers can read injected environment variables, scope each credential to least privilege.
 
+Set `jobsOnly: true` on an `OutpostSecret` to keep it out of trigger runs and shell sessions. [Job nodes](./jobs.md) receive only the outpost secrets they list in `secrets`, even when the container also runs ordinary triggers. The hub still checks `allowedRepos`. A node that asks for a missing secret cannot start.
+
 ## Token providers
 
 An `OutpostSecret` gives containers the credential itself. To give them short-lived tokens instead, declare a `TokenProvider`. The hub keeps the credential and mints a token for each run.

@@ -95,3 +95,56 @@ test("a trigger the config doesn't declare is an error", async () => {
   const { error } = await branch("missing", {});
   assert.match(error!, /no trigger missing/);
 });
+
+test("the queue retries a stopped job only for a fresh label delivery", async () => {
+  const url = `http://deployer/jobs/${crypto.randomUUID()}`;
+  const enqueue = async (number: number, delivery = `label-${number}`, action = "labeled") => {
+    const response = await worker.fetch(url, {
+      method: "POST",
+      body: JSON.stringify({ repo: REPO, name: "resource", connection: "gh", issue: { number }, action, delivery }),
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    return response.json();
+  };
+  const outcomes = async (expected: number[]) => {
+    const deadline = Date.now() + 15_000;
+    let notices: number[] = [];
+    while (Date.now() < deadline && notices.length < expected.length) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      notices = await (await worker.fetch(url)).json() as number[];
+    }
+    assert.deepEqual(notices, expected);
+  };
+  assert.equal(await enqueue(1), true);
+  assert.equal(await enqueue(1), false);
+  assert.equal(await enqueue(2), true);
+  await outcomes([1, 2]);
+  assert.equal(await enqueue(1), false);
+  assert.equal(await enqueue(1, "late-open", "opened"), false);
+  assert.equal(await enqueue(1, "retry"), true);
+  await outcomes([1, 2, 1]);
+  assert.equal(await enqueue(1, "retry"), false);
+  assert.equal(await enqueue(1), false);
+});
+
+test("the queue persists a large job across alarms and removes all its parts", async () => {
+  const url = `http://deployer/jobs/${crypto.randomUUID()}`;
+  const request = {
+    repo: REPO, name: "resource", connection: "gh", issue: { number: 3 },
+    action: "opened", delivery: "large", container: { files: { content: "🍎".repeat(900_000) } },
+  };
+  const response = await worker.fetch(url, { method: "POST", body: JSON.stringify(request) });
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(await response.json(), true);
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const saved = await (await worker.fetch(url + "?storage")).json() as string[];
+    if (!saved.some((key) => key.startsWith("pending/"))) {
+      assert.equal(saved.some((key) => key.startsWith("part/")), false);
+      assert.deepEqual(await (await worker.fetch(url)).json(), [3]);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.fail("The queue failed to finish the large job.");
+});

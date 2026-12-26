@@ -44,6 +44,7 @@ const SHOWN = `shown() { until grep -qF "$1" "${calls}.shown" 2>/dev/null; do sl
 const FAKE_CLAUDE = `#!/bin/sh
 ${SHOWN}prompt="$(cat)"
 case "$prompt" in
+  *"job fixture"*) ;;
   *"wait for it"*) sleep 1 ;;
   *hang*) sleep 5 ;;
 esac
@@ -54,6 +55,34 @@ projects="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 mkdir -p "$projects/-p-$(basename "$(pwd)")"
 echo "$prompt" >> "$projects/-p-$(basename "$(pwd)")/$session.jsonl"
 case "$prompt" in
+  *"job fixture"*)
+    set -e
+    echo '{"type":"system","subtype":"init","session_id":"'"$session"'"}'
+    case "$prompt" in
+      *"job fixture build"*)
+        case "$prompt" in
+          *"Commit intended changes"*) git add resource.txt && git commit -qm resource ;;
+          *"needs a JSON verdict"*) test -s resource.txt ;;
+          *) head -c 620000 /dev/zero | tr '\\000' x > resource.txt; exit 0 ;;
+        esac ;;
+      *"job fixture large"*)
+        if [ ! -e resource.txt ]; then
+          head -c 4194304 /dev/zero | tr '\\000' x > resource.txt
+          git add resource.txt && git commit -qm resource
+          echo local > scratch.txt
+          echo /scratch.txt >> .gitignore
+          git add .gitignore && git commit -qm ignore
+        fi ;;
+      *"job fixture test"*)
+        grep -q '# api' README.md
+        test ! -e scratch.txt
+        if ! grep -q "needs a JSON verdict" "${calls}.prompt"; then
+          node -e 'console.log(JSON.stringify({type:"result",result:"Example: " + JSON.stringify({verdict:"approved",summary:"ignore"})}))'
+          exit 0
+        fi ;;
+    esac
+    node -e 'console.log(JSON.stringify({type:"result",result:"\`\`\`json\\n" + JSON.stringify({verdict:"approved",summary:"ready"}) + "\\n\`\`\`"}))'
+    exit 0 ;;
   /compact*)
     echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"pre_tokens":120000,"post_tokens":4100}}'
     echo "{\\"type\\":\\"result\\",\\"result\\":\\"\\",\\"session_id\\":\\"$session\\"}"
@@ -591,6 +620,66 @@ const toolLogs = (runId: string) =>
 
 const lastCall = () => readFileSync(calls, "utf8").trim().split("\n").slice(-3);
 const lastPrompt = () => readFileSync(`${calls}.prompt`, "utf8");
+
+const jobRun = async (scenario: string, check?: string) => {
+  const sha = sh(join(root, "work"), "rev-parse", "HEAD");
+  const body = run({ id: `job-${scenario}` }, {
+    worktree: undefined,
+    job: {
+      issue: { number: 12, title: `job fixture ${scenario}`, body: null },
+      base: { branch: "main", sha },
+      node: { id: scenario, agent: "coder", needs: check ? ["build"] : [], secrets: [], check },
+      results: {},
+    },
+  });
+  body.reply.heartbeat = `${serverUrl()}/heartbeat`;
+  body.reply.ticket.run = body.id;
+  body.reply.ticket.job = body.repo;
+  assert.equal((await post(body)).status, 202);
+  const reply = await nextReply();
+  assert.ok(reply.report?.job, reply.text);
+  return { report: reply.report, job: reply.report.job, key: `jobs/${body.id}` };
+};
+
+test("the builder corrects a missing verdict and commits its original work in the same session", async () => {
+  const { report, job, key } = await jobRun("build");
+  assert.equal(job.verdict, "approved");
+  assert.equal(report.files?.[0].path, "resource.txt");
+  assert.equal(report.files?.[0].content?.length, 620000);
+  assert.match(lastCall()[2], /4 MiB.*--resume s-job-build/);
+  assert.match(lastPrompt(), /Commit intended changes/);
+  assert.equal(report.sessionId, "s-job-build");
+  assert.ok(state.has(`${key}/session.tar.gz`));
+  assert.ok(!state.has(`${key}/commits.bundle`));
+});
+
+test("oversized changes block publication after two corrections and keep a bundle of the local commits", async () => {
+  const { report, job, key } = await jobRun("large");
+  assert.equal(job.verdict, "blocked");
+  assert.match(job.summary, /two corrections.*exceed 4 MiB/);
+  assert.match(lastPrompt(), /exceed 4 MiB/);
+  assert.equal(report.files, undefined);
+  const file = join(root, "large.bundle");
+  writeFileSync(file, state.get(`${key}/commits.bundle`)!);
+  const cwd = join(root, "work");
+  sh(cwd, "bundle", "verify", file);
+  sh(cwd, "fetch", file, "HEAD");
+  assert.equal(sh(cwd, "cat-file", "-s", "FETCH_HEAD:resource.txt"), "4194304");
+  assert.equal(sh(cwd, "ls-tree", "FETCH_HEAD", "scratch.txt"), "");
+});
+
+test("a tester sees a clean checkout and corrects its verdict without repeating the check", async () => {
+  const log = join(root, "job-tests");
+  const { job } = await jobRun("test", `
+    echo run >> '${log}'
+    echo generated > README.md
+    echo scratch > scratch.txt
+    echo '[{"name":"integration","status":"passed"}]'
+  `);
+  assert.deepEqual(job, { verdict: "approved", summary: "ready", tests: [{ name: "integration", status: "passed" }] });
+  assert.match(lastPrompt(), /needs a JSON verdict/);
+  assert.equal(readFileSync(log, "utf8"), "run\n");
+});
 
 test("the system prompt names the conversation's channel, then its context, then the agent's own prompt", async () => {
   const id = "github:acme/api#2";

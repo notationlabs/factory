@@ -5,7 +5,7 @@ import type { RemoteTokenProvider } from "./token-provider.ts";
 /** The hub's side of the check: its connections' keys, such as `github/gh`, and its code host. */
 export type CheckHub = {
   connections: string[];
-  codeHost: { provider: string; channel: Pick<RemoteChannel, "checkToken"> };
+  codeHost: { provider: string; connection?: string; channel: Pick<RemoteChannel, "checkToken"> };
   /** The hub's token provider by its name. Throws if the hub doesn't have it, or it doesn't allow the repo. */
   tokenProvider(name: string): Pick<RemoteTokenProvider, "checkToken">;
 };
@@ -34,6 +34,17 @@ export const checkOutpost = async (repo: string, outpost: OutpostConfig, hub: Ch
     } else if (target.provider === hub.codeHost.provider && target.scope !== repo) {
       warnings.push(`The trigger ${id} can never run, since its channel ${trigger.channel} is for ${target.scope}, and ${repo}'s outpost only gets ${repo}'s events.`);
     }
+  }
+  for (const [id, job] of Object.entries(outpost.jobs ?? {})) {
+    const target = outpost.channels?.[job.channel];
+    if (target?.provider !== "github" || target.scope !== repo || hub.codeHost.provider !== "github" ||
+        target.connection !== hub.codeHost.connection || !hub.connections.includes(`github/${target.connection}`)) {
+      return { warnings, problem: { error: `Job ${id} needs the GitHub code host's issue channel for ${repo}.` } };
+    }
+  }
+  if (Object.keys(outpost.jobs ?? {}).length) {
+    const problem = await hub.codeHost.channel.checkToken(repo, { contents: "write", pull_requests: "write", issues: "write", checks: "read" });
+    if (problem) return { warnings, problem };
   }
   const listed = new Set(Object.values(outpost.containers ?? {}).flatMap((container) => container.policies));
   for (const id of listed) {

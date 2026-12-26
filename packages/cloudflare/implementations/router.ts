@@ -125,6 +125,7 @@ export class Router extends ResourceGroup implements RouterContract {
         // Saves each delivery, and retries its dispatch. The class is a
         // stand-in: Notation reads only its name, and the router's bundle
         // exports the real one.
+        JOBS: $durableObject({ id: `${id}-jobs`, class: class JobQueue {} }),
         INBOX: $durableObject({ id: `${id}-inbox`, class: class DeliveryInbox {} }),
         // Deploys each repo without a request's time limit, and retries a
         // deploy that fails.

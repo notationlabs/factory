@@ -203,6 +203,7 @@ export class Deployer
       name: secret.name,
       binding: `OUTPOST_${bindingName(secret.id)}`,
       allowedRepos: secret.allowedRepos,
+      jobsOnly: secret.jobsOnly,
       stored: vault.secret({ id: `outpost-${secret.id}`, value: secret.value }),
     }));
 
@@ -244,7 +245,7 @@ export class Deployer
             ]),
           ),
         ),
-        OUTPOST_SECRETS: json(outpostSecrets.map(({ name, binding, allowedRepos }) => ({ name, binding, allowedRepos }))),
+        OUTPOST_SECRETS: json(outpostSecrets.map(({ name, binding, allowedRepos, jobsOnly }) => ({ name, binding, allowedRepos, jobsOnly }))),
       }),
     });
     const settings = this.add(

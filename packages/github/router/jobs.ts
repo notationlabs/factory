@@ -1,0 +1,138 @@
+import type { JobAction, JobResponse } from "@notation/factory/router";
+import { type AppAuth, comment, github, issueComments, repoToken } from "./repos.ts";
+
+type Pull = {
+  number: number;
+  state: string;
+  draft?: boolean;
+  head: { ref: string; sha: string; repo: { full_name: string } };
+  base: { ref: string };
+};
+
+const refPath = (branch: string) => branch.split("/").map(encodeURIComponent).join("/");
+
+/** Only the hub's connection can create commits, open pull requests and advance the default branch. */
+export const jobAction = async (auth: AppAuth, repo: string, action: JobAction): Promise<JobResponse> => {
+  if (action.kind === "notice") {
+    const marker = `<!-- factory-job:${action.marker} -->`;
+    const comments = await issueComments(auth, repo, action.issue);
+    const existing = comments.find((c) => String(c.performed_via_github_app?.id) === auth.appId && c.body?.startsWith(marker));
+    if (!existing) await comment(auth, repo, action.issue, `${marker}\n${action.text}`);
+    return { kind: "notified" };
+  }
+  if (action.kind === "checks") {
+    const token = await repoToken(auth, repo, { checks: "read" });
+    type Check = { name: string; head_sha: string; app: { slug: string }; status: string; conclusion: string | null };
+    const pending: string[] = [];
+    const failed: string[] = [];
+    for (const name of action.names) {
+      const path = `/repos/${repo}/commits/${action.head}/check-runs?check_name=${encodeURIComponent(name)}&filter=latest&per_page=100`;
+      const response = await github("GET", path, token);
+      if (!response.ok) throw new Error(`GitHub could not read ${name} on ${action.head}.`);
+      const { check_runs, total_count } = await response.json() as { check_runs: Check[]; total_count: number };
+      const runs = check_runs.filter((c) => c.name === name && c.head_sha === action.head && c.app?.slug === "github-actions");
+      if (!runs.length || total_count > check_runs.length || runs.some((c) => c.status !== "completed")) pending.push(name);
+      else if (runs.some((c) => c.conclusion !== "success")) failed.push(name);
+    }
+    return { kind: "checks", pending, failed };
+  }
+  const token = await repoToken(auth, repo, { contents: "write", pull_requests: "write" });
+  const call = async <T>(path: string, method = "GET", body?: unknown, missing?: T): Promise<T> => {
+    const response = await github(method, `/repos/${repo}${path}`, token, { body });
+    if (response.status === 404 && missing !== undefined) return missing;
+    if (!response.ok) throw new Error(`GitHub ${method} ${path} failed with status ${response.status}.`);
+    return await response.json() as T;
+  };
+  const ref = async (branch: string) =>
+    (await call<{ object: { sha: string } } | null>(`/git/ref/heads/${refPath(branch)}`, "GET", undefined, null))?.object.sha;
+  const move = (branch: string, sha: string) =>
+    call(`/git/refs/heads/${refPath(branch)}`, "PATCH", { sha, force: false });
+  const baseNow = async () => {
+    const { default_branch: branch } = await call<{ default_branch: string }>("");
+    const sha = await ref(branch);
+    if (!sha) throw new Error("GitHub could not find the default branch.");
+    return { branch, sha };
+  };
+  if (action.kind === "base") return { kind: "base", base: await baseNow() };
+  const { base, branch } = action;
+  const matches = (pr: Pull, sha: string) =>
+    pr.state === "open" && !pr.draft && pr.head.sha === sha && pr.head.ref === branch &&
+    pr.head.repo?.full_name === repo && pr.base.ref === base.branch;
+  if (action.kind === "merge") {
+    const { pull, head } = action.candidate;
+    if (action.candidate.base !== base.sha) {
+      return { kind: "blocked", reason: "The pull request was reviewed against a different base." };
+    }
+    // Another push can follow a successful fast-forward before the hub receives
+    // the response or GitHub marks the PR as merged. Check the commit history.
+    const baseChange = async (): Promise<JobResponse | undefined> => {
+      const current = await baseNow();
+      if (current.branch !== base.branch) return { kind: "blocked", reason: "The default branch changed." };
+      if (current.sha === base.sha) return;
+      if (current.sha === head) return { kind: "merged" };
+      const comparison = await call<{ merge_base_commit: { sha: string } }>(`/compare/${head}...${current.sha}`);
+      return comparison.merge_base_commit.sha === head ? { kind: "merged" } : { kind: "base", base: current };
+    };
+    const pr = await call<Pull>(`/pulls/${pull}`);
+    const change = await baseChange();
+    if (change && change.kind !== "base") return change;
+    if (!matches(pr, head) || await ref(branch) !== head) {
+      return { kind: "blocked", reason: "The pull request changed after review." };
+    }
+    if (change) return change;
+    // The merge endpoint checks the head but can incorporate a newer base. Fast-forward
+    // to the reviewed SHA so a concurrent push cannot introduce untested changes.
+    try {
+      await move(base.branch, head);
+    } catch (error) {
+      const updated = await baseChange();
+      if (!updated) throw error;
+      return updated;
+    }
+    return { kind: "merged" };
+  }
+
+  const { issue, previous, files, date } = action;
+  if (files.some(({ path, mode, content }) =>
+    !path || path.includes("\0") || path.split("/").some((part) => !part || [".", "..", ".git"].includes(part.toLowerCase())) ||
+    /^(\.factory|\.github\/workflows)(\/|$)|^\.github$/i.test(path) ||
+    !["100644", "100755"].includes(mode) || (content !== null && typeof content !== "string"))) {
+    return { kind: "blocked", reason: "The builder changed a protected or unsupported file." };
+  }
+  const { commit } = await call<{ commit: { tree: { sha: string } } }>(`/commits/${base.sha}`);
+  const tree = await call<{ sha: string }>("/git/trees", "POST", {
+    base_tree: commit.tree.sha,
+    tree: files.map(({ path, mode, content }) => ({ path, mode, type: "blob", ...(content === null ? { sha: null } : { content }) })),
+  });
+  // The timestamp is checkpointed with the files. Replaying a lost response creates the same Git object.
+  const identity = { name: "Notation Factory", email: "factory@users.noreply.github.com", date };
+  const { sha } = await call<{ sha: string }>("/git/commits", "POST", {
+    message: `${issue.title}\n\nRefs #${issue.number}`, tree: tree.sha,
+    parents: previous ? [previous.head, ...(previous.base !== base.sha ? [base.sha] : [])] : [base.sha], author: identity, committer: identity,
+  });
+  // A repair must not update a closed or retargeted PR. If the branch write
+  // succeeded before a crash, GitHub may already report the new head.
+  if (previous) {
+    const pr = await call<Pull>(`/pulls/${previous.pull}`);
+    if (!matches(pr, previous.head) && !matches(pr, sha)) {
+      return { kind: "blocked", reason: "The job pull request changed or closed." };
+    }
+  }
+  const current = await ref(branch);
+  if (current !== sha) {
+    if (current !== previous?.head) return { kind: "blocked", reason: "The job branch was changed outside Factory." };
+    if (current) await move(branch, sha);
+    else await call("/git/refs", "POST", { ref: `refs/heads/${branch}`, sha });
+  }
+  let pull = previous?.pull;
+  if (!pull) {
+    const query = new URLSearchParams({ state: "all", head: `${repo.split("/")[0]}:${branch}` });
+    const pulls = await call<Pull[]>(`/pulls?${query}`);
+    const pr = pulls[0] ?? await call<Pull>("/pulls", "POST", {
+      title: issue.title, body: `Closes #${issue.number}\n\n${action.summary}`, head: branch, base: base.branch,
+    });
+    if (!matches(pr, sha)) return { kind: "blocked", reason: "The job pull request changed or closed." };
+    pull = pr.number;
+  }
+  return { kind: "published", candidate: { head: sha, pull, base: base.sha } };
+};

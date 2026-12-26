@@ -1,3 +1,4 @@
+import { jobAction } from "./jobs.ts";
 import {
   type AuthorCheck,
   type Channel,
@@ -401,6 +402,10 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
   const rootKey = () => ctx.secret(CHANNEL_SECRETS.rootKey);
   const auth = async () => ({ appId, privateKey: await ctx.secret(CHANNEL_SECRETS.privateKey) });
   return {
+    async job(repo, action) {
+      return jobAction(await auth(), repo, action);
+    },
+
     async receive(request) {
       const target = request.headers.get("x-github-hook-installation-target-id");
       if (target !== appId) {

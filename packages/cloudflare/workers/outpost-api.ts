@@ -11,8 +11,8 @@ export type DeployerService = {
   verifyRun(worker: string, timestamp: string, body: string, signature: string): Promise<boolean>;
   /** Whether `signature` is the deployer's signature of a request to `path` of the outpost Worker `worker`, other than a run. */
   verifyRequest(worker: string, path: string, timestamp: string, body: string, signature: string): Promise<boolean>;
-  /** The secrets of the accounts of `runtimes`, and the outpost secrets that allow `repo`, by the env var names that containers read them as. */
-  credentials(runtimes: string[], repo: string): Promise<Record<string, string>>;
+  /** With `requested`, includes only the named outpost secrets. Without it, excludes secrets reserved for jobs. */
+  credentials(runtimes: string[], repo: string, requested?: string[]): Promise<Record<string, string>>;
   /** The source of the hub's runner module at `path`, such as `runtimes/claude.ts`, or null if it has none. */
   runnerModule(path: string): Promise<string | null>;
   credential(request: CredentialRequest): Promise<CredentialResult>;
@@ -87,6 +87,18 @@ export const instanceWorktree = (name: string): Pick<Attach, "worktree" | "conve
  * each worktree had its own, so the state it saved stays where it was.
  */
 export const STATE_INSTANCE = "outpost";
+
+export const jobInstance = (id: string) => `job:${id}`;
+
+// Transcripts may include output from steps with different secrets. Only the
+// container that ran the attempt may save its files. Operators read them in R2.
+export const allowsState = (
+  key: string, method: string, containerId: string, namespace: { idFromName(name: string): { toString(): string } },
+) => {
+  if (!key.startsWith("jobs/")) return true;
+  const [, run] = key.split("/");
+  return method === "PUT" && namespace.idFromName(jobInstance(run)).toString() === containerId;
+};
 
 /** How long a run waits for a free container instance before it fails. */
 export const CAPACITY_WAIT_MS = 30 * 60 * 1000;

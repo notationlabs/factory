@@ -1,4 +1,6 @@
-import { timingSafeEqual } from "@notation/factory/router";
+import type { OutpostsEnv } from "./outposts.ts";
+import type { SecretsStoreSecret } from "./types.ts";
+import { allowsRepo, timingSafeEqual } from "@notation/factory/router";
 import { sha256 } from "../lib/sha256.ts";
 
 export type CredentialRequest = {
@@ -62,3 +64,28 @@ export async function updateCredential(
   await storage.put("credential", current);
   return action === "acquire" ? { status: 200, value: current.value ?? seed } : { status: 204 };
 }
+
+/** A job must explicitly name every required outpost secret. An empty list grants only the runtime's credentials. */
+export const containerCredentials = async (
+  bindings: Pick<OutpostsEnv, "ACCOUNTS" | "OUTPOST_SECRETS"> & Record<string, unknown>,
+  runtimes: string[],
+  repo: string,
+  requested?: string[],
+) => {
+  const env: Record<string, string> = {};
+  for (const runtime of runtimes) {
+    const account = bindings.ACCOUNTS[runtime];
+    if (!account) throw new Error(`The hub has no account for the runtime ${runtime}.`);
+    for (const name of account.secrets) env[name] = await (bindings[name] as SecretsStoreSecret).get();
+  }
+  const missing = new Set(requested);
+  for (const secret of bindings.OUTPOST_SECRETS ?? []) {
+    if (requested ? !missing.has(secret.name) : secret.jobsOnly) continue;
+    if (!allowsRepo(secret.allowedRepos, repo)) continue;
+    const value = await (bindings[secret.binding] as SecretsStoreSecret).get();
+    if (value) missing.delete(secret.name);
+    env[secret.name] = value;
+  }
+  if (missing.size) throw new Error(`Missing required job secrets: ${[...missing].join(", ")}`);
+  return env;
+};

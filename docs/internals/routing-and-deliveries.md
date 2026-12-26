@@ -56,6 +56,14 @@ When a webhook hits `/webhook/<key>`, the router delegates signature checks and 
 
 Before responding 202, the router calls `store.inbox.receive(record)`. Because `DeliveryInbox` uses `idFromName("<connection>/<id>")` and checks whether a record exists, duplicate platform deliveries return 200 without creating duplicate runs.
 
+## Job queue
+
+For a matching [job](../core/jobs.md), the router saves the issue, graph, agent settings and container file mappings in the repository's `JobQueue` Durable Object before answering the webhook. A storage transaction records the issue and job name, assigns the queue position and schedules the alarm. The queue records each delivery ID, including deliveries it ignores while the issue is active. It accepts a fresh label event for the same issue and job only after a stop. A merge keeps that issue and job closed to new deliveries.
+
+The alarm advances the oldest job. It saves each attempt ID before dispatch. The runner claims the ID through `/heartbeat` before starting the agent. The queue accepts a single claim. Heartbeats and final reports go into separate records so that an alarm waiting for a remote call cannot overwrite them. Job replies to `/relay` update the queue without posting progress to the issue.
+
+Before publishing the builder's changes, the queue saves the files, parent commits, branch name and commit date. It splits large reports and job records across storage keys and saves the parts in the same transaction. The hub can recreate the same commit and find an existing pull request after an interrupted API call. The GitHub channel checks the branch before merging and uses a non-forced update to the exact approved commit. The hub saves review results before clearing them for a repair or a new base. Hidden markers identify each review comment on the pull request and the final notice on the issue. After a lost response the hub checks for an existing comment from its App before posting again.
+
 ## Alarm loop and build waiting
 
 `DeliveryInbox` immediately arms an alarm to run `advance(record, store)`. On its first pass, `advance` executes five steps:

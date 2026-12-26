@@ -16,6 +16,7 @@ import {
   type SessionStore,
 } from "@notation/factory/router";
 import type { DeliveryInbox } from "./inbox.ts";
+import type { JobQueue } from "./job-queue.ts";
 import type { RepoSync } from "./repo-sync.ts";
 import type { DurableObjectNamespace, Fetcher, KVNamespace, SecretsStoreSecret } from "./types.ts";
 
@@ -25,6 +26,7 @@ export type RouterEnv = {
   FACTORY_SYNC_KEY?: SecretsStoreSecret;
   FACTORY_DEPLOYER?: RemoteDeployer;
   INBOX: DurableObjectNamespace<DeliveryInbox>;
+  JOBS: DurableObjectNamespace<JobQueue>;
   REPO_SYNC: DurableObjectNamespace<RepoSync>;
 } & Record<string, unknown>;
 
@@ -165,6 +167,10 @@ export const routerStore = async (env: RouterEnv, background?: (task: Promise<un
   rootKey: () => env.FACTORY_ROOT_KEY.get(),
   syncKey: async () => env.FACTORY_SYNC_KEY?.get(),
   inbox: inbox(env),
+  jobs: {
+    enqueue: (request) => env.JOBS.get(env.JOBS.idFromName(request.repo.toLowerCase())).enqueue(request),
+    signal: (repo, run, event) => env.JOBS.get(env.JOBS.idFromName(repo.toLowerCase())).signal(run, event),
+  },
   deploys: deploys(env),
   sessions: sessions(env),
   queueDeploys: async (changes) => {

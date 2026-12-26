@@ -60,6 +60,19 @@ new Trigger(id, {
 | `worktree` | Optional callback returning a branch name string or `undefined` |
 | `base` | Optional branch to cut new worktrees from, valid only with `worktree` |
 
+### `Job`
+
+Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, container, workflow, requiredChecks })`.
+
+| Option | Details |
+| --- | --- |
+| `event` | GitHub issue selector with `labels` and `from`. Jobs default to `["opened", "labeled"]`. |
+| `container` | Container with the runtimes for the job's agents. |
+| `workflow` | Callback that declares nodes and returns the sign-off node. |
+| `requiredChecks` | Optional list of GitHub Actions check names. |
+
+Use `node(id, { agent, secrets? })` for the builder. Declare subsequent agents with `node(id, dependencies, { agent, secrets?, check? })`. The dependencies are references returned by earlier calls to `node`. The optional `check` command prints a JSON array of test results. The optional `secrets` array lists required environment variable names.
+
 ### `Policy` and `OutpostGroup`
 
 `new Policy(id, { provider, scopes? })` declares a policy whose tokens the hub's `TokenProvider` named `provider` mints, with `scopes` defaulting to `[]`. See [Token providers](../core/secrets.md#token-providers).
@@ -72,7 +85,7 @@ Exports marked hub-only below are omitted when `@notation/factory` resolves unde
 
 | Symbol | Role |
 | :--- | :--- |
-| `OutpostSecret` | Hub-only credential resource binding a secret as env var `name` for `allowedRepos` |
+| `OutpostSecret` | Hub-only credential resource binding a secret as env var `name` for `allowedRepos`. Set `jobsOnly` to restrict it to job nodes that request it |
 | `TokenProvider` | Hub-only resource whose `module` mints the tokens of policies that name it, for `allowedRepos` |
 | `RandomKey` | Hub-only credential resource generating `Bytes` random hex bytes, minimum `16`, rotatable |
 | `RecordedKey` | Hub-only computed-output resource generating `Bytes` random hex bytes, minimum `16`, stored in state |

@@ -186,3 +186,124 @@ test("an outpost that doesn't evaluate shows its error on the repo, and the last
   assert.match(status().error, /half done/);
   assert.ok(hub.outposts.get(REPO)!.config.triggers.mention);
 });
+
+test("a labelled issue goes through review, repair, checks and sign-off on the merged commit", async () => {
+  writeFileSync(join(work, ".factory/check.mjs"), `
+import { readFileSync } from "node:fs";
+const hasDetail = readFileSync("README.md", "utf8").includes("detail");
+console.log(JSON.stringify([{ name: "live", status: hasDetail ? "passed" : "skipped" }]));
+`);
+  await pushOutpost(INFRA + `
+import { Job } from "@notation/factory";
+new Job("resource", {
+  event: issues.issue({ labels: ["resource"], from: github.collaborators() }),
+  container: dev,
+  requiredChecks: ["integration-tests"],
+  workflow: (node) => {
+    const build = node("build", { agent: coder });
+    const review = node("review", [build], { agent: coder });
+    const check = node("test", [build], { agent: coder, check: 'node "$FACTORY_BASE_DIR/.factory/check.mjs"' });
+    return node("sign", [review, check], { agent: coder });
+  },
+});`);
+  await until("job deployment", () => status().ref === github.git(REPO, "rev-parse", "main"));
+  assert.equal(status().state, "deployed", status().error);
+  const label = (number: number, login: string, name = "resource") => {
+    const issue = github.issue(REPO, number);
+    issue.labels = [{ name }];
+    return github.webhook("issues", {
+      action: "labeled", issue, label: { name }, sender: { login, type: "User" },
+      repository: { full_name: REPO, default_branch: "main" },
+    });
+  };
+  github.openIssue(REPO, 44, "mallory", "Untrusted", "Do not run");
+  github.openIssue(REPO, 45, "alice", "New resource", "Update README and add a large resource");
+  assert.equal((await deliver(label(44, "alice"))).jobs, undefined);
+  assert.equal((await deliver(label(45, "mallory"))).jobs, undefined);
+  assert.equal((await deliver(label(45, "alice", "other"))).jobs, undefined);
+  assert.deepEqual((await deliver(label(45, "alice"))).jobs, ["resource"]);
+  assert.equal((await deliver(label(45, "alice"))).jobs, undefined);
+  const notice = await until("job completion", () => replies(45)[0]);
+  assert.match(notice, /merged/);
+  const repairs = readdirSync(root).filter((file) => file.endsWith(".prompt") &&
+    readFileSync(join(root, file), "utf8").includes("live skipped"));
+  assert.equal(repairs.length, 1);
+  assert.match(readFileSync(join(root, repairs[0]), "utf8"), /missing detail/);
+  assert.equal(github.pulls.size, 1);
+  assert.equal((await deliver(label(45, "alice"))).jobs, undefined);
+  const [pull] = github.pulls.keys();
+  assert.match(github.issue(REPO, pull).body, /Closes #45\s+ok/);
+  const history = replies(pull);
+  assert.equal(history.length, 2);
+  assert.match(history[0], /missing detail/);
+  assert.match(history[0], /skipped — live/);
+  assert.match(history[1], /passed — live/);
+  assert.match(history[1], /passed — integration-tests/);
+  assert.match(history[1], /sign \(approved\)/);
+  const head = github.git(REPO, "rev-parse", "main");
+  assert.ok(notice.includes(head));
+  assert.equal(github.git(REPO, "cat-file", "-s", "main:resource.txt"), "4194000");
+  assert.equal(github.git(REPO, "show", "main:README.md"), "# api\nbuilt\ndetail");
+  const signatures = readdirSync(root).filter((name) => name.endsWith(".args") &&
+    readFileSync(join(root, name), "utf8").includes("You are the sign agent"));
+  assert.equal(signatures.length, 1);
+  const prompt = JSON.parse(readFileSync(join(root, signatures[0].replace(".args", ".prompt")), "utf8"));
+  assert.deepEqual(prompt.passedChecks, ["integration-tests"]);
+  assert.equal(prompt.candidate.head, head);
+  assert.deepEqual(prompt.results.test.tests, [{ name: "live", status: "passed" }]);
+});
+
+test("a concurrent push forces a new review, then the next queued issue builds on the merge", async () => {
+  const open = (number: number) => {
+    github.openIssue(REPO, number, "alice", "More work", "Update README");
+    const issue = github.issue(REPO, number);
+    issue.labels = [{ name: "resource" }];
+    return deliver(github.webhook("issues", {
+      action: "opened", issue, sender: issue.user, repository: { full_name: REPO, default_branch: "main" },
+    }));
+  };
+  github.beforeMerge = () => {
+    delete github.beforeMerge;
+    git("pull", "--ff-only", "origin", "main");
+    writeFileSync(join(work, "concurrent"), "keep this");
+    git("add", "concurrent");
+    git("commit", "-qm", "Concurrent push");
+    git("push", "-q", "origin", "main");
+  };
+  assert.deepEqual((await open(46)).jobs, ["resource"]);
+  assert.deepEqual((await open(47)).jobs, ["resource"]);
+  const first = await until("the repaired merge", () => replies(46)[0]);
+  assert.match(first, /merged/);
+  const second = await until("the next merge", () => replies(47)[0]);
+  assert.match(second, /merged/);
+  assert.equal(github.pulls.size, 3);
+  assert.equal(github.git(REPO, "show", "main:concurrent"), "keep this");
+  const prompts = readdirSync(root).filter((file) => file.endsWith(".args") &&
+    readFileSync(join(root, file), "utf8").includes("You are the sign agent"))
+    .map((file) => JSON.parse(readFileSync(join(root, file.replace(".args", ".prompt")), "utf8")));
+  const checked = prompts.filter((prompt) => prompt.issue.number === 46);
+  assert.equal(checked.length, 2);
+  assert.notEqual(checked[0].base.sha, checked[1].base.sha);
+  const last = prompts.find((prompt) => prompt.issue.number === 47);
+  assert.ok(first.includes(last.base.sha));
+  assert.ok(second.includes(last.candidate.head));
+  assert.equal(last.candidate.head, github.git(REPO, "rev-parse", "main"));
+});
+
+test("a new label retries a stopped issue with its updated instructions", async () => {
+  github.openIssue(REPO, 48, "alice", "New resource", "missing permission");
+  const issue = github.issue(REPO, 48);
+  issue.labels = [{ name: "resource" }];
+  const label = () => github.webhook("issues", {
+    action: "labeled", issue, label: issue.labels[0], sender: issue.user, repository: { full_name: REPO, default_branch: "main" },
+  });
+  const original = label();
+  assert.deepEqual((await deliver(original)).jobs, ["resource"]);
+  const stopped = await until("job stop", () => replies(48)[0]);
+  assert.match(stopped, /stopped.*build was blocked on run .*missing permission/);
+  issue.body = "Update README";
+  assert.equal((await deliver(original)).jobs, undefined);
+  assert.deepEqual((await deliver(label())).jobs, ["resource"]);
+  assert.match(await until("retried merge", () => replies(48)[1]), /merged/);
+  assert.equal((await deliver(label())).jobs, undefined);
+});

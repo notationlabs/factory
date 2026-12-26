@@ -252,6 +252,13 @@ export class OutpostContainer extends Container<Env> {
    * which has the router start watching the run.
    */
   async run(run: Run) {
+    if (run.job) {
+      // Schedule before acknowledging. If scheduling is repeated, the hub grants a single runner claim.
+      if (await this.ctx.storage.get("scheduled")) return;
+      await this.schedule(0, "deliver", { run, since: Date.now() } satisfies PendingRun);
+      await this.ctx.storage.put("scheduled", true);
+      return;
+    }
     // A retried inbox alarm dispatches the same run again.
     if (await this.ctx.storage.get(`${PENDING}${run.id}`)) return;
     await this.ctx.storage.put(`${PENDING}${run.id}`, run);
@@ -286,7 +293,7 @@ export class OutpostContainer extends Container<Env> {
     let started = false;
     try {
       await this.startAndWaitForPorts({
-        startOptions: { envVars: await this.env.DEPLOYER.credentials(run.runtimes, run.repo) },
+        startOptions: { envVars: await this.env.DEPLOYER.credentials(run.runtimes, run.repo, run.job?.node.secrets) },
         cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
       });
       started = true;
@@ -304,7 +311,7 @@ export class OutpostContainer extends Container<Env> {
         console.error(JSON.stringify({ run: run.id, waiting: true, ms: waited, error: message(error) }));
         const failure = rollout
           ? imageFailure(run.container, run.agent.runtime, waited, await this.failedBuild(run))
-          : waited < CAPACITY_WAIT_MS
+          : run.job || waited < CAPACITY_WAIT_MS
             ? undefined
             : capacityFailure(run.container, max);
         if (!failure) {
@@ -313,7 +320,7 @@ export class OutpostContainer extends Container<Env> {
             : capacityNotice(run.container, max);
           const posted = noticed ? undefined : await relay(run, notice);
           const next = posted ? { ...run, reply: { ...run.reply, message: posted } } : run;
-          await this.ctx.storage.put(key, next);
+          if (!run.job) await this.ctx.storage.put(key, next);
           await this.schedule(CAPACITY_RETRY_S, "deliver", { run: next, since, noticed: true } satisfies PendingRun);
           retrying = true;
           return;
@@ -532,7 +539,7 @@ export default {
     }
     const run = JSON.parse(body) as Run;
     if (!env.RUNTIMES.includes(run.agent.runtime)) return new Response("building", { status: 503 });
-    await env.OUTPOSTS.get(env.OUTPOSTS.idFromName(instanceName(run))).run(run);
+    await env.OUTPOSTS.get(env.OUTPOSTS.idFromName(run.job ? `job:${run.id}` : instanceName(run))).run(run);
     return new Response(null, { status: 202 });
   },
 };

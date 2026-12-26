@@ -1,0 +1,249 @@
+import type { JobEntry, JobNode, OutpostConfig } from "../contracts/outpost.ts";
+import { allowsRepo } from "../lib/repos.ts";
+import type { RouterStore } from "./handle.ts";
+import { LOST_AFTER_MS, REPLY_TTL_MS, signTicket, signTokenTicket, type Run, type RunReport } from "./run.ts";
+
+export type JobIssue = { number: number; title: string; body: string | null };
+export type JobFile = { path: string; mode: "100644" | "100755"; content: string | null };
+export type JobTest = { name: string; status: "passed" | "failed" | "skipped" };
+export type JobVerdict = { verdict: "approved" | "fix" | "blocked"; summary: string; tests?: JobTest[] };
+type Base = { branch: string; sha: string };
+type Candidate = { head: string; pull: number };
+
+export type JobAction =
+  | { kind: "base" }
+  | { kind: "publish"; base: Base; branch: string; issue: JobIssue; previous?: Candidate; files: JobFile[]; date: string }
+  | { kind: "merge"; base: Base; branch: string; candidate: Candidate }
+  | { kind: "notice"; issue: number; marker: string; text: string };
+
+export type JobResponse =
+  | { kind: "base"; base: Base }
+  | { kind: "published"; candidate: Candidate }
+  | { kind: "merged" | "notified" }
+  | { kind: "blocked"; reason: string };
+
+export type JobRun = {
+  node: JobNode;
+  issue: JobIssue;
+  base: Base;
+  candidate?: Candidate;
+  results: Record<string, JobVerdict>;
+  findings?: string;
+};
+
+export type JobSignal =
+  | { kind: "claim" | "heartbeat" | "lost" }
+  | { kind: "finish"; report?: RunReport; text: string };
+
+export type JobQueue = {
+  enqueue(job: JobRequest): Promise<boolean>;
+  signal(repo: string, run: string, event: JobSignal): Promise<boolean>;
+};
+
+export type JobRequest = {
+  repo: string;
+  connection: string;
+  origin: string;
+  issue: JobIssue;
+  name: string;
+  workflow: JobEntry;
+};
+
+type Attempt = { id: string; since: number; sent?: boolean; retries: number };
+export type JobWatch = { at: number; claimed?: boolean; end?: Extract<JobSignal, { kind: "finish" | "lost" }> | { kind: "lost" } };
+
+export type JobState = JobRequest & {
+  branch: string;
+  base?: Base;
+  candidate?: Candidate;
+  attempts: Record<string, Attempt>;
+  results: Record<string, JobVerdict>;
+  publication?: { files: JobFile[]; date: string };
+  repairs: number;
+  findings?: string;
+  outcome?: string;
+  errors: number;
+};
+
+export const startJob = (request: JobRequest): JobState => ({
+  ...request,
+  branch: `factory/job-${request.issue.number}-${crypto.randomUUID()}`,
+  attempts: {},
+  results: {},
+  repairs: 0,
+  errors: 0,
+});
+
+/** The runner claims the attempt before starting the agent. A second handoff can never claim it again. */
+export const signalJob = (watch: JobWatch, event: JobSignal, now: number) => {
+  if (watch.end) return event.kind === "finish" && watch.end.kind === "finish";
+  if (event.kind === "claim") {
+    if (watch.claimed) return false;
+    watch.claimed = true;
+  } else if (event.kind === "finish") {
+    if (event.report && !watch.claimed) return false;
+    watch.end = event;
+  } else if (event.kind === "lost") {
+    watch.end = { kind: "lost" };
+  }
+  watch.at = now;
+  return true;
+};
+
+const revision = (job: JobState) => job.candidate?.head ?? job.base!.sha;
+
+const dispatch = async (job: JobState, node: JobNode, id: string, outpost: OutpostConfig, store: RouterStore) => {
+  const { connection, origin, repo, workflow, issue, candidate, base, results, findings } = job;
+  const container = outpost.containers[workflow.container];
+  const agent = outpost.agents[node.agent];
+  const binding = store.config.connections?.[connection]?.channel;
+  const channel = binding ? store.channel(binding) : undefined;
+  if (!channel || !store.deployer || !container || !agent) throw new Error("The job's agent, container or hub is unavailable.");
+  const key = await store.rootKey();
+  const expires = Date.now() + REPLY_TTL_MS;
+  const ticket = { connection, run: id, job: repo, thread: { repo, issue: issue.number }, expires };
+  const refresh = { repo, container: workflow.container, job: true, expires };
+  const cloneToken = await channel.token(repo, { contents: "read" });
+  const run: Run = {
+    id, repo, trigger: job.name, container: workflow.container, runtimes: [agent.runtime],
+    files: container.files, timeoutMs: container.runTimeoutMs,
+    agent: { ...agent, id: node.agent },
+    conversation: { id: `job-${id}` },
+    job: { node, issue, base: base!, candidate, results, findings },
+    cloneToken, tokens: [],
+    reply: { url: `${origin}/relay`, ticket, signature: await signTicket(key, ticket), heartbeat: `${origin}/heartbeat` },
+    refresh: { url: `${origin}/tokens`, ticket: refresh, signature: await signTokenTicket(key, refresh) },
+  };
+  return store.deployer.run(run);
+};
+
+const stop = (job: JobState, reason: string) => {
+  job.outcome = `Job **${job.name}** stopped${job.candidate ? ` on #${job.candidate.pull}` : ""}. ${reason}`;
+};
+
+const repair = (job: JobState, findings: string) => {
+  if (++job.repairs > 3) return stop(job, `The repair limit was reached. ${findings}`);
+  job.findings = findings;
+  job.results = {};
+};
+
+const accept = (job: JobState, node: JobNode, report: RunReport, now: number) => {
+  const result = report.job;
+  if (report.commit !== revision(job) || !result || !["approved", "fix", "blocked"].includes(result.verdict) ||
+      typeof result.summary !== "string" || !result.summary.trim() || result.summary.length > 4000) {
+    return stop(job, `${node.id} returned an invalid result for ${revision(job)}.`);
+  }
+  if (result.verdict === "blocked") return stop(job, `${node.id} was blocked. ${result.summary}`);
+  if (node.check) {
+    const tests = result.tests;
+    if (!Array.isArray(tests) || !tests.length || tests.some((test) => !test?.name || !["passed", "failed", "skipped"].includes(test.status))) {
+      return stop(job, `${node.id} supplied no valid test report.`);
+    }
+    const failed = tests.filter((test) => test.status !== "passed");
+    if (failed.length) {
+      result.verdict = "fix";
+      result.summary = failed.map((test) => `${test.name} ${test.status}`).join(", ");
+    }
+  }
+  if (!node.needs.length) {
+    if (result.verdict !== "approved" || !report.files?.length) return stop(job, `${node.id} supplied no changes. ${result.summary}`);
+    job.publication = { files: report.files, date: new Date(now).toISOString() };
+  }
+  job.results[node.id] = result;
+};
+
+/**
+ * Advances a saved job by a checkpoint. The queue saves new attempt IDs before dispatch
+ * and the builder's changes before publication. Only the queue alarm advances the graph.
+ */
+export const advanceJob = async (
+  job: JobState, watches: Map<string, JobWatch>, store: RouterStore, now = Date.now(),
+): Promise<number | "done"> => {
+  const { repo, workflow, connection, issue, branch, base, candidate } = job;
+  const binding = store.config.connections?.[connection]?.channel;
+  const channel = binding ? store.channel(binding) : undefined;
+  if (!channel?.job) throw new Error(`Missing job channel ${connection}`);
+  const act = (action: JobAction) => channel.job!(repo, action);
+  if (job.outcome) {
+    const result = await act({ kind: "notice", issue: issue.number, marker: branch, text: job.outcome });
+    if (result.kind !== "notified") throw new Error("The job could not post its result.");
+    return "done";
+  }
+  const host = store.config.codeHost;
+  const outpost = await store.outpost(repo);
+  if (!host || connection !== `${host.provider}/${host.connection}` || !allowsRepo(host.allow, repo) ||
+      !outpost || JSON.stringify(outpost.jobs?.[job.name]) !== JSON.stringify(workflow)) {
+    stop(job, "The repository or workflow is no longer configured.");
+    return now;
+  }
+  if (!base) {
+    const result = await act({ kind: "base" });
+    if (result.kind !== "base") throw new Error("The hub couldn't read the default branch.");
+    job.base = result.base;
+    return now;
+  }
+  if (job.publication) {
+    const result = await act({ kind: "publish", issue, branch, base, previous: candidate, ...job.publication });
+    if (result.kind === "blocked") stop(job, result.reason);
+    else if (result.kind === "published") {
+      job.candidate = result.candidate;
+      delete job.findings;
+    } else throw new Error("The hub couldn't publish the changes.");
+    delete job.publication;
+    return now;
+  }
+  const nodes = workflow.nodes;
+  let wake = Infinity;
+  for (const node of nodes) {
+    const attempt = job.attempts[node.id];
+    if (!attempt) continue;
+    const watch = watches.get(attempt.id);
+    const expiry = (watch?.at ?? attempt.since) + LOST_AFTER_MS;
+    if (watch?.end?.kind === "finish" && watch.end.report?.job) {
+      accept(job, node, watch.end.report, now);
+      delete job.attempts[node.id];
+      if (job.outcome) return now;
+    } else if (watch?.end || now >= expiry || now >= attempt.since + REPLY_TTL_MS) {
+      if (attempt.retries >= 3) {
+        const error = watch?.end?.kind === "finish" ? watch.end.text : "The runner stopped responding.";
+        stop(job, `${node.id} exhausted its retries. ${error.slice(0, 1000)}`);
+        return now;
+      }
+      job.attempts[node.id] = { id: crypto.randomUUID(), since: now, retries: attempt.retries + 1 };
+      wake = now;
+    } else if (!attempt.sent && !watch?.claimed) {
+      if (await dispatch(job, node, attempt.id, outpost, store) === "building") {
+        wake = Math.min(wake, now + 30_000);
+      } else {
+        attempt.sent = true;
+        wake = Math.min(wake, expiry);
+      }
+    } else {
+      wake = Math.min(wake, expiry);
+    }
+  }
+  if (job.publication) return now;
+  const rejected = Object.entries(job.results).filter(([, result]) => result.verdict === "fix");
+  if (rejected.length) {
+    if (Object.keys(job.attempts).length) return wake;
+    repair(job, rejected.map(([id, result]) => `${id}: ${result.summary}`).join("\n"));
+    return now;
+  }
+  if (candidate && job.results[nodes.at(-1)!.id]?.verdict === "approved") {
+    const result = await act({ kind: "merge", branch, base, candidate });
+    if (result.kind === "merged") job.outcome = `Job **${job.name}** merged #${candidate.pull} at ${candidate.head}.`;
+    else if (result.kind === "blocked") stop(job, result.reason);
+    else if (result.kind === "base") {
+      job.base = result.base;
+      repair(job, "The base moved. Integrate the new base and resolve any conflicts.");
+    } else throw new Error("The hub couldn't merge the approved changes.");
+    return now;
+  }
+  for (const node of nodes) {
+    if (job.results[node.id] || job.attempts[node.id] || !node.needs.every((id) => job.results[id]?.verdict === "approved")) continue;
+    job.attempts[node.id] = { id: crypto.randomUUID(), since: now, retries: 0 };
+    wake = now;
+  }
+  if (!Number.isFinite(wake)) throw new Error("The workflow cannot make progress.");
+  return wake;
+};

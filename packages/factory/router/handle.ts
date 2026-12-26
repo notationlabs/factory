@@ -1,3 +1,4 @@
+import type { JobIssue, JobQueue } from "./jobs.ts";
 import type { Instance, ReleaseRequest, ShellAccess, ShellRefusal, ShellRequest } from "../contracts/hub.ts";
 import type { OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
 import type { AccessPermission, RepoPattern, RouterConfig, ServiceEntry } from "../contracts/router.ts";
@@ -116,6 +117,7 @@ export type RouterStore = {
   background?(task: Promise<unknown>): void;
   /** Where the router saves deliveries, which dispatches them and keeps the failed ones. */
   inbox: Inbox;
+  jobs?: JobQueue;
   /** Where the router keeps each repo's last deploy. Without it, operators can't list deploys. */
   deploys?: DeployLog;
   /** Where the router keeps each session's record, by its session ID. Without it, runs get no session ID, and replies no footer. */
@@ -241,6 +243,25 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
     matches.push({ trigger: id, author, run });
     dispatches.push({ trigger: id, run, state: "pending" });
   }
+  const jobs: string[] = [];
+  if (entry.provider === "github" && delivery.event === "issues") {
+    const { issue, action, label, sender } = delivery.payload as {
+      issue?: JobIssue & { pull_request?: unknown }; action: string; label?: { name: string }; sender?: { login: string };
+    };
+    if (issue && !issue.pull_request && Number.isSafeInteger(issue.number) && sender?.login) {
+      for (const [nameOfJob, workflow] of Object.entries(outpost.jobs ?? {})) {
+        if (!listens(outpost, workflow, entry.provider, name, delivery)) continue;
+        if (action === "labeled" && !workflow.match.labels.some((l) => l.toLowerCase() === label?.name.toLowerCase())) continue;
+        if ((await channel.match(workflow.match, delivery, selectors))?.result !== "allowed") continue;
+        if (!store.jobs) return json(503, { error: "The hub has no job queue." });
+        const accepted = await store.jobs.enqueue({
+          connection: key, origin, repo: delivery.repo, name: nameOfJob, workflow,
+          issue: { number: issue.number, title: issue.title, body: issue.body },
+        });
+        if (accepted) jobs.push(nameOfJob);
+      }
+    }
+  }
   if (dispatches.length) {
     const record: DeliveryRecord = {
       id,
@@ -256,13 +277,13 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
       return json(200, result);
     }
   }
-  const result = { ...summary, matches };
+  const result = { ...summary, matches, ...(jobs.length && { jobs }) };
   console.log(JSON.stringify(result));
   return json(202, result);
 };
 
 /** Whether `trigger` listens on a channel of the delivery's connection and scope, for the delivery's event. `name` is the connection's name. */
-const listens = (outpost: OutpostConfig, trigger: TriggerEntry, provider: string, name: string, delivery: Delivery<unknown>) => {
+const listens = (outpost: OutpostConfig, trigger: Pick<TriggerEntry, "channel" | "event">, provider: string, name: string, delivery: Delivery<unknown>) => {
   const target = outpost.channels?.[trigger.channel];
   return (
     trigger.event === delivery.event &&
@@ -726,6 +747,12 @@ const relay = async (request: Request, store: RouterStore) => {
   const { ticket, signature, text, message, done, silent } = body;
   const { delivery, run } = ticket;
   if (typeof text !== "string") return json(400, { error: "the body needs text" });
+  if (ticket.job && run) {
+    const accepted = await store.jobs?.signal(ticket.job, run, done === true
+      ? { kind: "finish", report: body.report, text: text.slice(0, 1000) }
+      : { kind: "heartbeat" });
+    return accepted ? json(200, { ok: true }) : json(409, { lost: true });
+  }
   if (message !== undefined && (typeof message?.id !== "string" || typeof message.signature !== "string")) {
     return json(400, { error: "the message needs id and signature" });
   }
@@ -855,6 +882,12 @@ const heartbeat = async (request: Request, store: RouterStore) => {
   if (found instanceof Response) return found;
   const { body, rootKey } = found;
   const { ticket, signature, message: posted, done, stopped } = body;
+  if (ticket.job && ticket.run) {
+    const accepted = await store.jobs?.signal(ticket.job, ticket.run, {
+      kind: body.claim === true ? "claim" : stopped || done ? "lost" : "heartbeat",
+    });
+    return json(200, { ok: true, lost: !accepted });
+  }
   if (typeof ticket.delivery !== "string" || typeof ticket.run !== "string") {
     return json(400, { error: "the ticket names no run" });
   }
@@ -895,6 +928,11 @@ const tokens = async (request: Request, store: RouterStore) => {
   if (!outpost) return json(404, { error: `${ticket.repo} has no outpost` });
   if (!outpost.containers[ticket.container]) return json(404, { error: `the outpost has no container ${ticket.container}` });
   try {
+    if (ticket.job) {
+      const channel = codeHostChannel(store)?.channel;
+      if (!channel) return json(503, { error: "The code host is unavailable." });
+      return json(200, { tokens: [], cloneToken: await channel.token(ticket.repo, { contents: "read" }) });
+    }
     const minted = await mintTokens(store, outpost, ticket.repo, ticket.container);
     return json(200, body.clone ? minted : minted.tokens);
   } catch (error) {

@@ -1,3 +1,4 @@
+import type { JobFile, JobRun, JobVerdict } from "./jobs.ts";
 import type { AgentEntry, ContainerEntry } from "../contracts/outpost.ts";
 import type { RunStats } from "../contracts/runner.ts";
 import type { ThreadMessage } from "./channel.ts";
@@ -11,6 +12,7 @@ import { deriveKey, hmacHex, timingSafeEqual } from "./keys.ts";
  * are where it dispatched the run. `expires` is in ms since the epoch.
  */
 export type ReplyTicket = {
+  job?: string;
   connection: string;
   thread: unknown;
   delivery?: string;
@@ -55,6 +57,8 @@ export type Relay = {
  * run took.
  */
 export type RunReport = {
+  job?: JobVerdict;
+  files?: JobFile[];
   runtime?: string;
   sessionId?: string;
   model?: string;
@@ -79,7 +83,7 @@ export type RelayResult = { ok: true; message?: ReplyMessage };
  * `stopped` says that the run's container is stopping before the run
  * finished, so the router marks the run lost at once.
  */
-export type Heartbeat = { ticket: ReplyTicket; signature: string; message?: ReplyMessage; done?: boolean; stopped?: boolean };
+export type Heartbeat = { claim?: boolean; ticket: ReplyTicket; signature: string; message?: ReplyMessage; done?: boolean; stopped?: boolean };
 
 /**
  * What the router answers to a `Heartbeat`. `lost` means that the router has
@@ -98,7 +102,7 @@ export type MessagesRequest = { ticket: ReplyTicket; signature: string };
 export type MessagesResult = { messages: ThreadMessage[] };
 
 /** Which container's policy tokens the router mints again: a container of the repo's outpost. `expires` is in ms since the epoch. */
-export type TokenTicket = { repo: string; container: string; expires: number };
+export type TokenTicket = { job?: boolean; repo: string; container: string; expires: number };
 
 /**
  * What the runner posts to a run's `refresh.url`. The router answers with
@@ -131,6 +135,7 @@ export type BuildReportRequest = { report: BuildReport; signature: string };
 
 /** What a container's runner needs for one trigger match. */
 export type Run = {
+  job?: JobRun;
   id: string;
   repo: string;
   trigger: string;

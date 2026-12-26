@@ -103,7 +103,7 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
     return releaseShell(await outpostAccess(this.env, request.repo, request.container), request);
   }
 
-  async credentials(runtimes: string[], repo: string) {
+  async credentials(runtimes: string[], repo: string, requested?: string[]) {
     const env: Record<string, string> = {};
     for (const runtime of runtimes) {
       const account = this.env.ACCOUNTS[runtime];
@@ -111,9 +111,13 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
       for (const name of account.secrets) env[name] = await (this.env[name] as SecretsStoreSecret).get();
     }
     for (const secret of this.env.OUTPOST_SECRETS ?? []) {
+      if (requested ? !requested.includes(secret.name) : secret.jobsOnly) continue;
       if (allowsRepo(secret.allowedRepos, repo)) {
         env[secret.name] = await (this.env[secret.binding] as SecretsStoreSecret).get();
       }
+    }
+    for (const name of requested ?? []) {
+      if (!env[name]) throw new Error(`Missing required job secret ${name}`);
     }
     return env;
   }

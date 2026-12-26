@@ -38,6 +38,7 @@ export class FakeGithub {
   readonly #rootKey: string;
   readonly #roles: Record<string, Role>;
   readonly #issues = new Map<string, Issue>();
+  readonly pulls = new Map<number, string>();
   #ids = 1000;
 
   constructor(options: { remotes: string; rootKey: string; roles: Record<string, Role> }) {
@@ -110,7 +111,7 @@ export class FakeGithub {
     const text = await request.text();
     const body = text ? JSON.parse(text) : undefined;
     const [, repo = "", rest = ""] = url.pathname.match(/^\/repos\/([^/]+\/[^/]+)\/?(.*)$/) ?? [];
-    for (const [route, answer] of this.#routes(repo, body)) {
+    for (const [route, answer] of this.#routes(repo, body, url.searchParams.get("head"))) {
       const [method, pattern] = route.split(" ") as [string, string];
       const match = (repo ? rest : url.pathname).match(new RegExp(`^${pattern}$`));
       if (method === request.method && match) return answer(...match.slice(1).map(decodeURIComponent));
@@ -118,8 +119,11 @@ export class FakeGithub {
     throw new Error(`The fake GitHub has no ${request.method} ${url.pathname}.`);
   }
 
-  #routes(repo: string, body: any): [string, (...groups: string[]) => Response][] {
+  #routes(repo: string, body: any, head: string | null): [string, (...groups: string[]) => Response][] {
     if (!repo) return [["POST /app/installations/7/access_tokens", () => json({ token: `token-${JSON.stringify(body.permissions)}`, expires_at: new Date(Date.now() + 3600_000) })]];
+    const pull = (number: number, ref: string) => ({
+      number, state: "open", base: { ref: "main" }, head: { ref, sha: this.git(repo, "rev-parse", ref), repo: { full_name: repo } },
+    });
     const react = (reactions: Map<number, string>) => {
       const [found] = [...reactions].find(([, content]) => content === body.content) ?? [];
       const id = found ?? ++this.#ids;
@@ -130,6 +134,47 @@ export class FakeGithub {
     const commentOf = (id: string) => comments().find((c) => c.id === Number(id));
     return [
       ["GET ", () => json({ default_branch: "main" })],
+      ["GET git/ref/heads/(.+)", (branch) => {
+        try {
+          return json({ object: { sha: this.git(repo, "rev-parse", `refs/heads/${branch}`) } });
+        } catch {
+          return notFound();
+        }
+      }],
+      ["POST git/refs", () => {
+        this.git(repo, "update-ref", body.ref, body.sha, "");
+        return json({}, 201);
+      }],
+      ["PATCH git/refs/heads/(.+)", (branch) => {
+        if (body.force !== false) throw new Error("Forced branch update");
+        this.git(repo, "merge-base", "--is-ancestor", branch, body.sha);
+        this.git(repo, "update-ref", `refs/heads/${branch}`, body.sha);
+        return json({});
+      }],
+      ["POST git/trees", () => {
+        const run = (args: string[], input?: string) => execFileSync("git", ["--git-dir", join(this.#remotes, `${repo}.git`), ...args],
+          { input, stdio: "pipe" }).toString().trim();
+        run(["read-tree", body.base_tree]);
+        for (const file of body.tree) {
+          if (file.sha === null) run(["update-index", "--force-remove", file.path]);
+          else run(["update-index", "--add", "--cacheinfo", file.mode, run(["hash-object", "-w", "--stdin"], file.content), file.path]);
+        }
+        return json({ sha: run(["write-tree"]) });
+      }],
+      ["POST git/commits", () => {
+        const sha = execFileSync("git", [
+          "--git-dir", join(this.#remotes, `${repo}.git`), "-c", "user.name=t", "-c", "user.email=t@t",
+          "commit-tree", body.tree, ...body.parents.flatMap((parent: string) => ["-p", parent]), "-m", body.message,
+        ], { env: { ...process.env, GIT_AUTHOR_DATE: body.author.date, GIT_COMMITTER_DATE: body.committer.date } }).toString().trim();
+        return json({ sha });
+      }],
+      ["POST pulls", () => {
+        const number = ++this.#ids;
+        this.pulls.set(number, body.head);
+        return json(pull(number, body.head));
+      }],
+      ["GET pulls", () => json([...this.pulls].filter(([, ref]) => head === `${repo.split("/")[0]}:${ref}`).map(([number, ref]) => pull(number, ref)))],
+      ["GET pulls/(\\d+)", (id) => json(pull(Number(id), this.pulls.get(Number(id))!))],
       ["GET installation", () => json({ id: 7, permissions: { contents: "write", issues: "write", pull_requests: "write" } })],
       ["GET collaborators/([^/]+)/permission", (login = "") => {
         const role = this.#roles[login];

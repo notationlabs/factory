@@ -12,7 +12,7 @@ export type DeployerService = {
   /** Whether `signature` is the deployer's signature of a request to `path` of the outpost Worker `worker`, other than a run. */
   verifyRequest(worker: string, path: string, timestamp: string, body: string, signature: string): Promise<boolean>;
   /** The secrets of the accounts of `runtimes`, and the outpost secrets that allow `repo`, by the env var names that containers read them as. */
-  credentials(runtimes: string[], repo: string): Promise<Record<string, string>>;
+  credentials(runtimes: string[], repo: string, requested?: string[]): Promise<Record<string, string>>;
   /** The source of the hub's runner module at `path`, such as `runtimes/claude.ts`, or null if it has none. */
   runnerModule(path: string): Promise<string | null>;
   credential(request: CredentialRequest): Promise<CredentialResult>;

@@ -15,6 +15,22 @@ session="session-$(basename "$PWD")"
 mkdir -p "$CLAUDE_CONFIG_DIR/projects/p"
 echo "call $n" >> "$CLAUDE_CONFIG_DIR/projects/p/$session.jsonl"
 echo '{"type":"system","subtype":"init","model":"claude-opus-5-5","session_id":"'"$session"'"}'
+if echo "$*" | grep -q "unattended job"; then
+  if echo "$*" | grep -q "You are the build agent"; then
+    if grep -q "missing detail" "${calls}.$n.prompt"; then echo detail >> README.md
+    else echo built >> README.md
+    fi
+    git commit -q -a -m "Build"
+  fi
+  verdict=approved
+  summary=ok
+  if echo "$*" | grep -q "You are the review agent" && ! grep -q detail README.md; then
+    verdict=fix
+    summary="missing detail"
+  fi
+  node -e 'console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,result:JSON.stringify({verdict:process.argv[1],summary:process.argv[2]})}))' "$verdict" "$summary"
+  exit
+fi
 result="Nothing to do."
 if grep -q "fix the README" "${calls}.$n.prompt" && ! grep -q fixed README.md; then
   echo fixed >> README.md

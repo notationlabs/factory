@@ -1,3 +1,4 @@
+import type { JobAction, JobResponse } from "./jobs.ts";
 /**
  * What a platform gives a channel: the secrets and values that the
  * connection declared for it, by name.
@@ -131,6 +132,7 @@ interface ChannelBase<E> {
     selectors: unknown[],
   ): AuthorCheck | undefined | Promise<AuthorCheck | undefined>;
   /** Sets up the platform side of the connection, such as a webhook, to deliver to `url`. Throws if it fails. */
+  job?(repo: string, action: JobAction): Promise<JobResponse>;
   sync(url: string): Promise<void>;
   /** For a code host's channel: the files under `dir` in `repo` at `ref`, or at the default branch's head. */
   read?(repo: string, dir: string, ref?: string): Promise<SourceFiles>;
@@ -240,7 +242,7 @@ export type ChannelModule = { channel(ctx: ChannelContext): Channel<any> };
 
 /** A channel as the router calls it, where each call may cross to another process. */
 export type RemoteChannel<E = unknown> = {
-  [K in keyof Channel<E>]-?: (
+  [K in Exclude<keyof Channel<E>, "job">]-?: (
     ...args: Parameters<NonNullable<Channel<E>[K]>>
   ) => Promise<Awaited<ReturnType<NonNullable<Channel<E>[K]>>>>;
-};
+} & Pick<Channel<E>, "job">;

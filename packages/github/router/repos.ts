@@ -25,7 +25,7 @@ const UNSENT = new Set([521, 522, 523, 525, 526]);
  */
 const repeatable = (method: string, path: string) => method === "GET" || path.endsWith("/access_tokens");
 
-const github = async (
+export const github = async (
   method: string,
   path: string,
   token: string,

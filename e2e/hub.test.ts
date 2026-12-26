@@ -186,3 +186,46 @@ test("an outpost that doesn't evaluate shows its error on the repo, and the last
   assert.match(status().error, /half done/);
   assert.ok(hub.outposts.get(REPO)!.config.triggers.mention);
 });
+
+test("a labelled issue goes through review, repair, checks and sign-off on the merged commit", async () => {
+  await pushOutpost(INFRA + `
+import { Job } from "@notation/factory";
+new Job("resource", {
+  event: issues.issue({ labels: ["resource"], from: github.collaborators() }),
+  container: dev,
+  workflow: (node) => {
+    const build = node("build", { agent: coder });
+    const review = node("review", [build], { agent: coder });
+    const check = node("test", [build], { agent: coder, check: "echo '[{\\"name\\":\\"live\\",\\"status\\":\\"passed\\"}]'" });
+    return node("sign", [review, check], { agent: coder });
+  },
+});`);
+  await until("job deployment", () => status().state === "deployed");
+  const label = (number: number, login: string, name = "resource") => {
+    const issue = github.issue(REPO, number);
+    issue.labels = [{ name }];
+    return github.webhook("issues", {
+      action: "labeled", issue, label: { name }, sender: { login, type: "User" },
+      repository: { full_name: REPO, default_branch: "main" },
+    });
+  };
+  github.openIssue(REPO, 44, "mallory", "Untrusted", "Do not run");
+  github.openIssue(REPO, 45, "alice", "New resource", "Update README");
+  assert.equal((await deliver(label(44, "alice"))).jobs, undefined);
+  assert.equal((await deliver(label(45, "mallory"))).jobs, undefined);
+  assert.equal((await deliver(label(45, "alice", "other"))).jobs, undefined);
+  assert.deepEqual((await deliver(label(45, "alice"))).jobs, ["resource"]);
+  assert.equal((await deliver(label(45, "alice"))).jobs, undefined);
+  const notice = await until("job completion", () => replies(45)[0]);
+  assert.match(notice, /merged/);
+  assert.equal(github.pulls.size, 1);
+  const head = github.git(REPO, "rev-parse", "main");
+  assert.ok(notice.includes(head));
+  assert.equal(github.git(REPO, "show", "main:README.md"), "# api\nbuilt\ndetail");
+  const signatures = readdirSync(root).filter((name) => name.endsWith(".args") &&
+    readFileSync(join(root, name), "utf8").includes("You are the sign agent"));
+  assert.equal(signatures.length, 1);
+  const prompt = JSON.parse(readFileSync(join(root, signatures[0].replace(".args", ".prompt")), "utf8"));
+  assert.equal(prompt.candidate.head, head);
+  assert.deepEqual(prompt.results.test.tests, [{ name: "live", status: "passed" }]);
+});

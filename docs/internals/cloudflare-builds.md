@@ -49,6 +49,8 @@ Using `isomorphic-git` over an in-memory `memfs` volume in `packages/cloudflare/
 | `.factory/*` | Repository outpost files untouched |
 | `factory-runtimes/<id>.sh` | Runtime `setup` scripts from bound `accounts` |
 | `Dockerfile` | Container `image` or default Debian Dockerfile plus injected `factoryLayers` |
+| `.env` | Sets `WRANGLER_DOCKER_BIN=./factory-docker` for Wrangler |
+| `factory-docker` | Executable shell script that retries a push if Docker times out waiting for response headers |
 | `wrangler.json` | Worker and container config with `no_bundle`, `max_instances` from `maxInstances`, `regions`, and `sleepAfter` |
 | `outpost.js` | Pre-bundled `outpost.gen.ts` hosting `OutpostContainer` |
 
@@ -67,6 +69,8 @@ Repository Dockerfiles only need project toolchains because `factoryLayers` appe
 A trigger doesn't build the push that came before it, so the deployer starts the first build through the API. It starts a build that fails again once, after 2 minutes. When a newer source replaces a running build, the old commit's check shows that the build was cancelled.
 
 ## Retries
+
+The registry can store a layer before Docker times out waiting for its response. In that case, `factory-docker` retries `docker push` with the same tag after 5, 10 and 20 seconds. Docker can then skip the layers the registry has stored. Rebuilding the image can change the layer digests and force another upload. The script passes all other Docker commands straight through.
 
 `RepoSync` tries a deploy that fails up to 8 times, over about an hour. Each failure shows on the repo. A config that can't be deployed, such as one that names a missing image, isn't tried again until the next push.
 

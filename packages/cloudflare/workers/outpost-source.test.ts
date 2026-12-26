@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import * as v from "valibot";
 import { AuthorizedKeySchema } from "./outpost-settings.ts";
 import { imageSource, instanceType, sshConfig, wranglerConfig } from "./outpost-source.ts";
@@ -11,6 +11,53 @@ import { imageSource, instanceType, sshConfig, wranglerConfig } from "./outpost-
 const DOCKERFILE = "FROM oven/bun:1-debian\nRUN apt-get install -y git\n";
 const accounts = { claude: { setup: "install claude\n" }, droid: { setup: "install droid\n" } };
 const container = { runtimes: ["claude"], policies: [], files: {} };
+
+const runDocker = (t: TestContext, command: string, behavior: string) => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-docker-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { source } = imageSource(container, {}, accounts, DOCKERFILE);
+  const bin = source[".env"]!.trim().split("=")[1]!;
+  writeFileSync(join(dir, bin), source[bin.slice(2)]!, { mode: 0o755 });
+  writeFileSync(join(dir, "docker"), `#!/bin/sh
+echo "$@" >> calls
+${behavior}
+`, { mode: 0o755 });
+  writeFileSync(join(dir, "sleep"), "#!/bin/sh\necho sleep \"$@\" >> calls\n", { mode: 0o755 });
+  const result = spawnSync(bin, [command, "image:tag"], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+  });
+  assert.ifError(result.error);
+  return { ...result, calls: readFileSync(join(dir, "calls"), "utf8").trim().split("\n") };
+};
+
+const timeout = 'echo "net/http: timeout awaiting response headers" >&2\nexit 17';
+
+test("a registry timeout retries the same push and returns Docker's output", (t) => {
+  const result = runDocker(t, "push", `if [ -e attempted ]; then echo pushed; exit 0; fi\ntouch attempted\n${timeout}`);
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, "pushed\n");
+  assert.match(result.stderr, /timeout awaiting response headers/);
+  assert.deepEqual(result.calls, ["push image:tag", "sleep 5", "push image:tag"]);
+});
+
+test("a push that keeps timing out fails after three retries", (t) => {
+  const result = runDocker(t, "push", timeout);
+  assert.equal(result.status, 17);
+  const push = "push image:tag";
+  assert.deepEqual(result.calls, [push, "sleep 5", push, "sleep 10", push, "sleep 20", push]);
+});
+
+test("Docker build timeouts and rejected pushes fail immediately", (t) => {
+  const build = runDocker(t, "build", timeout);
+  assert.equal(build.status, 17);
+  assert.deepEqual(build.calls, ["build image:tag"]);
+  const push = runDocker(t, "push", 'echo denied >&2\nexit 23');
+  assert.equal(push.status, 23);
+  assert.equal(push.stderr, "denied\n");
+  assert.deepEqual(push.calls, ["push image:tag"]);
+});
 
 /** The lines of Factory's layers, in order, as a pattern. */
 const LAYERS =

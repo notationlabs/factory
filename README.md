@@ -13,7 +13,7 @@ An organisation runs one central hub and one outpost per repository.
 | Side | Purpose |
 | --- | --- |
 | `factory.infra.ts` | Hub deployed with Notation declaring a router, deployer, vault, connections, and agent accounts |
-| `.factory/infra.ts` | Repository outpost applied by the hub's deployer declaring channels, containers, policies, agents, and triggers |
+| `.factory/infra.ts` | Repository outpost applied by the hub's deployer declaring channels, containers, policies, agents, triggers, and jobs |
 
 The router receives events from each connection. The deployer provisions containers. The vault holds secrets, and the router and deployer each bind only the secrets they use. Each secret takes a Notation [credential](https://github.com/notationlabs/notation/blob/main/docs/core/secrets.md) from a source such as `sources.Env` in `@notation/std/resources` or an API key issued by a resource.
 

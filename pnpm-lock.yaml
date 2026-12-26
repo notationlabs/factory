@@ -36,11 +36,11 @@ importers:
         specifier: workspace:*
         version: link:packages/github
       '@notation/resource':
-        specifier: 0.38.0
-        version: 0.38.0
+        specifier: 0.39.0
+        version: 0.39.0
       '@notation/std':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@5.9.3)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@5.9.3)
       '@pokit/core':
         specifier: ^1.0.2
         version: 1.0.2
@@ -82,14 +82,14 @@ importers:
   e2e:
     dependencies:
       '@notation/cli':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       '@notation/cloudflare':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       '@notation/core':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       '@notation/factory':
         specifier: workspace:*
         version: link:../packages/factory
@@ -100,20 +100,20 @@ importers:
         specifier: workspace:*
         version: link:../packages/github
       '@notation/resource':
-        specifier: 0.38.0
-        version: 0.38.0
+        specifier: 0.39.0
+        version: 0.39.0
       '@notation/std':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
 
   examples/hub:
     dependencies:
       '@notation/cli':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       '@notation/core':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       '@notation/factory':
         specifier: workspace:*
         version: link:../../packages/factory
@@ -136,8 +136,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/github
       '@notation/std':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
 
   examples/outpost-1:
     dependencies:
@@ -160,8 +160,8 @@ importers:
   packages/claude:
     dependencies:
       '@notation/resource':
-        specifier: 0.38.0
-        version: 0.38.0
+        specifier: 0.39.0
+        version: 0.39.0
       valibot:
         specifier: ^1.1.0
         version: 1.5.0(typescript@7.0.2)
@@ -176,8 +176,8 @@ importers:
         specifier: workspace:*
         version: link:../github
       '@notation/resource':
-        specifier: 0.38.0
-        version: 0.38.0
+        specifier: 0.39.0
+        version: 0.39.0
 
   packages/cloudflare:
     dependencies:
@@ -185,26 +185,26 @@ importers:
         specifier: 0.3.7
         version: 0.3.7
       '@notation/build':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       '@notation/cloudflare':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       '@notation/core':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       '@notation/durable':
         specifier: 0.12.0
         version: 0.12.0
       '@notation/reconciler':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       '@notation/resource':
-        specifier: 0.38.0
-        version: 0.38.0
+        specifier: 0.39.0
+        version: 0.39.0
       '@notation/std':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       isomorphic-git:
         specifier: 1.44.16
         version: 1.44.16
@@ -222,8 +222,8 @@ importers:
   packages/codex:
     dependencies:
       '@notation/resource':
-        specifier: 0.38.0
-        version: 0.38.0
+        specifier: 0.39.0
+        version: 0.39.0
       valibot:
         specifier: ^1.1.0
         version: 1.5.0(typescript@7.0.2)
@@ -235,8 +235,8 @@ importers:
   packages/cursor:
     dependencies:
       '@notation/resource':
-        specifier: 0.38.0
-        version: 0.38.0
+        specifier: 0.39.0
+        version: 0.39.0
       valibot:
         specifier: ^1.1.0
         version: 1.5.0(typescript@7.0.2)
@@ -248,8 +248,8 @@ importers:
   packages/droid:
     dependencies:
       '@notation/resource':
-        specifier: 0.38.0
-        version: 0.38.0
+        specifier: 0.39.0
+        version: 0.39.0
       valibot:
         specifier: ^1.1.0
         version: 1.5.0(typescript@7.0.2)
@@ -261,14 +261,14 @@ importers:
   packages/factory:
     dependencies:
       '@notation/core':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       '@notation/resource':
-        specifier: 0.38.0
-        version: 0.38.0
+        specifier: 0.39.0
+        version: 0.39.0
       '@notation/std':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       sucrase:
         specifier: ^3.35.1
         version: 3.35.1
@@ -279,8 +279,8 @@ importers:
   packages/github:
     dependencies:
       '@notation/resource':
-        specifier: 0.38.0
-        version: 0.38.0
+        specifier: 0.39.0
+        version: 0.39.0
       valibot:
         specifier: ^1.1.0
         version: 1.5.0(typescript@7.0.2)
@@ -292,14 +292,14 @@ importers:
   packages/railway:
     dependencies:
       '@notation/core':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       '@notation/resource':
-        specifier: 0.38.0
-        version: 0.38.0
+        specifier: 0.39.0
+        version: 0.39.0
       '@notation/std':
-        specifier: 0.38.0
-        version: 0.38.0(typescript@7.1.2)
+        specifier: 0.39.0
+        version: 0.39.0(typescript@7.1.2)
       valibot:
         specifier: ^1.1.0
         version: 1.5.0(typescript@7.0.2)
@@ -311,8 +311,8 @@ importers:
   packages/slack:
     dependencies:
       '@notation/resource':
-        specifier: 0.38.0
-        version: 0.38.0
+        specifier: 0.39.0
+        version: 0.39.0
       valibot:
         specifier: ^1.1.0
         version: 1.5.0(typescript@7.0.2)
@@ -1253,22 +1253,22 @@ packages:
   '@notation/blueprints-schema@2.3.1':
     resolution: {integrity: sha512-aoZR0xknJig+4Sx/DfULd9I33EiQNjbyzSZuTbwmdSdQxIr4EwgC5wXVFwzGrQTCDFpp7OA4TjSzfsBgOCQKJA==}
 
-  '@notation/build@0.38.0':
-    resolution: {integrity: sha512-8xmXoeAq+XF2kpIOhvWoaBQ9KgOHG3POHORpcKJp76XCA88fbFAUdb6V/QtkWIcrk1M+q+CnC+0nG1cLLnYBBg==}
+  '@notation/build@0.39.0':
+    resolution: {integrity: sha512-6as+kEaCaAUsB4nWRGn0+6Q7kiaRAEAUOyiDLUk+s5VA9IcbC7EpTdTKOm4iWbjuPZwMYaeQhsOrvFKuISPtFQ==}
 
-  '@notation/cli@0.38.0':
-    resolution: {integrity: sha512-N5K40WSCpZ64wp2YkuYUM4LJ1rUbD/0kJSDlC8NeA+f4/PhOAeHlKz2iBv2wxDsjrZIiNC43eG2vK0POlVCbkg==}
+  '@notation/cli@0.39.0':
+    resolution: {integrity: sha512-YqN30hxmK49CvDdr6Z/OeLU9GyBglAbEVL0d7ORj5fLd0meFQL1uSswOBbbD3r5OXx+yCeJNk//Vc9Jdn02QrQ==}
     engines: {node: '>=22.13'}
     hasBin: true
 
-  '@notation/cloudflare@0.38.0':
-    resolution: {integrity: sha512-VV4Vo2eP+2qVV29bhhjZOOXS7aM2pfQVZBjnQMwGYXQfOPQZJDxLkA5lpEN2MbUkMoKMKUBJ9ks3xxKBi8eU6w==}
+  '@notation/cloudflare@0.39.0':
+    resolution: {integrity: sha512-/CDMnxl6wtmEJ2GcuCQtfpfTm4HSJpeiexEON0KyGSkyCHLHYzHtr5u7POkVhiZOME3Aee2+ewoTAQi9vStE7w==}
 
-  '@notation/core@0.38.0':
-    resolution: {integrity: sha512-p47SvXIyk5fDZoT7Mva0J1Hp7qk/NU1KwCWnCmSQxy0C3zE03YkX3XubMHIfo4kaW7zqiqaRYhOk7w8jKv1FCg==}
+  '@notation/core@0.39.0':
+    resolution: {integrity: sha512-PkBZktk+74hCtrYdv8t5WGSBAj+9YhpzzBgQZxvL+5x50ri+/0VtbaCdFkw+9Uoaw92a3BVxJIUig0on6Ija7A==}
 
-  '@notation/dashboard@0.38.0':
-    resolution: {integrity: sha512-Y1JMkBP7fI5DXihfVFMiGKqCyVSGPrH+9Nv6fxnu3Kbv2eM+yIYwIxGS+IczEi7dF+v5v4cPNB6LBxjdNf9m/A==}
+  '@notation/dashboard@0.39.0':
+    resolution: {integrity: sha512-4LJJe24k9vrlpFO7j4cY12E0dABCIVQi0IoVEQqoECSV+4h4CiUOZYlNWRhLgHxSAF2qkS3iGjDgDPLBinksqA==}
 
   '@notation/docs@git+ssh://git@github.com/djgrant/docs.git#43c185f173a6988e623d23a31bd7c9e57dfea630&path:/packages/docs':
     resolution: {commit: 43c185f173a6988e623d23a31bd7c9e57dfea630, path: /packages/docs, repo: git@github.com:djgrant/docs.git, type: git}
@@ -1284,20 +1284,20 @@ packages:
   '@notation/durable@0.12.0':
     resolution: {integrity: sha512-zSmGg3YabfbcF7viONmXluL7RPN+BlvG/IKFtu75RUSy+Se4VMxWxTkMBeTk0TV/+nRWJSEUGdFDTRfC3YcDYw==}
 
-  '@notation/reconciler@0.38.0':
-    resolution: {integrity: sha512-6FN2pS69y862++Q9eBGjHWGGdGNHNWShkPLaUniTI2nftY6MqFNiKPqCl47tQ6ctNh/p+DfZXs03/L3MWQDMDA==}
+  '@notation/reconciler@0.39.0':
+    resolution: {integrity: sha512-c5P399ToF/wIDj8JO4ckcuMI81q1oRg1ImACI4kH2oGiVxpwvPJ/ra4jf0siu1JwRVtIG7QUV+y4ydD/dM4DCw==}
 
-  '@notation/resource@0.38.0':
-    resolution: {integrity: sha512-YVXfpE+Lj17D0gyOS3XbH822WQX05SCWnwtvg6M1IqVyjEZAEamv2VV+Jq9U4GGZZSWZgDwo4fu96t2Vi4k7mg==}
+  '@notation/resource@0.39.0':
+    resolution: {integrity: sha512-ptaYdQB9LlX5eQjXuAXU46g5/VQOZ5igsPv8xjeDjetB1T2MK/lmXwnfzNoxzTpWgYxEoRykMTnm0zodwX7HlA==}
 
-  '@notation/state@0.38.0':
-    resolution: {integrity: sha512-40xrunSbzAkEXc9yiRJ+OqwDYK53JgMLaf5jVM9PerrmXE1ANrwhf4Ker9e2s3cJK+9ve+tigU/d2H2nnUc8gg==}
+  '@notation/state@0.39.0':
+    resolution: {integrity: sha512-MIQ74v81HmYPUivJ3bGlCzRuIlVTkvWPBTf1EU/g11EfONTwWqMtAnYo82YsX0/eMue9bPT2Ienf0XliJGq0Ew==}
 
-  '@notation/std@0.38.0':
-    resolution: {integrity: sha512-EbzFAzwLFlCtxDFZ9okjLdg3KA6o+5hSeyjNvKcVj5Rtycv2Jz5TGlfDbBQIjvqmh7vHa0Ks3/X2X4kwifuIDw==}
+  '@notation/std@0.39.0':
+    resolution: {integrity: sha512-kBfPn6zqW3VA5DY8Cln+YnS9S84mwA1egrL+F+FXKREMxA0EF2oDS5dhW1ULaCX6NMeWOgc4QSe6cLVrfI0o7g==}
 
-  '@notation/utils@0.38.0':
-    resolution: {integrity: sha512-uTfw8S/+pYC+yMTCPVLf3gDWcffq6435XPHA46cW1YgOgsOznXk5X0WKoEY8c0yssAH9k2H5U6RxIg0dDbMsFQ==}
+  '@notation/utils@0.39.0':
+    resolution: {integrity: sha512-UYw1uGmye7+mnu1wGy++95y2xXlZWhTVaU2cJoJWCYi/tIsEmBZfi7mR704o3SCqNicF2R0WR5nz/Za48TAjgQ==}
 
   '@oozcitak/dom@3.0.1':
     resolution: {integrity: sha512-ycdCiL6+/vHdf8RD1JuWuPdIVzOiWXsWL/KUiBsadfxURZZAa3iIplYc4AXryDnzl3WCRm1z+ulfJ+PgdTcOXQ==}
@@ -5230,48 +5230,48 @@ snapshots:
       '@standard-schema/spec': 1.1.0
       zod: 4.6.7
 
-  '@notation/build@0.38.0(typescript@7.1.2)':
+  '@notation/build@0.39.0(typescript@7.1.2)':
     dependencies:
-      '@notation/core': 0.38.0(typescript@7.1.2)
-      '@notation/resource': 0.38.0
+      '@notation/core': 0.39.0(typescript@7.1.2)
+      '@notation/resource': 0.39.0
       fflate: 0.8.3
       magic-string: 0.30.21
       rolldown: 1.3.2
     transitivePeerDependencies:
       - typescript
 
-  '@notation/cli@0.38.0(typescript@7.1.2)':
+  '@notation/cli@0.39.0(typescript@7.1.2)':
     dependencies:
-      '@notation/build': 0.38.0(typescript@7.1.2)
-      '@notation/core': 0.38.0(typescript@7.1.2)
-      '@notation/dashboard': 0.38.0
+      '@notation/build': 0.39.0(typescript@7.1.2)
+      '@notation/core': 0.39.0(typescript@7.1.2)
+      '@notation/dashboard': 0.39.0
       chokidar: 4.0.3
       commander: 13.1.0
       rolldown: 1.3.2
     transitivePeerDependencies:
       - typescript
 
-  '@notation/cloudflare@0.38.0(typescript@7.1.2)':
+  '@notation/cloudflare@0.39.0(typescript@7.1.2)':
     dependencies:
       '@cloudflare/workers-types': 5.20261012.1
       '@notation/blueprints-cloudflare': 0.13.0
       '@notation/blueprints-core': 0.2.1
-      '@notation/build': 0.38.0(typescript@7.1.2)
-      '@notation/core': 0.38.0(typescript@7.1.2)
-      '@notation/resource': 0.38.0
-      '@notation/std': 0.38.0(typescript@7.1.2)
-      '@notation/utils': 0.38.0
+      '@notation/build': 0.39.0(typescript@7.1.2)
+      '@notation/core': 0.39.0(typescript@7.1.2)
+      '@notation/resource': 0.39.0
+      '@notation/std': 0.39.0(typescript@7.1.2)
+      '@notation/utils': 0.39.0
       valibot: 1.5.0(typescript@7.1.2)
     transitivePeerDependencies:
       - typescript
 
-  '@notation/core@0.38.0(typescript@5.9.3)':
+  '@notation/core@0.39.0(typescript@5.9.3)':
     dependencies:
       '@notation/durable': 0.12.0
-      '@notation/reconciler': 0.38.0(typescript@5.9.3)
-      '@notation/resource': 0.38.0
-      '@notation/state': 0.38.0
-      '@notation/utils': 0.38.0
+      '@notation/reconciler': 0.39.0(typescript@5.9.3)
+      '@notation/resource': 0.39.0
+      '@notation/state': 0.39.0
+      '@notation/utils': 0.39.0
       esbuild: 0.25.12
       js-base64: 3.9.6
       lodash-es: 4.18.1
@@ -5281,13 +5281,13 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@notation/core@0.38.0(typescript@7.1.2)':
+  '@notation/core@0.39.0(typescript@7.1.2)':
     dependencies:
       '@notation/durable': 0.12.0
-      '@notation/reconciler': 0.38.0(typescript@7.1.2)
-      '@notation/resource': 0.38.0
-      '@notation/state': 0.38.0
-      '@notation/utils': 0.38.0
+      '@notation/reconciler': 0.39.0(typescript@7.1.2)
+      '@notation/resource': 0.39.0
+      '@notation/state': 0.39.0
+      '@notation/utils': 0.39.0
       esbuild: 0.25.12
       js-base64: 3.9.6
       lodash-es: 4.18.1
@@ -5297,10 +5297,10 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@notation/dashboard@0.38.0':
+  '@notation/dashboard@0.39.0':
     dependencies:
       '@fastify/static': 10.1.11
-      '@notation/state': 0.38.0
+      '@notation/state': 0.39.0
       fastify: 5.12.8
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
@@ -5367,59 +5367,59 @@ snapshots:
       pino: 9.14.0
       uuid: 11.1.1
 
-  '@notation/reconciler@0.38.0(typescript@5.9.3)':
+  '@notation/reconciler@0.39.0(typescript@5.9.3)':
     dependencies:
       '@notation/blueprints-core': 0.2.1
       '@notation/durable': 0.12.0
-      '@notation/resource': 0.38.0
-      '@notation/state': 0.38.0
-      '@notation/utils': 0.38.0
+      '@notation/resource': 0.39.0
+      '@notation/state': 0.39.0
+      '@notation/utils': 0.39.0
       valibot: 1.5.0(typescript@5.9.3)
     transitivePeerDependencies:
       - typescript
 
-  '@notation/reconciler@0.38.0(typescript@7.1.2)':
+  '@notation/reconciler@0.39.0(typescript@7.1.2)':
     dependencies:
       '@notation/blueprints-core': 0.2.1
       '@notation/durable': 0.12.0
-      '@notation/resource': 0.38.0
-      '@notation/state': 0.38.0
-      '@notation/utils': 0.38.0
+      '@notation/resource': 0.39.0
+      '@notation/state': 0.39.0
+      '@notation/utils': 0.39.0
       valibot: 1.5.0(typescript@7.1.2)
     transitivePeerDependencies:
       - typescript
 
-  '@notation/resource@0.38.0':
+  '@notation/resource@0.39.0':
     dependencies:
       '@notation/blueprints-core': 0.2.1
-      '@notation/utils': 0.38.0
+      '@notation/utils': 0.39.0
       deep-object-diff: 1.1.9
 
-  '@notation/state@0.38.0':
+  '@notation/state@0.39.0':
     dependencies:
-      '@notation/resource': 0.38.0
+      '@notation/resource': 0.39.0
 
-  '@notation/std@0.38.0(typescript@5.9.3)':
+  '@notation/std@0.39.0(typescript@5.9.3)':
     dependencies:
-      '@notation/core': 0.38.0(typescript@5.9.3)
-      '@notation/resource': 0.38.0
-      '@notation/utils': 0.38.0
+      '@notation/core': 0.39.0(typescript@5.9.3)
+      '@notation/resource': 0.39.0
+      '@notation/utils': 0.39.0
       fflate: 0.8.3
       valibot: 1.5.0(typescript@5.9.3)
     transitivePeerDependencies:
       - typescript
 
-  '@notation/std@0.38.0(typescript@7.1.2)':
+  '@notation/std@0.39.0(typescript@7.1.2)':
     dependencies:
-      '@notation/core': 0.38.0(typescript@7.1.2)
-      '@notation/resource': 0.38.0
-      '@notation/utils': 0.38.0
+      '@notation/core': 0.39.0(typescript@7.1.2)
+      '@notation/resource': 0.39.0
+      '@notation/utils': 0.39.0
       fflate: 0.8.3
       valibot: 1.5.0(typescript@7.1.2)
     transitivePeerDependencies:
       - typescript
 
-  '@notation/utils@0.38.0': {}
+  '@notation/utils@0.39.0': {}
 
   '@oozcitak/dom@3.0.1':
     dependencies:

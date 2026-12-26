@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -48,9 +48,9 @@ let hub: FakeCloudflare;
 
 const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: work, stdio: "pipe" });
 
-/** Commits `infra` as the repo's outpost, pushes it, and sends GitHub's webhook for the push. */
-const pushOutpost = async (infra: string) => {
-  writeFileSync(join(work, ".factory", "infra.ts"), infra);
+/** Commits the outpost, pushes it, and sends GitHub's webhook for the push. */
+const pushOutpost = async (infra?: string) => {
+  if (infra !== undefined) writeFileSync(join(work, ".factory", "infra.ts"), infra);
   git("add", ".");
   git("commit", "-q", "-m", "outpost");
   git("push", "-q", "origin", "main");
@@ -306,4 +306,32 @@ test("a new label retries a stopped issue with its updated instructions", async 
   assert.deepEqual((await deliver(label())).jobs, ["resource"]);
   assert.match(await until("retried merge", () => replies(48)[1]), /merged/);
   assert.equal((await deliver(label())).jobs, undefined);
+});
+
+test("Factory's own README job rejects an extra file before sign-off and merges the repair", async () => {
+  git("pull", "--ff-only", "origin", "main");
+  cpSync(new URL("../.factory/", import.meta.url), join(work, ".factory"), { recursive: true });
+  writeFileSync(join(work, "README.md"), "# api\n\ndetail\n");
+  await pushOutpost();
+  const base = github.git(REPO, "rev-parse", "main");
+  await until("README job deployment", () => status().ref === base);
+  assert.equal(status().state, "deployed", status().error);
+
+  github.openIssue(REPO, 49, "alice", "Update README", "Do not include an extra file.");
+  const issue = github.issue(REPO, 49);
+  issue.labels = [{ name: "factory:readme" }];
+  const { jobs } = await deliver(github.webhook("issues", {
+    action: "labeled", issue, label: issue.labels[0], sender: issue.user, repository: { full_name: REPO, default_branch: "main" },
+  }));
+  assert.deepEqual(jobs, ["readme"]);
+  const notice = await until("README job completion", () => replies(49)[0]);
+  assert.match(notice, /merged/);
+  const pull = [...github.pulls.keys()].at(-1)!;
+  const [rejected, approved] = replies(pull);
+  assert.match(rejected, /review \(approved\)/);
+  assert.match(rejected, /failed — Only README.md was modified/);
+  assert.doesNotMatch(rejected, /sign-off/);
+  assert.match(approved, /passed — Only README.md was modified/);
+  assert.match(approved, /sign-off \(approved\)/);
+  assert.equal(github.git(REPO, "diff", "--name-only", base, "main"), "README.md");
 });

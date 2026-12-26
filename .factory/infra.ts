@@ -1,4 +1,4 @@
-import { Container, Trigger } from "@notation/factory";
+import { Container, Job, Trigger } from "@notation/factory";
 import * as claude from "@notation/factory-claude";
 import * as codex from "@notation/factory-codex";
 import * as cursor from "@notation/factory-cursor";
@@ -53,3 +53,23 @@ for (const [name, agent] of Object.entries(agents)) {
     container: dev,
   });
 }
+
+const readmeAgent = (role: string) => new claude.Agent(`readme-${role}`, {
+  model: "claude-opus-5-5",
+  effort: "medium",
+  systemPrompt: `./prompts/readme-${role}.md`,
+});
+
+new Job("readme", {
+  event: gh.issue({ labels: ["factory:readme"], from: github.collaborators() }),
+  container: dev,
+  workflow: (node) => {
+    const build = node("build", { agent: readmeAgent("build") });
+    const review = node("review", [build], { agent: readmeAgent("review") });
+    const test = node("test", [build], {
+      agent: readmeAgent("test"),
+      check: 'node "$FACTORY_BASE_DIR/.factory/check-readme.mjs"',
+    });
+    return node("sign-off", [review, test], { agent: readmeAgent("sign-off") });
+  },
+});

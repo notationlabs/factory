@@ -1,5 +1,17 @@
 # @notation/factory-cloudflare
 
+## 0.14.0
+
+### Minor Changes
+
+- b6ad6d9: Run unattended jobs from labelled GitHub issues. The hub queues work, collects reviews and test results, requests repairs and merges the approved commit. Job nodes receive only the outpost secrets they request.
+
+### Patch Changes
+
+- 10dbf0c: The deployer deletes a container's old images from Cloudflare's registry after each build. It keeps the three newest and the one that's running. Before, every build's image stayed, until the account's image storage was full and builds failed.
+- Updated dependencies [b6ad6d9]
+  - @notation/factory@0.14.0
+
 ## 0.13.2
 
 ### Patch Changes

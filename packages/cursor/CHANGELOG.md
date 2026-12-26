@@ -1,5 +1,11 @@
 # @notation/factory-cursor
 
+## 0.13.1
+
+### Patch Changes
+
+- @notation/factory@0.13.1
+
 ## 0.13.0
 
 ### Minor Changes

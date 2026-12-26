@@ -1,5 +1,12 @@
 # @notation/factory-slack
 
+## 0.14.1
+
+### Patch Changes
+
+- Updated dependencies [8af61f3]
+  - @notation/factory@0.14.1
+
 ## 0.14.0
 
 ### Patch Changes

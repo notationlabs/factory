@@ -1,5 +1,13 @@
 # @notation/factory-cloudflare
 
+## 0.14.1
+
+### Patch Changes
+
+- 4b2b7c7: Factory retries the same Docker push when Cloudflare's registry takes too long to acknowledge an upload. Docker can reuse layers the registry already stored.
+- Updated dependencies [8af61f3]
+  - @notation/factory@0.14.1
+
 ## 0.14.0
 
 ### Minor Changes

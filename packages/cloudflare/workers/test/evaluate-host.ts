@@ -10,6 +10,7 @@ export default {
     const path = new URL(request.url).pathname;
     if (path.startsWith("/jobs/")) {
       const queue = env.JOBS.get(env.JOBS.idFromName(path));
+      if (new URL(request.url).searchParams.has("storage")) return Response.json(await queue.keys());
       if (request.method === "GET") return Response.json(await queue.notices());
       return Response.json(await queue.enqueue(await request.json() as JobRequest));
     }
@@ -44,6 +45,10 @@ export class TestJobs extends JobQueue {
         },
       },
     } as never);
+  }
+
+  async keys() {
+    return [...(await this.ctx.storage.list()).keys()];
   }
 
   async notices() {

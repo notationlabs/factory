@@ -16,7 +16,7 @@ export type JobAction =
   | { kind: "checks"; head: string; names: string[] }
   | { kind: "publish"; base: Base; branch: string; issue: JobIssue; summary: string; previous?: Candidate; files: JobFile[]; date: string }
   | { kind: "merge"; base: Base; branch: string; candidate: Candidate }
-  | { kind: "notice"; issue: number; marker: string; text: string };
+  | { kind: "notice"; issue: number; pullRequest?: true; marker: string; text: string };
 
 export type JobResponse =
   | { kind: "base"; base: Base }
@@ -251,7 +251,7 @@ export const advanceJob = async (
     try {
       for (const [index, text] of job.history.entries()) {
         const marker = `${branch}:${candidate.head}:${job.outcome ? "end" : "review"}:${index}`;
-        const result = await act({ kind: "notice", issue: candidate.pull, marker, text });
+        const result = await act({ kind: "notice", issue: candidate.pull, pullRequest: true, marker, text });
         if (result.kind !== "notified") throw new Error("The job could not post its review.");
       }
     } catch (error) {

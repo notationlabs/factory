@@ -199,7 +199,7 @@ const eventOf = (payload: Payload, kind: string) => {
  * agent from `from`.
  */
 const threadMessages = async (auth: AppAuth, { repo, issue, from = [] }: Thread): Promise<ThreadMessage[]> => {
-  const [opening, comments] = await Promise.all([issuePost(auth, repo, issue), issueComments(auth, repo, issue)]);
+  const [opening, comments] = await Promise.all([issuePost(auth, repo, issue), issueComments(auth, repo, { issue })]);
   const posts = [
     { id: OPENING_POST, ...readPost(opening, auth.appId) },
     ...comments.map((c) => ({ id: String(c.id), ...readPost(c, auth.appId) })),
@@ -541,7 +541,7 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       const { repo, issue, agent } = thread as Thread;
       const body = agent ? `${agentMarker(agent)}\n${text}` : text;
       const replace = message === undefined ? undefined : Number(message);
-      return String(await comment(await auth(), repo, issue, body, Number.isInteger(replace) ? replace : undefined, footer));
+      return String(await comment(await auth(), repo, { issue }, body, Number.isInteger(replace) ? replace : undefined, footer));
     },
 
     async remove(thread, message) {

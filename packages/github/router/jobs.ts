@@ -15,9 +15,9 @@ const refPath = (branch: string) => branch.split("/").map(encodeURIComponent).jo
 export const jobAction = async (auth: AppAuth, repo: string, action: JobAction): Promise<JobResponse> => {
   if (action.kind === "notice") {
     const marker = `<!-- factory-job:${action.marker} -->`;
-    const comments = await issueComments(auth, repo, action.issue);
+    const comments = await issueComments(auth, repo, action);
     const existing = comments.find((c) => String(c.performed_via_github_app?.id) === auth.appId && c.body?.startsWith(marker));
-    if (!existing) await comment(auth, repo, action.issue, `${marker}\n${action.text}`);
+    if (!existing) await comment(auth, repo, action, `${marker}\n${action.text}`);
     return { kind: "notified" };
   }
   if (action.kind === "checks") {

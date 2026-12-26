@@ -276,11 +276,11 @@ test("a comment is sent again only when GitHub didn't get it", async () => {
   const auth = { appId: "123", privateKey: testKey() };
   const created = () => Response.json({ id: 9 }, { status: 201 });
   await withAnswers({ "GET installation": [() => Response.json({ id: 7 })], "POST comments": [status(522), created] }, async (sent) => {
-    assert.equal(await comment(auth, "acme/api", 1, "hi"), 9);
+    assert.equal(await comment(auth, "acme/api", { issue: 1 }, "hi"), 9);
     assert.equal(sent["POST comments"], 2);
   });
   await withAnswers({ "GET installation": [() => Response.json({ id: 7 })], "POST comments": [status(502), created] }, async (sent) => {
-    await assert.rejects(comment(auth, "acme/api", 1, "hi"), /status 502/);
+    await assert.rejects(comment(auth, "acme/api", { issue: 1 }, "hi"), /status 502/);
     assert.equal(sent["POST comments"], 1);
   });
 });

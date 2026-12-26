@@ -108,6 +108,8 @@ test("the hub checkpoints attempts before dispatch and runs independent checks t
   await tick();
   assert.equal(await tick(), "done");
   assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "checks", "checks", "merge", "notice", "notice"]);
+  const notices = actions.filter((a) => a.kind === "notice");
+  assert.deepEqual(notices.map((a) => [a.issue, a.pullRequest]), [[2, true], [1, undefined]]);
 });
 
 test("failed or skipped tests veto approval and the builder receives the findings on the existing PR", async () => {
@@ -304,6 +306,7 @@ test("a lost review comment can be retried without replaying the round", async (
   const notice = actions.at(-1)!;
   assert.ok(notice.kind === "notice");
   assert.equal(notice.issue, 2);
+  assert.equal(notice.pullRequest, true);
   assert.match(notice.text, /Missing docs/);
   assert.match(notice.text, /passed — live/);
   answers.notice = { kind: "notified" };

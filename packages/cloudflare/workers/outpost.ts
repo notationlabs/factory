@@ -8,6 +8,7 @@ import {
   capacityNotice,
   type DeployerService,
   handoffRun,
+  imageFailure,
   instanceName,
   instanceWorktree,
   isCapacityError,
@@ -264,8 +265,8 @@ export class OutpostContainer extends Container<Env> {
   /**
    * Waits for a free instance with the requested runtime. While Cloudflare
    * rolls out the image or has no capacity, try every `CAPACITY_RETRY_S`
-   * for up to `CAPACITY_WAIT_MS`. The run's first reply replaces the
-   * waiting message.
+   * for up to `CAPACITY_WAIT_MS`. It stops waiting for an image whose
+   * build failed. The run's first reply replaces the waiting message.
    * It posts the run's heartbeats until the runner takes the run, which
    * posts them from then on. The scheduled calls of `deliver` run one at a
    * time, so while it starts the container it also posts the heartbeats of
@@ -301,7 +302,12 @@ export class OutpostContainer extends Container<Env> {
       if (rollout || (!started && isCapacityError(error))) {
         const waited = Date.now() - since;
         console.error(JSON.stringify({ run: run.id, waiting: true, ms: waited, error: message(error) }));
-        if (waited < CAPACITY_WAIT_MS) {
+        const failure = rollout
+          ? imageFailure(run.container, run.agent.runtime, waited, await this.failedBuild(run))
+          : waited < CAPACITY_WAIT_MS
+            ? undefined
+            : capacityFailure(run.container, max);
+        if (!failure) {
           const notice = rollout
             ? `> Waiting for Cloudflare to roll out the image with \`${run.agent.runtime}\` on \`${run.container}\`.`
             : capacityNotice(run.container, max);
@@ -312,9 +318,6 @@ export class OutpostContainer extends Container<Env> {
           retrying = true;
           return;
         }
-        const failure = rollout
-          ? `The image with ${run.agent.runtime} didn't reach ${run.container} within ${CAPACITY_WAIT_MS / 60_000} minutes. Check the container rollout.`
-          : capacityFailure(run.container, max);
         await relay(run, failure, true);
       } else {
         console.error(JSON.stringify({ run: run.id, error: message(error) }));
@@ -323,6 +326,16 @@ export class OutpostContainer extends Container<Env> {
     } finally {
       clearInterval(beating);
       if (!retrying) await this.ctx.storage.delete(key);
+    }
+  }
+
+  /** The failed build of the run's container, if its last build failed. A deployer that doesn't answer is asked again at the next try. */
+  private async failedBuild(run: Run) {
+    try {
+      return await this.env.DEPLOYER.failedBuild(run.repo, run.container);
+    } catch (error) {
+      console.error(JSON.stringify({ run: run.id, build: "unknown", error: message(error) }));
+      return null;
     }
   }
 

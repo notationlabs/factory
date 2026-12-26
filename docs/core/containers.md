@@ -151,7 +151,7 @@ When a build fails or is terminated, the deployer waits 2 minutes and starts it 
 
 If an event triggers a run before the outpost Worker has deployed with the requested runtime, the router posts `> Booting container \`<container>\`...` on the thread and polls every 30 seconds for up to 3 hours before failing.
 
-Cloudflare can still route requests to the previous image after the build check succeeds. If the running image lacks the requested runtime, the Worker posts a waiting message and checks again every minute for up to 30 minutes. Runs that need a runtime already in the image can start immediately.
+Cloudflare can still route requests to the previous image after the build check succeeds. If the running image lacks the requested runtime, the Worker posts a waiting message and checks again every minute for up to 30 minutes. If the image's build failed or was cancelled, it stops waiting and replies with a link to the build's log. Runs that need a runtime already in the image can start immediately.
 
 ## GitHub policies and token refresh
 

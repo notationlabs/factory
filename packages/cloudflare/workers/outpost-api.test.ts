@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { handoffRun, instanceName, isCapacityError, WaitingForImage, within } from "./outpost-api.ts";
+import { CAPACITY_WAIT_MS, handoffRun, imageFailure, instanceName, isCapacityError, WaitingForImage, within } from "./outpost-api.ts";
 
 const conversation = { id: "acme/api#42" };
 
@@ -46,6 +46,14 @@ test("a run waits through a rollout and reaches the new image once", async () =>
   runtimes = ["codex", "droid"];
   await handoffRun(run, request, signal);
   assert.deepEqual(posts, [run]);
+});
+
+test("a run waits for its image until the build fails or the time is up", () => {
+  assert.equal(imageFailure("dev", "codex", 0, null), undefined);
+  const failed = imageFailure("dev", "codex", 0, { outcome: "failure", url: "https://dash.test/build" });
+  assert.match(failed!, /build of container `dev` failed.*doesn't include `codex`.*https:\/\/dash\.test\/build/);
+  assert.match(imageFailure("dev", "codex", 0, { outcome: "cancelled" })!, /was cancelled/);
+  assert.match(imageFailure("dev", "codex", CAPACITY_WAIT_MS, null)!, /within 30 minutes/);
 });
 
 test("a lost handoff response isn't mistaken for a pending rollout", async () => {

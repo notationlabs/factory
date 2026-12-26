@@ -5,7 +5,6 @@ type Pull = {
   number: number;
   state: string;
   draft?: boolean;
-  merged?: boolean;
   head: { ref: string; sha: string; repo: { full_name: string } };
   base: { ref: string };
 };
@@ -61,34 +60,42 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
     pr.head.repo?.full_name === repo && pr.base.ref === base.branch;
   if (action.kind === "merge") {
     const { pull, head } = action.candidate;
-    const pr = await call<Pull>(`/pulls/${pull}`);
-    const current = await baseNow();
-    if (current.branch !== base.branch) return { kind: "blocked", reason: "The default branch changed." };
-    if (current.sha === head) return { kind: "merged" };
-    if (pr.merged && pr.head.sha === head && pr.base.ref === base.branch) {
-      const comparison = await call<{ merge_base_commit: { sha: string } }>(`/compare/${head}...${current.sha}`);
-      if (comparison.merge_base_commit.sha === head) return { kind: "merged" };
+    if (action.candidate.base !== base.sha) {
+      return { kind: "blocked", reason: "The pull request was reviewed against a different base." };
     }
+    // Another push can follow a successful fast-forward before the hub receives
+    // the response or GitHub marks the PR as merged. Check the commit history.
+    const baseChange = async (): Promise<JobResponse | undefined> => {
+      const current = await baseNow();
+      if (current.branch !== base.branch) return { kind: "blocked", reason: "The default branch changed." };
+      if (current.sha === base.sha) return;
+      if (current.sha === head) return { kind: "merged" };
+      const comparison = await call<{ merge_base_commit: { sha: string } }>(`/compare/${head}...${current.sha}`);
+      return comparison.merge_base_commit.sha === head ? { kind: "merged" } : { kind: "base", base: current };
+    };
+    const pr = await call<Pull>(`/pulls/${pull}`);
+    const change = await baseChange();
+    if (change && change.kind !== "base") return change;
     if (!matches(pr, head) || await ref(branch) !== head) {
       return { kind: "blocked", reason: "The pull request changed after review." };
     }
-    if (current.sha !== base.sha) return { kind: "base", base: current };
+    if (change) return change;
     // The merge endpoint checks the head but can incorporate a newer base. Fast-forward
     // to the reviewed SHA so a concurrent push cannot introduce untested changes.
     try {
       await move(base.branch, head);
     } catch (error) {
-      const updated = await baseNow();
-      if (updated.branch !== base.branch || updated.sha === base.sha) throw error;
-      if (updated.sha !== head) return { kind: "base", base: updated };
+      const updated = await baseChange();
+      if (!updated) throw error;
+      return updated;
     }
     return { kind: "merged" };
   }
 
   const { issue, previous, files, date } = action;
   if (files.some(({ path, mode, content }) =>
-    !path || path.split("/").some((part) => !part || [".", "..", ".git"].includes(part)) ||
-    /^(\.factory|\.github\/workflows)(\/|$)/i.test(path) ||
+    !path || path.includes("\0") || path.split("/").some((part) => !part || [".", "..", ".git"].includes(part.toLowerCase())) ||
+    /^(\.factory|\.github\/workflows)(\/|$)|^\.github$/i.test(path) ||
     !["100644", "100755"].includes(mode) || (content !== null && typeof content !== "string"))) {
     return { kind: "blocked", reason: "The builder changed a protected or unsupported file." };
   }
@@ -103,19 +110,29 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
     message: `${issue.title}\n\nRefs #${issue.number}`, tree: tree.sha,
     parents: previous ? [previous.head, ...(previous.base !== base.sha ? [base.sha] : [])] : [base.sha], author: identity, committer: identity,
   });
+  // A repair must not update a closed or retargeted PR. If the branch write
+  // succeeded before a crash, GitHub may already report the new head.
+  if (previous) {
+    const pr = await call<Pull>(`/pulls/${previous.pull}`);
+    if (!matches(pr, previous.head) && !matches(pr, sha)) {
+      return { kind: "blocked", reason: "The job pull request changed or closed." };
+    }
+  }
   const current = await ref(branch);
   if (current !== sha) {
     if (current !== previous?.head) return { kind: "blocked", reason: "The job branch was changed outside Factory." };
     if (current) await move(branch, sha);
     else await call("/git/refs", "POST", { ref: `refs/heads/${branch}`, sha });
   }
-  const query = new URLSearchParams({ state: "all", head: `${repo.split("/")[0]}:${branch}` });
-  const pulls = await call<Pull[]>(`/pulls?${query}`);
-  const pr = pulls[0] ?? (previous ? undefined : await call<Pull>("/pulls", "POST", {
-    title: issue.title, body: `Closes #${issue.number}`, head: branch, base: base.branch,
-  }));
-  if (!pr || !matches(pr, sha) || (previous && previous.pull !== pr.number)) {
-    return { kind: "blocked", reason: "The job pull request changed or closed." };
+  let pull = previous?.pull;
+  if (!pull) {
+    const query = new URLSearchParams({ state: "all", head: `${repo.split("/")[0]}:${branch}` });
+    const pulls = await call<Pull[]>(`/pulls?${query}`);
+    const pr = pulls[0] ?? await call<Pull>("/pulls", "POST", {
+      title: issue.title, body: `Closes #${issue.number}`, head: branch, base: base.branch,
+    });
+    if (!matches(pr, sha)) return { kind: "blocked", reason: "The job pull request changed or closed." };
+    pull = pr.number;
   }
-  return { kind: "published", candidate: { head: sha, pull: pr.number, base: base.sha } };
+  return { kind: "published", candidate: { head: sha, pull, base: base.sha } };
 };

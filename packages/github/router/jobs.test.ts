@@ -73,7 +73,10 @@ test("changed PR heads and protected files cannot reach the default branch", asy
     throw new Error(path);
   }));
   assert.equal((await act(merge)).kind, "blocked");
-  for (const path of [".factory/prompts/review.md", ".github/workflows/ci.yml", "../outside"]) {
+  assert.deepEqual(await act({ ...merge, candidate: { ...merge.candidate, base: "different" } }), {
+    kind: "blocked", reason: "The pull request was reviewed against a different base.",
+  });
+  for (const path of [".factory/prompts/review.md", ".github/workflows/ci.yml", ".github", "../outside", "nested/.GIT/config", "a\0b"]) {
     assert.equal((await act({ ...publish, files: [{ ...publish.files[0], path }] })).kind, "blocked");
   }
 });
@@ -113,4 +116,64 @@ test("only successful GitHub Actions checks on the candidate count", async (t) =
     runs = [{ ...check, ...other }];
     assert.deepEqual(await read(), { kind: "checks", pending: ["CI"], failed: [] });
   }
+});
+
+test("a repair checks the existing pull request before updating its branch and survives a lost response", async (t) => {
+  let pr = pull;
+  let head = pull.head.sha;
+  let writes = 0;
+  const repair = { ...publish, previous: merge.candidate };
+  t.after(mockGitHub((path, body) => {
+    switch (path) {
+      case "GET /commits/original": return Response.json({ commit: { tree: { sha: "base-tree" } } });
+      case "POST /git/trees": return Response.json({ sha: "tree" });
+      case "POST /git/commits":
+        assert.deepEqual(body.parents, ["approved"]);
+        return Response.json({ sha: "repaired" });
+      case "GET /pulls/8": return Response.json(pr);
+      case "GET /git/ref/heads/factory/job-1": return Response.json({ object: { sha: head } });
+      case "PATCH /git/refs/heads/factory/job-1":
+        assert.deepEqual(body, { sha: "repaired", force: false });
+        writes++;
+        head = body.sha;
+        throw new Error("connection lost");
+      default: throw new Error(path);
+    }
+  }));
+  for (const changed of [{ state: "closed" }, { draft: true }, { base: { ref: "staging" } }]) {
+    pr = { ...pull, ...changed };
+    assert.equal((await act(repair)).kind, "blocked");
+    assert.equal(writes, 0);
+  }
+  pr = pull;
+  await assert.rejects(act(repair), /connection lost/);
+  const expected = { kind: "published", candidate: { ...merge.candidate, head: "repaired" } };
+  assert.deepEqual(await act(repair), expected);
+  pr = { ...pull, head: { ...pull.head, sha: head } };
+  assert.deepEqual(await act(repair), expected);
+  assert.equal(writes, 1);
+});
+
+test("another push after a lost merge response does not restart a merged job", async (t) => {
+  let main = "original";
+  let writes = 0;
+  t.after(mockGitHub((path) => {
+    if (path === "GET /pulls/8") return Response.json(pull);
+    if (path === "GET ") return Response.json({ default_branch: "main" });
+    if (path === "GET /git/ref/heads/main") return Response.json({ object: { sha: main } });
+    if (path === "GET /git/ref/heads/factory/job-1") return Response.json({ object: { sha: "approved" } });
+    if (path === "PATCH /git/refs/heads/main") {
+      writes++;
+      main = "later";
+      throw new Error("connection lost");
+    }
+    if (path === "GET /compare/approved...later") return Response.json({ merge_base_commit: { sha: "approved" } });
+    if (path === "GET /compare/approved...unrelated") return Response.json({ merge_base_commit: { sha: "original" } });
+    throw new Error(path);
+  }));
+  assert.equal((await act(merge)).kind, "merged");
+  assert.equal((await act(merge)).kind, "merged");
+  main = "unrelated";
+  assert.deepEqual(await act(merge), { kind: "base", base: { branch: "main", sha: main } });
+  assert.equal(writes, 1);
 });

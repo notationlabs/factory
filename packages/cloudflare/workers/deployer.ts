@@ -124,6 +124,10 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
     return store.get(store.idFromName(request.name)).update(request);
   }
 
+  failedBuild(repo: string, container: string) {
+    return this.env.OUTPOSTS.get(this.env.OUTPOSTS.idFromName(repo.toLowerCase())).failedBuild(container);
+  }
+
   async runnerModule(path: string) {
     return Object.hasOwn(runnerModules, path) ? runnerModules[path]! : null;
   }

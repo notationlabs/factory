@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { type BuildReport, signBuildReport } from "@notation/factory/router";
 import { getTrigger, listBuilds, startBuild } from "../lib/builds.ts";
+import type { FailedBuild } from "./outpost-api.ts";
 import { reconcile, type StateStore } from "./notation.ts";
 import { type ContainerSource, outpostResources, type Publications } from "./outpost-resources.ts";
 import { type OutpostSettings, settingsOf } from "./outpost-settings.ts";
@@ -129,6 +130,13 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
     });
+  }
+
+  /** The container's last build, if it failed or was cancelled. A failed build that's due to start again hasn't failed yet. */
+  async failedBuild(container: string): Promise<FailedBuild | null> {
+    const last = (await this.#publications()).find((p) => p.container === container);
+    if (last?.outcome !== "failure" && last?.outcome !== "cancelled") return null;
+    return { outcome: last.outcome, ...(last.url && { url: last.url }) };
   }
 
   async #reconcile(repo: string, ref = "", sources?: ContainerSource[]) {

@@ -2,6 +2,9 @@ import type { CredentialRequest, CredentialResult } from "./credentials.ts";
 import type { ShellRefusal } from "@notation/factory";
 import type { Attach, AttachResult, Run } from "@notation/factory/router";
 
+/** An image build that ended without an image. `url` is its page, which has the log. */
+export type FailedBuild = { outcome: "failure" | "cancelled"; url?: string };
+
 /** What an outpost Worker calls on the hub's deployer, over its service binding. */
 export type DeployerService = {
   /** Whether `signature` is the deployer's signature of a run for the outpost Worker `worker`. */
@@ -13,6 +16,8 @@ export type DeployerService = {
   /** The source of the hub's runner module at `path`, such as `runtimes/claude.ts`, or null if it has none. */
   runnerModule(path: string): Promise<string | null>;
   credential(request: CredentialRequest): Promise<CredentialResult>;
+  /** How the last image build of the repo's container went wrong, or null if it succeeded or hasn't finished. */
+  failedBuild(repo: string, container: string): Promise<FailedBuild | null>;
   getState(container: string, key: string): Promise<ReadableStream | null>;
   /** Stores `length` bytes of `body`. */
   putState(container: string, key: string, body: ReadableStream | null, length: number): Promise<void>;
@@ -133,6 +138,21 @@ export class WaitingForImage extends Error {
     super("The running image doesn't include the requested runtime.");
   }
 }
+
+/**
+ * What a run that waits for an image with its runtime posts when it gives
+ * up, or undefined while the image may still arrive. A build uploads the
+ * Worker before the image is in place, so a build that fails in between
+ * leaves a Worker whose image never comes.
+ */
+export const imageFailure = (container: string, runtime: string, waited: number, build: FailedBuild | null) => {
+  if (build) {
+    const outcome = build.outcome === "failure" ? "failed" : "was cancelled";
+    return `The image build of container \`${container}\` ${outcome}, and the image that it runs now doesn't include \`${runtime}\`.${build.url ? ` The build's log: ${build.url}` : ""}`;
+  }
+  if (waited < CAPACITY_WAIT_MS) return undefined;
+  return `The image with \`${runtime}\` didn't reach \`${container}\` within ${CAPACITY_WAIT_MS / 60_000} minutes. Check the container rollout.`;
+};
 
 /** The Worker can reach the old image during a rollout. Only retry before POST, which may queue the run even if its response is lost. */
 export const handoffRun = async (

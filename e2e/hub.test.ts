@@ -289,3 +289,21 @@ test("a concurrent push forces a new review, then the next queued issue builds o
   assert.ok(second.includes(last.candidate.head));
   assert.equal(last.candidate.head, github.git(REPO, "rev-parse", "main"));
 });
+
+test("a new label retries a stopped issue with its updated instructions", async () => {
+  github.openIssue(REPO, 48, "alice", "New resource", "missing permission");
+  const issue = github.issue(REPO, 48);
+  issue.labels = [{ name: "resource" }];
+  const label = () => github.webhook("issues", {
+    action: "labeled", issue, label: issue.labels[0], sender: issue.user, repository: { full_name: REPO, default_branch: "main" },
+  });
+  const original = label();
+  assert.deepEqual((await deliver(original)).jobs, ["resource"]);
+  const stopped = await until("job stop", () => replies(48)[0]);
+  assert.match(stopped, /stopped.*build was blocked on run .*missing permission/);
+  issue.body = "Update README";
+  assert.equal((await deliver(original)).jobs, undefined);
+  assert.deepEqual((await deliver(label())).jobs, ["resource"]);
+  assert.match(await until("retried merge", () => replies(48)[1]), /merged/);
+  assert.equal((await deliver(label())).jobs, undefined);
+});

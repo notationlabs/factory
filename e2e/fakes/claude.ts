@@ -16,6 +16,10 @@ mkdir -p "$CLAUDE_CONFIG_DIR/projects/p"
 echo "call $n" >> "$CLAUDE_CONFIG_DIR/projects/p/$session.jsonl"
 echo '{"type":"system","subtype":"init","model":"claude-opus-5-5","session_id":"'"$session"'"}'
 if echo "$*" | grep -q "unattended job"; then
+  if grep -q "missing permission" "${calls}.$n.prompt"; then
+    node -e 'console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,result:JSON.stringify({verdict:"blocked",summary:"missing permission"})}))'
+    exit
+  fi
   if echo "$*" | grep -q "You are the build agent"; then
     if grep -q "missing detail" "${calls}.$n.prompt"; then echo detail >> README.md
     else echo built >> README.md

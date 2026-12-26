@@ -41,7 +41,11 @@ new Job("feature", {
 
 Open an issue with the `build` label or add it later. Factory checks the issue author against `from`. When someone adds a label, they must also match `from`. With multiple labels, the issue must have all of them and the added label must be among them. To listen only for added labels, set `actions: ["labeled"]`.
 
-Declare another job with a different name and label for another workflow. The hub queues each matching job once per repository, issue number and job name. Repeated webhooks and reapplying a label do not start it again. Each repository processes its queue in order. Ordinary triggers still run independently.
+Declare another job with a different name and label for another workflow. The hub processes jobs in order for each repository. Ordinary triggers still run independently.
+
+If a job stops, fix the cause and reapply the label. For jobs that listen for `labeled`, this starts a fresh job with the current issue text and workflow. If the previous job opened a pull request, Factory leaves it as it is and uses a separate branch for the new job. Replaying a webhook cannot start another job. The hub also ignores labels while the same job is queued or running on the issue, and after it merges.
+
+The hub saves the workflow, agent settings and startup file mappings when it queues a job. Edits apply to new jobs. The runner reads the files themselves from the base commit for the current round. Removing the job, its container or access to required secrets stops the job.
 
 ## Review and repair
 
@@ -49,7 +53,9 @@ Declare dependencies before the nodes that need them. Start with a builder and r
 
 The builder commits locally. The hub publishes those files on a branch and opens a pull request. Review and test agents can now run in parallel. Each gets a fresh checkout of the same commit, the issue as it arrived, and completed results. Agents get their instructions and startup files from the base commit. They get no container policy tokens and cannot use the hub's GitHub credentials to push.
 
-Factory asks agents for a JSON reply such as `{"verdict":"fix","summary":"The parser drops empty lines."}`. Give each agent the criteria for its decision in its prompt.
+Factory asks agents for a JSON reply such as `{"verdict":"fix","summary":"The parser drops empty lines."}`. Give each agent the criteria for its decision in its prompt. The hub keeps up to 16,000 characters of each summary and marks any cut.
+
+The hub includes the builder's summary in the pull request description. At the end of each round it posts the commit, verdicts, summaries, test names and results, and any GitHub Actions results it checked. Keep credentials and private data out of summaries and test names.
 
 | Verdict | What the hub does |
 | --- | --- |
@@ -57,11 +63,13 @@ Factory asks agents for a JSON reply such as `{"verdict":"fix","summary":"The pa
 | `fix` | Collects findings from the running agents and asks the builder to repair the existing pull request. |
 | `blocked` | Stops and reports the reason on the issue. |
 
+If the agent omits a verdict or the builder leaves uncommitted changes or exceeds the size limit, the runner asks the agent to correct the problem in the same checkout. It allows two corrections within the original time limit. It runs the check only once for that attempt.
+
 After a repair, the hub requires fresh reviews, checks and sign-off on the new commit. It allows up to three rounds of repairs. If a container disappears, the hub retries the interrupted node up to three times. Completed siblings keep their results for that commit. Make external operations safe to repeat if a container stops before reporting success.
 
 ## Require evidence from tests
 
-Set `check` on a node after the builder. Before starting that agent, the runner executes the command with `sh -c` in the candidate checkout. `FACTORY_BASE_SHA` is the base commit and `FACTORY_BASE_DIR` is a separate checkout of it. Use the latter for the script that decides which tests to run.
+Set `check` on a node after the builder. Before starting that agent, the runner executes the command with `sh -c` in a separate checkout of the candidate commit. The agent gets a clean checkout even if the check generates files. `FACTORY_BASE_SHA` is the base commit and `FACTORY_BASE_DIR` is a separate checkout of it. Use the latter for the script that decides which tests to run.
 
 Print a nonempty JSON array on standard output. Send other output to standard error. Include the name of each test and its status, including skipped tests.
 
@@ -80,8 +88,8 @@ Use `secrets` to request [outpost secrets](./secrets.md#outpost-secrets) by envi
 
 If you set `requiredChecks`, the hub waits up to two hours for the named GitHub Actions checks on the candidate commit. A failed, skipped or cancelled check requires repairs. The hub checks again after sign-off.
 
-The pull request must still be open, ready for review and on the expected branch and commit. If the default branch advances, the builder integrates the new base and the agents check the result again. If someone changes the pull request head outside Factory, the job stops.
+The pull request must still be open, ready for review and on the expected branch and commit. If the default branch advances, the builder integrates the new base and the agents check the result again. The hub allows ten such updates per job, separate from the three repairs. If someone changes the pull request head outside Factory, the job stops.
 
 The GitHub App must be able to fast-forward the default branch. Factory advances it directly to the approved SHA without a force push. GitHub calls this an [indirect merge](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/about-pull-request-merges#indirect-merges). Review your repository rules before enabling jobs. Configure the checks you need explicitly. An App with bypass permissions can update the branch without satisfying pull request rules.
 
-Jobs can publish up to 512 KiB of serialized changes to regular UTF-8 files. They cannot change `.factory/` or `.github/workflows/`.
+Jobs can publish up to 4 MiB of changes to regular UTF-8 files. The limit includes the full JSON-encoded contents of each changed file, its path and mode. Jobs cannot change `.factory/` or `.github/workflows/`.

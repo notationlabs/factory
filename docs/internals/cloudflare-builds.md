@@ -70,7 +70,7 @@ A trigger doesn't build the push that came before it, so the deployer starts the
 
 ## Retries
 
-The registry can store a layer before Docker times out waiting for its response. In that case, `factory-docker` retries `docker push` with the same tag after 5, 10 and 20 seconds. Docker can then skip the layers the registry has stored. Rebuilding the image can change the layer digests and force another upload. The script passes all other Docker commands straight through.
+The registry can store a layer before Docker times out waiting for its response. In that case, `factory-docker` retries `docker push` with the same tag after 30, 60 and 120 seconds. Docker can then skip the layers the registry has stored. Rebuilding the image can change the layer digests and force another upload. The script passes all other Docker commands straight through.
 
 `RepoSync` tries a deploy that fails up to 8 times, over about an hour. Each failure shows on the repo. A config that can't be deployed, such as one that names a missing image, isn't tried again until the next push.
 

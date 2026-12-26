@@ -147,7 +147,7 @@ Each container build reports progress on the pushed GitHub commit as a check nam
 | `failure` | Build failed twice, or timed out after 2 hours; next push rebuilds automatically |
 | `cancelled` | Build was cancelled; next push rebuilds automatically |
 
-If Docker times out waiting for response headers from the registry during a push, Factory retries the push after 5, 10 and 20 seconds. Docker reuses the same image and skips layers the registry has already stored.
+If Docker times out waiting for response headers from the registry during a push, Factory retries the push after 30, 60 and 120 seconds. Docker reuses the same image and skips layers the registry has already stored.
 
 When a build fails or is terminated, the deployer waits 2 minutes and starts it once more. The deployer skips the retry if a newer source has been pushed, because that source is already building. If the second build also fails, the check reports `failure`.
 

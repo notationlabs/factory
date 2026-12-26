@@ -39,14 +39,14 @@ test("a registry timeout retries the same push and returns Docker's output", (t)
   assert.equal(result.status, 0);
   assert.equal(result.stdout, "pushed\n");
   assert.match(result.stderr, /timeout awaiting response headers/);
-  assert.deepEqual(result.calls, ["push image:tag", "sleep 5", "push image:tag"]);
+  assert.deepEqual(result.calls, ["push image:tag", "sleep 30", "push image:tag"]);
 });
 
 test("a push that keeps timing out fails after three retries", (t) => {
   const result = runDocker(t, "push", timeout);
   assert.equal(result.status, 17);
   const push = "push image:tag";
-  assert.deepEqual(result.calls, [push, "sleep 5", push, "sleep 10", push, "sleep 20", push]);
+  assert.deepEqual(result.calls, [push, "sleep 30", push, "sleep 60", push, "sleep 120", push]);
 });
 
 test("Docker build timeouts and rejected pushes fail immediately", (t) => {

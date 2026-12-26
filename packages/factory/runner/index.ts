@@ -1287,14 +1287,14 @@ const runAgent = async (
       const id = adapter.session?.(line);
       if (id) onSession(id);
       for (const tool of adapter.tools?.(line) ?? []) {
-        const argument = toolArgument(tool.input);
+        const argument = run.job ? undefined : toolArgument(tool.input);
         log({ run: run.id, worktree: run.worktree?.branch ?? "scratch", tool: tool.name, ...(argument && { argument }) });
       }
     },
   });
   clearTimeout(grace);
   const output = call.parse(result.stdout);
-  if (!output || output.isError || (run.job && (result.timedOut || result.code !== 0))) {
+  if (!output || output.isError || (run.job && (result.timedOut || (result.code !== 0 && !finished.signal.aborted)))) {
     // stdout is the CLI's event stream, so only its result or its stderr can say what went wrong.
     const detail = output?.result ?? result.stderr.trim().slice(-4000);
     const what = result.timedOut
@@ -1773,15 +1773,22 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
   const result = await runAgent(adapter, run, {
     cwd, configDir, prompt, env: {}, instructions: [own, jobInstructions(job)].filter(Boolean).join("\n\n"),
   }, progress, () => {}, credential ? AbortSignal.any([signal, credential.signal]) : signal).finally(() => credential?.close());
-  if (result.error) throw new Error(result.error);
+  if (result.error) throw new Error(`${adapter.name} failed to return a result.`);
   if (!editing && (await git(["rev-parse", "HEAD"], { cwd }) !== revision ||
       await git(["status", "--porcelain", "--untracked-files=no"], { cwd }))) {
     throw new Error("The agent or its check changed the reviewed checkout.");
   }
-  const { verdict, summary } = JSON.parse(result.text);
+  let verdict: NonNullable<RunReport["job"]>["verdict"];
+  let summary: string;
+  try {
+    ({ verdict, summary } = JSON.parse(result.text));
+  } catch {
+    throw new Error("The agent did not return a JSON verdict.");
+  }
   if (editing && verdict === "approved") {
     if (await git(["status", "--porcelain"], { cwd })) throw new Error("The builder left changes uncommitted.");
-    if (await exec("git", ["merge-base", "--is-ancestor", base.sha, "HEAD"], { cwd }).then((r) => r.code !== 0)) {
+    const ancestor = await exec("git", ["merge-base", "--is-ancestor", base.sha, "HEAD"], { cwd });
+    if (ancestor.code !== 0) {
       throw new Error("The builder did not integrate the base.");
     }
     report.files = await jobFiles(cwd, base.sha);

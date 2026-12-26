@@ -220,6 +220,7 @@ const heartbeat = async (run: Run): Promise<"ok" | "lost" | "retry"> => {
     });
     if (!response.ok) {
       console.error(JSON.stringify({ run: run.id, heartbeat: response.status, error: await response.text() }));
+      if (run.job && response.status === 401) return "lost";
       return response.status < 500 ? "ok" : "retry";
     }
     return ((await response.json().catch(() => ({}))) as Partial<HeartbeatResult>).lost ? "lost" : "ok";
@@ -272,7 +273,8 @@ export class OutpostContainer extends Container<Env> {
   /**
    * Waits for a free instance with the requested runtime. While Cloudflare
    * rolls out the image or has no capacity, try every `CAPACITY_RETRY_S`
-   * for up to `CAPACITY_WAIT_MS`. It stops waiting for an image whose
+   * for up to `CAPACITY_WAIT_MS`. Jobs keep their place while capacity is
+   * unavailable. It stops waiting for an image whose
    * build failed. The run's first reply replaces the waiting message.
    * It posts the run's heartbeats until the runner takes the run, which
    * posts them from then on. The scheduled calls of `deliver` run one at a
@@ -288,7 +290,7 @@ export class OutpostContainer extends Container<Env> {
       await this.ctx.storage.delete(key);
       return;
     }
-    const beating = setInterval(() => void this.beatPending(), HEARTBEAT_MS);
+    const beating = setInterval(() => void (run.job ? heartbeat(run) : this.beatPending()), HEARTBEAT_MS);
     let retrying = false;
     let started = false;
     try {

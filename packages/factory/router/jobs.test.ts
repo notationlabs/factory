@@ -187,7 +187,12 @@ test("a lost attempt is replaced without replaying successful siblings", async (
   assert.notEqual(job.attempts.test.id, previous);
   await tick(101 + LOST_AFTER_MS);
   assert.deepEqual(calls.map((r) => r.job?.node.id), ["build", "review", "test", "test"]);
-  for (let i = 2; i <= 4; i++) await tick(100 + i * LOST_AFTER_MS);
+  for (let i = 2; i <= 4; i++) {
+    const timeout = job.attempts.test.since + LOST_AFTER_MS;
+    await tick(timeout);
+    if (!job.outcome) await tick(timeout + 1);
+  }
+  assert.equal(calls.filter((run) => run.job?.node.id === "test").length, 4);
   assert.match(job.outcome!, /exhausted/);
 });
 
@@ -202,4 +207,21 @@ test("duplicate handoffs and late failures cannot replace a runner's result", ()
   assert.equal(signalJob(watch, { kind: "lost" }, 4), false);
   assert.equal(signalJob(watch, { kind: "claim" }, 5), false);
   assert.equal(watch.end, finished);
+});
+
+test("a build longer than the heartbeat deadline keeps the same pending attempt", async () => {
+  const { job, store, tick, calls } = fixture();
+  await tick();
+  await tick();
+  const id = job.attempts.build.id;
+  const send = store.deployer!.run;
+  store.deployer!.run = async () => "building";
+  await tick();
+  const ready = 100 + 10 * LOST_AFTER_MS;
+  store.deployer!.run = send;
+  assert.equal(await tick(ready), ready + LOST_AFTER_MS);
+  assert.equal(calls[0].id, id);
+  await tick(ready + 1);
+  assert.equal(job.attempts.build.id, id);
+  assert.equal(calls.length, 1);
 });

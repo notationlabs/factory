@@ -1,8 +1,8 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { deploy, evaluateOutpost, worktree } from "@notation/factory/deployer";
 import type { ReleaseRequest, ShellRequest } from "@notation/factory";
-import { allowsRepo, type OutpostConfig, outpostKey, type Run, type SourceFiles } from "@notation/factory/router";
-import { type CredentialRequest, type CredentialResult, updateCredential } from "./credentials.ts";
+import { type OutpostConfig, outpostKey, type Run, type SourceFiles } from "@notation/factory/router";
+import { type CredentialRequest, type CredentialResult, containerCredentials, updateCredential } from "./credentials.ts";
 import { loaderContext } from "./loader.ts";
 import type { DeployerService } from "./outpost-api.ts";
 import runnerModules from "factory:runner-modules";
@@ -103,23 +103,8 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
     return releaseShell(await outpostAccess(this.env, request.repo, request.container), request);
   }
 
-  async credentials(runtimes: string[], repo: string, requested?: string[]) {
-    const env: Record<string, string> = {};
-    for (const runtime of runtimes) {
-      const account = this.env.ACCOUNTS[runtime];
-      if (!account) throw new Error(`The hub has no account for the runtime ${runtime}.`);
-      for (const name of account.secrets) env[name] = await (this.env[name] as SecretsStoreSecret).get();
-    }
-    for (const secret of this.env.OUTPOST_SECRETS ?? []) {
-      if (requested ? !requested.includes(secret.name) : secret.jobsOnly) continue;
-      if (allowsRepo(secret.allowedRepos, repo)) {
-        env[secret.name] = await (this.env[secret.binding] as SecretsStoreSecret).get();
-      }
-    }
-    for (const name of requested ?? []) {
-      if (!env[name]) throw new Error(`Missing required job secret ${name}`);
-    }
-    return env;
+  credentials(runtimes: string[], repo: string, requested?: string[]) {
+    return containerCredentials(this.env, runtimes, repo, requested);
   }
 
   async credential(request: CredentialRequest): Promise<CredentialResult> {

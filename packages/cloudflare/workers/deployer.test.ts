@@ -95,3 +95,26 @@ test("a trigger the config doesn't declare is an error", async () => {
   const { error } = await branch("missing", {});
   assert.match(error!, /no trigger missing/);
 });
+
+test("the job queue stores duplicate deliveries once and advances to the next issue after a stop", async () => {
+  const url = "http://deployer/jobs";
+  const enqueue = async (number: number) => {
+    const response = await worker.fetch(url, {
+      method: "POST",
+      body: JSON.stringify({ repo: REPO, name: "resource", connection: "gh", issue: { number } }),
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    return response.json();
+  };
+  assert.equal(await enqueue(1), true);
+  assert.equal(await enqueue(1), false);
+  assert.equal(await enqueue(2), true);
+  const deadline = Date.now() + 15_000;
+  let notices: number[] = [];
+  while (Date.now() < deadline && notices.length < 2) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    notices = await (await worker.fetch(url)).json() as number[];
+  }
+  assert.deepEqual(notices, [1, 2]);
+  assert.equal(await enqueue(1), false);
+});

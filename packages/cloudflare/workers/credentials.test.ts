@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sha256 } from "../lib/sha256.ts";
-import { type CredentialRequest, updateCredential } from "./credentials.ts";
+import { containerCredentials, type CredentialRequest, updateCredential } from "./credentials.ts";
 
 const store = () => {
   const records = new Map();
@@ -54,4 +54,26 @@ test("the last owner can renew and release late, and retry a release whose respo
   assert.deepEqual(await updateCredential(storage, "seed", release, 191_000), { status: 204 });
   assert.deepEqual(await updateCredential(storage, "seed", b, 192_000), { status: 200, value: "fresh" });
   assert.deepEqual(await updateCredential(storage, "seed", release, 193_000), { status: 410 });
+});
+
+test("only the job nodes that name a secret receive it, within the hub's repo grant", async () => {
+  const allowedRepos = [{ owner: "acme", repo: "api" }];
+  const env = {
+    ACCOUNTS: { claude: { secrets: ["AUTH"] } },
+    OUTPOST_SECRETS: [
+      { name: "DB", binding: "DB_SECRET", allowedRepos },
+      { name: "TOKEN", binding: "TEST_TOKEN", allowedRepos, jobsOnly: true },
+    ],
+    AUTH: { get: async () => "login" },
+    DB_SECRET: { get: async () => "database" },
+    TEST_TOKEN: { get: async () => "test" },
+  };
+  const get = (requested?: string[], repo = "acme/api") => containerCredentials(env, ["claude"], repo, requested);
+  assert.deepEqual(await get(), { AUTH: "login", DB: "database" });
+  assert.deepEqual(await get([]), { AUTH: "login" });
+  assert.deepEqual(await get(["TOKEN"]), { AUTH: "login", TOKEN: "test" });
+  await assert.rejects(get(["TOKEN"], "acme/public"), /Missing required job secrets/);
+  await assert.rejects(get(["MISSING"]), /MISSING/);
+  env.TEST_TOKEN.get = async () => "";
+  await assert.rejects(get(["TOKEN"]), /TOKEN/);
 });

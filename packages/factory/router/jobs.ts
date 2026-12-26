@@ -1,5 +1,6 @@
 import type { JobEntry, JobNode, OutpostConfig } from "../contracts/outpost.ts";
 import { allowsRepo } from "../lib/repos.ts";
+import { BUILD_POLL_MS, BUILD_WAIT_MS } from "./deliveries.ts";
 import type { RouterStore } from "./handle.ts";
 import { LOST_AFTER_MS, REPLY_TTL_MS, signTicket, signTokenTicket, type Run, type RunReport } from "./run.ts";
 
@@ -53,7 +54,7 @@ export type JobRequest = {
   workflow: JobEntry;
 };
 
-type Attempt = { id: string; since: number; sent?: boolean; retries: number };
+type Attempt = { id: string; since: number; sent?: boolean; building?: boolean; retries: number };
 export type JobWatch = { at: number; claimed?: boolean; end?: Extract<JobSignal, { kind: "finish" | "lost" }> };
 
 export type JobState = JobRequest & {
@@ -208,12 +209,16 @@ export const advanceJob = async (
     const attempt = job.attempts[node.id];
     if (!attempt) continue;
     const watch = watches.get(attempt.id);
-    const expiry = (watch?.at ?? attempt.since) + LOST_AFTER_MS;
+    const expiry = Math.max(watch?.at ?? 0, attempt.since) + LOST_AFTER_MS;
+    const lost = (attempt.sent || watch?.claimed) && (now >= expiry || now >= attempt.since + REPLY_TTL_MS);
     if (watch?.end?.kind === "finish" && watch.end.report?.job) {
       accept(job, node, watch.end.report, now);
       delete job.attempts[node.id];
       if (job.outcome) return now;
-    } else if (watch?.end || now >= expiry || now >= attempt.since + REPLY_TTL_MS) {
+    } else if (attempt.building && now - attempt.since >= BUILD_WAIT_MS) {
+      stop(job, `The image for ${workflow.container} did not finish building.`);
+      return now;
+    } else if (watch?.end || lost) {
       if (attempt.retries >= 3) {
         const error = watch?.end?.kind === "finish" ? watch.end.text : "The runner stopped responding.";
         stop(job, `${node.id} exhausted its retries. ${error.slice(0, 1000)}`);
@@ -222,11 +227,25 @@ export const advanceJob = async (
       job.attempts[node.id] = { id: crypto.randomUUID(), since: now, retries: attempt.retries + 1 };
       wake = now;
     } else if (!attempt.sent && !watch?.claimed) {
+      if (attempt.building && store.deploys) {
+        const build = await store.deploys.build(repo, workflow.container);
+        if (build?.state === "failure" || build?.state === "cancelled") {
+          stop(job, `The build for ${workflow.container} failed. ${build.url ?? ""}`);
+          return now;
+        }
+        if (build?.state === "queued" || build?.state === "in_progress") {
+          wake = Math.min(wake, now + BUILD_POLL_MS);
+          continue;
+        }
+      }
       if (await dispatch(job, node, attempt.id, outpost, store) === "building") {
-        wake = Math.min(wake, now + 30_000);
+        attempt.building = true;
+        wake = Math.min(wake, now + BUILD_POLL_MS);
       } else {
         attempt.sent = true;
-        wake = Math.min(wake, expiry);
+        delete attempt.building;
+        attempt.since = now;
+        wake = Math.min(wake, now + LOST_AFTER_MS);
       }
     } else {
       wake = Math.min(wake, expiry);

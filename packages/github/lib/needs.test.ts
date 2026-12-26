@@ -53,3 +53,16 @@ test("with several Apps, only one needs what the code host needs", () => {
     gh: { permissions: [["workflows", "write"]], events: [] },
   });
 });
+
+test("jobs require issue events and pull request writes even without any triggers or policies", () => {
+  const jobs = {
+    resource: {
+      channel: "issues", event: "issues", match: { from: { kind: "team" }, labels: ["new"], actions: ["opened"] },
+      container: "dev", nodes: [], requiredChecks: [],
+    },
+  };
+  const config = { ...outpost, jobs, triggers: {}, policies: {} };
+  assert.deepEqual(lackingApps(config, { gh: { ...app, events: ["push"] } }), {
+    gh: { permissions: [["pull_requests", "write"], ["members", "read"]], events: ["issues"] },
+  });
+});

@@ -147,7 +147,9 @@ Each container build reports progress on the pushed GitHub commit as a check nam
 | `failure` | Build failed twice, or timed out after 2 hours; next push rebuilds automatically |
 | `cancelled` | Build was cancelled; next push rebuilds automatically |
 
-When a build fails or is terminated, the deployer waits 2 minutes and starts it once more. Failures on Cloudflare's side, such as a timeout while pushing the image to the registry, often pass in that time. The deployer skips the retry if a newer source has been pushed, because that source is already building. If the second build also fails, the check reports `failure`.
+If Docker times out waiting for response headers from the registry during a push, Factory retries the push after 5, 10 and 20 seconds. Docker reuses the same image and skips layers the registry has already stored.
+
+When a build fails or is terminated, the deployer waits 2 minutes and starts it once more. The deployer skips the retry if a newer source has been pushed, because that source is already building. If the second build also fails, the check reports `failure`.
 
 After each build, the deployer deletes the container's old images from Cloudflare's registry. It keeps the three newest and the one that's running. Cloudflare limits an account's images to 50 GB by default, and builds fail once they reach it. The deployer doesn't delete the images of a removed container, or images that other projects pushed. Delete those with `wrangler containers images delete <image>:<tag>`.
 

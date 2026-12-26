@@ -14,6 +14,32 @@ export const sshConfig = (keys: AuthorizedKey[] = []) =>
 /** A runtime's account, as the deployer binds it. `setup` is the script that installs the runtime's CLI. */
 export type RuntimeAccount = { setup?: string };
 
+export const DOCKER_BIN = "factory-docker";
+
+// The registry can store a layer but take too long to acknowledge it. Retry
+// the same tag while Docker still has the image. A fresh build changes layer
+// digests and has to upload those layers again.
+const docker = `#!/bin/sh
+set -eu
+if [ "$#" -eq 0 ] || [ "$1" != push ]; then
+  exec docker "$@"
+fi
+
+errors=$(mktemp)
+trap 'rm -f "$errors"' EXIT
+for delay in 5 10 20; do
+  status=0
+  docker "$@" 2>"$errors" || status=$?
+  cat "$errors" >&2
+  if [ "$status" -eq 0 ] || ! grep -Fq 'timeout awaiting response headers' "$errors"; then
+    exit "$status"
+  fi
+  echo "Docker push timed out. Retrying the same image in $delay seconds." >&2
+  sleep "$delay"
+done
+docker "$@"
+`;
+
 /**
  * The layers the deployer adds to the end of every container's Dockerfile:
  * bun, which runs the runner, git, earlyoom if the image has apt-get, the
@@ -91,7 +117,10 @@ export const imageSource = (
   accounts: Record<string, RuntimeAccount>,
   defaultDockerfile: string,
 ) => {
-  const source: Record<string, string> = {};
+  const source: Record<string, string> = {
+    ".env": `WRANGLER_DOCKER_BIN=./${DOCKER_BIN}\n`,
+    [DOCKER_BIN]: docker,
+  };
   const setups = container.runtimes.map((id) => ({ id, setup: accounts[id]?.setup }));
   let dockerfile = defaultDockerfile;
   let context = ".";

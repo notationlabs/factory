@@ -5,7 +5,7 @@ import defaultDockerfile from "factory:dockerfile";
 import { cloudflare } from "../lib/cloudflare-api.ts";
 import { OUTPOST_HEADERS } from "./outpost-api.ts";
 import outpostBundle from "./outpost.gen.ts";
-import { imageSource, type RuntimeAccount, wranglerConfig } from "./outpost-source.ts";
+import { DOCKER_BIN, imageSource, type RuntimeAccount, wranglerConfig } from "./outpost-source.ts";
 import type { OutpostAccess } from "./shell.ts";
 import { type OutpostSettings, settingsOf } from "./outpost-settings.ts";
 import type { DeploymentEnv } from "./outpost-deployment.ts";
@@ -74,7 +74,7 @@ export const outpostSources = async (
       } catch (error) {
         throw new InvalidOutpost(error instanceof Error ? error.message : String(error));
       }
-      const sourceExecutables = executables.map((path) => `.factory/${path}`).sort();
+      const sourceExecutables = [DOCKER_BIN, ...executables.map((path) => `.factory/${path}`)].sort();
       const entries = Object.entries(source).sort(([a], [b]) => a.localeCompare(b));
       return {
         container,

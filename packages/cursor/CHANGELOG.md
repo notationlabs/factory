@@ -1,5 +1,13 @@
 # @notation/factory-cursor
 
+## 0.13.2
+
+### Patch Changes
+
+- 295e5f5: Factory uses Notation 0.39.1. Update the hub's `@notation/*` packages to 0.39.1, and any `overrides` that pin them. `factory infra up --dry-run` no longer crashes when a Worker's code is about to change. If the hub keeps its state in a store that's older than Notation 0.38, `factory infra up` and `factory infra down` stop and say to run `notation state deploy`. Before, they never finished.
+- Updated dependencies [295e5f5]
+  - @notation/factory@0.13.2
+
 ## 0.13.1
 
 ### Patch Changes

@@ -2,6 +2,7 @@ import { Container } from "@cloudflare/containers";
 import type { Attach, AttachResult, Heartbeat, HeartbeatResult, Relay, RelayResult, Run } from "@notation/factory/router";
 import runner from "factory:runner";
 import {
+  allowsState,
   CAPACITY_RETRY_S,
   CAPACITY_WAIT_MS,
   capacityFailure,
@@ -12,6 +13,7 @@ import {
   instanceName,
   instanceWorktree,
   isCapacityError,
+  jobInstance,
   LEASE_MS,
   OUTPOST_HEADERS,
   type OutpostInstances,
@@ -145,12 +147,13 @@ const runnerSource = async (request: Request, env: Env) => {
  * outlives its `/data`, and reads only the objects of its Worker's
  * containers, which share them.
  */
-const stateStore = async (request: Request, env: Env) => {
+const stateStore = async (request: Request, env: Env, { containerId }: { containerId: string }) => {
   const namespace = env.OUTPOSTS.idFromName(STATE_INSTANCE).toString();
   const key = new URL(request.url).pathname.slice(1);
   if (!/^[\w.%/-]+$/.test(key) || key.split("/").some((part) => part === "" || part === "." || part === "..")) {
     return new Response("not a key", { status: 400 });
   }
+  if (!allowsState(key, request.method, containerId, env.OUTPOSTS)) return new Response("forbidden", { status: 403 });
   if (request.method === "GET") {
     const found = await env.DEPLOYER.getState(namespace, key);
     return found ? new Response(found) : new Response("not found", { status: 404 });
@@ -541,7 +544,7 @@ export default {
     }
     const run = JSON.parse(body) as Run;
     if (!env.RUNTIMES.includes(run.agent.runtime)) return new Response("building", { status: 503 });
-    await env.OUTPOSTS.get(env.OUTPOSTS.idFromName(run.job ? `job:${run.id}` : instanceName(run))).run(run);
+    await env.OUTPOSTS.get(env.OUTPOSTS.idFromName(run.job ? jobInstance(run.id) : instanceName(run))).run(run);
     return new Response(null, { status: 202 });
   },
 };

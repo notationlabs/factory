@@ -88,6 +88,18 @@ export const instanceWorktree = (name: string): Pick<Attach, "worktree" | "conve
  */
 export const STATE_INSTANCE = "outpost";
 
+export const jobInstance = (id: string) => `job:${id}`;
+
+// Transcripts may include output from steps with different secrets. Only the
+// container that ran the attempt may save its files. Operators read them in R2.
+export const allowsState = (
+  key: string, method: string, containerId: string, namespace: { idFromName(name: string): { toString(): string } },
+) => {
+  if (!key.startsWith("jobs/")) return true;
+  const [, run] = key.split("/");
+  return method === "PUT" && namespace.idFromName(jobInstance(run)).toString() === containerId;
+};
+
 /** How long a run waits for a free container instance before it fails. */
 export const CAPACITY_WAIT_MS = 30 * 60 * 1000;
 

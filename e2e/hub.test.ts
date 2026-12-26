@@ -217,7 +217,7 @@ new Job("resource", {
     });
   };
   github.openIssue(REPO, 44, "mallory", "Untrusted", "Do not run");
-  github.openIssue(REPO, 45, "alice", "New resource", "Update README");
+  github.openIssue(REPO, 45, "alice", "New resource", "Update README and add a large resource");
   assert.equal((await deliver(label(44, "alice"))).jobs, undefined);
   assert.equal((await deliver(label(45, "mallory"))).jobs, undefined);
   assert.equal((await deliver(label(45, "alice", "other"))).jobs, undefined);
@@ -230,8 +230,19 @@ new Job("resource", {
   assert.equal(repairs.length, 1);
   assert.match(readFileSync(join(root, repairs[0]), "utf8"), /missing detail/);
   assert.equal(github.pulls.size, 1);
+  assert.equal((await deliver(label(45, "alice"))).jobs, undefined);
+  const [pull] = github.pulls.keys();
+  assert.match(github.issue(REPO, pull).body, /Closes #45\s+ok/);
+  const history = replies(pull);
+  assert.equal(history.length, 2);
+  assert.match(history[0], /missing detail/);
+  assert.match(history[0], /skipped — live/);
+  assert.match(history[1], /passed — live/);
+  assert.match(history[1], /passed — integration-tests/);
+  assert.match(history[1], /sign \(approved\)/);
   const head = github.git(REPO, "rev-parse", "main");
   assert.ok(notice.includes(head));
+  assert.equal(github.git(REPO, "cat-file", "-s", "main:resource.txt"), "4194000");
   assert.equal(github.git(REPO, "show", "main:README.md"), "# api\nbuilt\ndetail");
   const signatures = readdirSync(root).filter((name) => name.endsWith(".args") &&
     readFileSync(join(root, name), "utf8").includes("You are the sign agent"));

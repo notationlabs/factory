@@ -184,6 +184,7 @@ export class FakeGithub {
       ["POST pulls", () => {
         const number = ++this.#ids;
         this.pulls.set(number, body.head);
+        this.openIssue(repo, number, BOT.login, body.title, body.body);
         return json(pull(number, body.head));
       }],
       ["GET pulls", () => json([...this.pulls].filter(([, ref]) => head === `${repo.split("/")[0]}:${ref}`).map(([number, ref]) => pull(number, ref)))],

@@ -129,7 +129,7 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
     const query = new URLSearchParams({ state: "all", head: `${repo.split("/")[0]}:${branch}` });
     const pulls = await call<Pull[]>(`/pulls?${query}`);
     const pr = pulls[0] ?? await call<Pull>("/pulls", "POST", {
-      title: issue.title, body: `Closes #${issue.number}`, head: branch, base: base.branch,
+      title: issue.title, body: `Closes #${issue.number}\n\n${action.summary}`, head: branch, base: base.branch,
     });
     if (!matches(pr, sha)) return { kind: "blocked", reason: "The job pull request changed or closed." };
     pull = pr.number;

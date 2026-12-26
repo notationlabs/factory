@@ -107,7 +107,7 @@ test("the hub checkpoints attempts before dispatch and runs independent checks t
   finish("sign", { commit: "head", job: approved });
   await tick();
   assert.equal(await tick(), "done");
-  assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "checks", "checks", "merge", "notice"]);
+  assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "checks", "checks", "merge", "notice", "notice"]);
 });
 
 test("failed or skipped tests veto approval and the builder receives the findings on the existing PR", async () => {
@@ -176,7 +176,7 @@ test("stale revisions, blocked reviews and missing evidence stop on the issue", 
     await tick();
     assert.match(job.outcome!, /stopped/);
     assert.equal(await tick(), "done");
-    assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "notice"]);
+    assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "notice", "notice"]);
   }
 });
 
@@ -291,4 +291,42 @@ test("base updates have their own budget, including when conflicts prevent CI", 
     await tick();
   }
   assert.match(job.outcome!, /default branch kept moving/);
+});
+
+test("a lost review comment can be retried without replaying the round", async () => {
+  const { job, review, finish, tick, answers, actions } = fixture();
+  await review();
+  finish("review", { commit: "head", job: { verdict: "fix", summary: "Missing docs" } });
+  finish("test", passed);
+  await tick();
+  answers.notice = { kind: "blocked", reason: "offline" };
+  await assert.rejects(tick(), /could not post/);
+  const notice = actions.at(-1)!;
+  assert.ok(notice.kind === "notice");
+  assert.equal(notice.issue, 2);
+  assert.match(notice.text, /Missing docs/);
+  assert.match(notice.text, /passed — live/);
+  answers.notice = { kind: "notified" };
+  await tick();
+  assert.deepEqual(actions.at(-1), notice);
+  assert.equal(job.repairs, 1);
+  assert.ok(job.attempts.build);
+});
+
+test("a long test report spans comments and keeps the last result", async () => {
+  const { review, finish, tick, actions } = fixture();
+  await review();
+  finish("review", { commit: "head", job: approved });
+  const tests = [{ name: "🍎".repeat(30_000), status: "passed" }, { name: "last test", status: "passed" }] as const;
+  finish("test", { commit: "head", job: { ...approved, tests: [...tests] } });
+  await tick();
+  await tick();
+  finish("sign", { commit: "head", job: approved });
+  await tick();
+  await tick();
+  const comments = actions.filter((a) => a.kind === "notice").filter((a) => a.issue === 2);
+  assert.ok(comments.length > 1);
+  assert.equal(new Set(comments.map((a) => a.marker)).size, comments.length);
+  assert.ok(comments.every((a) => a.text.length <= 60_000 && Buffer.from(a.text).toString() === a.text));
+  assert.match(comments.at(-1)!.text, /last test/);
 });

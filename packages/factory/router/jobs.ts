@@ -14,7 +14,7 @@ type Candidate = { head: string; pull: number; base: string };
 export type JobAction =
   | { kind: "base" }
   | { kind: "checks"; head: string; names: string[] }
-  | { kind: "publish"; base: Base; branch: string; issue: JobIssue; previous?: Candidate; files: JobFile[]; date: string }
+  | { kind: "publish"; base: Base; branch: string; issue: JobIssue; summary: string; previous?: Candidate; files: JobFile[]; date: string }
   | { kind: "merge"; base: Base; branch: string; candidate: Candidate }
   | { kind: "notice"; issue: number; marker: string; text: string };
 
@@ -67,7 +67,10 @@ export type JobState = JobRequest & {
   candidate?: Candidate;
   attempts: Record<string, Attempt>;
   results: Record<string, JobVerdict>;
-  publication?: { files: JobFile[]; date: string };
+  publication?: { files: JobFile[]; date: string; summary: string };
+  checks?: Extract<JobResponse, { kind: "checks" }>;
+  history?: string[];
+  missedHistory?: boolean;
   repairs: number;
   baseUpdates: number;
   findings?: string;
@@ -138,7 +141,43 @@ const stop = (job: JobState, reason: string) => {
   job.outcome = `Job **${job.name}** stopped${job.candidate ? ` on #${job.candidate.pull}` : ""}. ${reason}`;
 };
 
-const rebuild = (job: JobState, findings: string) => {
+/** Captures each round before the next build clears the verdicts. */
+const history = (job: JobState, conclusion: string) => {
+  const { candidate, checks, workflow, results } = job;
+  if (!candidate) return [];
+  const lines = [`### ${job.name} at ${candidate.head}`, conclusion];
+  for (const { id } of workflow.nodes) {
+    const result = results[id];
+    if (!result) continue;
+    lines.push(`#### ${id} (${result.verdict})`, result.summary);
+    if (result.tests?.length) {
+      lines.push(result.tests.map(({ name, status }) => `- ${status} — ${name}`).join("\n"));
+    }
+  }
+  if (checks) {
+    lines.push("#### GitHub Actions");
+    lines.push(workflow.requiredChecks.map((name) => {
+      const status = checks.failed.includes(name) ? "failed" : checks.pending.includes(name) ? "pending" : "passed";
+      return `- ${status} — ${name}`;
+    }).join("\n"));
+  }
+  // Keep the marker and every test name even when a round needs several comments.
+  const text = lines.join("\n\n");
+  const comments = [];
+  for (let start = 0; start < text.length;) {
+    const limit = start + 60_000;
+    let end = text.length <= limit ? text.length : text.lastIndexOf("\n", limit);
+    if (end <= start) end = limit;
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+    comments.push(text.slice(start, end));
+    start = end;
+  }
+  return comments;
+};
+
+const rebuild = (job: JobState, findings: string, conclusion: string) => {
+  job.history = history(job, conclusion);
+  delete job.checks;
   delete job.checkingSince;
   job.findings = findings;
   job.results = {};
@@ -146,7 +185,7 @@ const rebuild = (job: JobState, findings: string) => {
 
 const repair = (job: JobState, findings: string) => {
   if (++job.repairs > 3) return stop(job, `The repair limit was reached. ${findings}`);
-  rebuild(job, findings);
+  rebuild(job, findings, "The builder will repair these findings.");
 };
 
 const integrate = (job: JobState, base: Base) => {
@@ -154,13 +193,13 @@ const integrate = (job: JobState, base: Base) => {
   // A busy default branch must not keep the rest of the repository's queue waiting forever.
   if (++job.baseUpdates > 10) return stop(job, "The default branch kept moving after ten updates.");
   job.base = base;
-  rebuild(job, "The base moved. Integrate the new base and resolve any conflicts.");
+  rebuild(job, "The base moved. Integrate the new base and resolve any conflicts.", `The default branch moved to ${base.sha}. Factory will repeat the review.`);
 };
 
 /** Keeps long verdicts usable in later prompts and GitHub comments. */
-export const jobSummary = (text: string) => {
+const jobSummary = (text: string) => {
   const cut = "\n… (summary truncated)";
-  return text.length <= 16_000 ? text : text.slice(0, 16_000 - cut.length) + cut;
+  return text.length <= 16_000 ? text : text.slice(0, 16_000 - cut.length).replace(/[\uD800-\uDBFF]$/, "") + cut;
 };
 
 const accept = (job: JobState, node: JobNode, report: RunReport, now: number) => {
@@ -170,12 +209,17 @@ const accept = (job: JobState, node: JobNode, report: RunReport, now: number) =>
     return stop(job, `${node.id} returned an invalid result for ${revision(job)}.`);
   }
   result.summary = jobSummary(result.summary);
-  if (result.verdict === "blocked") return stop(job, `${node.id} was blocked. ${result.summary}`);
+  const tests = result.tests;
+  if (tests !== undefined && (!node.check || !Array.isArray(tests) || tests.some((test) =>
+    typeof test?.name !== "string" || !test.name.trim() || !["passed", "failed", "skipped"].includes(test.status)))) {
+    return stop(job, `${node.id} supplied an invalid test report.`);
+  }
+  if (result.verdict === "blocked") {
+    job.results[node.id] = result;
+    return stop(job, `${node.id} was blocked on run ${job.attempts[node.id].id}. ${result.summary}`);
+  }
   if (node.check) {
-    const tests = result.tests;
-    if (!Array.isArray(tests) || !tests.length || tests.some((test) => typeof test?.name !== "string" || !test.name.trim() || !["passed", "failed", "skipped"].includes(test.status))) {
-      return stop(job, `${node.id} supplied no valid test report.`);
-    }
+    if (!tests?.length) return stop(job, `${node.id} supplied no valid test report.`);
     const failed = tests.filter((test) => test.status !== "passed");
     if (failed.length) {
       result.verdict = "fix";
@@ -185,7 +229,7 @@ const accept = (job: JobState, node: JobNode, report: RunReport, now: number) =>
   }
   if (!node.needs.length) {
     if (result.verdict !== "approved" || !report.files?.length) return stop(job, `${node.id} supplied no changes. ${result.summary}`);
-    job.publication = { files: report.files, date: new Date(now).toISOString() };
+    job.publication = { files: report.files, summary: result.summary, date: new Date(now).toISOString() };
   }
   job.results[node.id] = result;
 };
@@ -202,8 +246,25 @@ export const advanceJob = async (
   const channel = binding ? store.channel(binding) : undefined;
   if (!channel?.job) throw new Error(`Missing job channel ${connection}`);
   const act = (action: JobAction) => channel.job!(repo, action);
+  if (candidate && job.outcome) job.history ??= history(job, job.outcome);
+  if (candidate && job.history) {
+    try {
+      for (const [index, text] of job.history.entries()) {
+        const marker = `${branch}:${candidate.head}:${job.outcome ? "end" : "review"}:${index}`;
+        const result = await act({ kind: "notice", issue: candidate.pull, marker, text });
+        if (result.kind !== "notified") throw new Error("The job could not post its review.");
+      }
+    } catch (error) {
+      // A locked pull request must not prevent the issue from receiving its outcome.
+      if (job.errors < 2) throw error;
+      job.missedHistory = true;
+    }
+    if (job.outcome) job.history = [];
+    else delete job.history;
+  }
   if (job.outcome) {
-    const result = await act({ kind: "notice", issue: issue.number, marker: branch, text: job.outcome });
+    const text = jobSummary(job.outcome) + (job.missedHistory ? " Factory could not post the full review on the pull request." : "");
+    const result = await act({ kind: "notice", issue: issue.number, marker: branch, text });
     if (result.kind !== "notified") throw new Error("The job could not post its result.");
     return "done";
   }
@@ -234,6 +295,7 @@ export const advanceJob = async (
     if (result.kind === "blocked") stop(job, result.reason);
     else if (result.kind === "published") {
       job.candidate = result.candidate;
+      delete job.history;
       delete job.findings;
     } else throw new Error("The hub couldn't publish the changes.");
     delete job.publication;
@@ -257,7 +319,7 @@ export const advanceJob = async (
     } else if (watch?.end || lost) {
       if (attempt.retries >= 3) {
         const error = watch?.end?.kind === "finish" ? watch.end.text : "The runner stopped responding.";
-        stop(job, `${node.id} exhausted its retries. ${error.slice(0, 1000)}`);
+        stop(job, `${node.id} exhausted its retries on run ${attempt.id}. ${error.slice(0, 1000)}`);
         return now;
       }
       job.attempts[node.id] = { id: crypto.randomUUID(), since: now, retries: attempt.retries + 1 };
@@ -299,6 +361,7 @@ export const advanceJob = async (
       sign.needs.every((id) => job.results[id]?.verdict === "approved")) {
     const checks = await act({ kind: "checks", head: candidate.head, names: workflow.requiredChecks });
     if (checks.kind !== "checks") throw new Error("The hub couldn't read CI results.");
+    job.checks = checks;
     if (checks.failed.length) {
       repair(job, `GitHub Actions failed on ${candidate.head}. Fix ${checks.failed.join(", ")}.`);
       return now;

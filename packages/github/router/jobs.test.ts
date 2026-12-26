@@ -14,7 +14,7 @@ const act = (action: JobAction) => jobAction({ appId: "7", privateKey }, repo, a
 const base = { branch: "main", sha: "original" };
 const branch = "factory/job-1";
 const publish: Extract<JobAction, { kind: "publish" }> = {
-  kind: "publish", base, branch, issue: { number: 1, title: "Add a resource", body: "" },
+  kind: "publish", base, branch, summary: "Added a resource.", issue: { number: 1, title: "Add a resource", body: "" },
   files: [{ path: "source.ts", mode: "100644", content: "first\n" }], date: "2026-01-01T00:00:00.000Z",
 };
 const merge = { kind: "merge", branch, base, candidate: { head: "approved", base: base.sha, pull: 8 } } as const;
@@ -48,7 +48,10 @@ test("lost responses after branch, pull request and comment creation do not dupl
         return writes.includes("branch") ? Response.json({ object: { sha: "approved" } }) : new Response(null, { status: 404 });
       case "POST /git/refs": writes.push("branch"); break;
       case "GET /pulls": return Response.json(writes.includes("pull") ? [pull] : []);
-      case "POST /pulls": writes.push("pull"); break;
+      case "POST /pulls":
+        assert.equal(body.body, "Closes #1\n\nAdded a resource.");
+        writes.push("pull");
+        break;
       case "GET /issues/1/comments":
         return Response.json(writes.includes("comment") ? [{ performed_via_github_app: { id: 7 }, body: "<!-- factory-job:key -->" }] : []);
       case "POST /issues/1/comments": writes.push("comment"); break;

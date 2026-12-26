@@ -20,6 +20,10 @@ if echo "$*" | grep -q "unattended job"; then
     if grep -q "missing detail" "${calls}.$n.prompt"; then echo detail >> README.md
     else echo built >> README.md
     fi
+    if grep -q "large resource" "${calls}.$n.prompt"; then
+      head -c 4194000 /dev/zero | tr '\\000' x > resource.txt
+      git add resource.txt
+    fi
     git commit -q -a -m "Build"
   fi
   verdict=approved

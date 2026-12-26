@@ -28,6 +28,14 @@ if echo "$*" | grep -q "unattended job"; then
       head -c 4194000 /dev/zero | tr '\\000' x > resource.txt
       git add resource.txt
     fi
+    if grep -q "extra file" "${calls}.$n.prompt"; then
+      if [ -e extra.txt ]; then
+        git rm -q extra.txt
+      else
+        echo extra > extra.txt
+        git add extra.txt
+      fi
+    fi
     git commit -q -a -m "Build"
   fi
   verdict=approved

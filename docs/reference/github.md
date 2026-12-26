@@ -166,7 +166,7 @@ const gh = github.Connection.get("gh").channel({ id: "issues" });
 
 | Selector method | Options |
 | :--- | :--- |
-| `gh.issue(opts)` | `actions?`: `"opened" \| "edited" \| "reopened" \| "labeled"`, defaults to `["opened"]`; `mention?`, `listen?`, `labels?`, `from` |
+| `gh.issue(opts)` | `actions?`: `"opened" \| "edited" \| "reopened" \| "labeled"`, defaults to `["opened"]` for triggers and `["opened", "labeled"]` for [jobs](../core/jobs.md). Other options are `mention?`, `listen?`, `labels?` and `from`. Jobs require labels and accept only `opened` and `labeled`. |
 | `gh.issueComment(opts)` | `actions?`: `"created" \| "edited"`, defaults to `["created"]`; `mention?`, `listen?`, `labels?`, `from` |
 
 On `"edited"` comment triggers with `mention`, only edits that newly add the mention match.

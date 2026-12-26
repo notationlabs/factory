@@ -4,6 +4,7 @@ import type {
   ConversationTrigger,
   Delivery,
   FactoryStatus,
+  JobAction,
   Operator,
 } from "@notation/factory/router";
 import { channel } from "factory:channel";
@@ -24,6 +25,12 @@ export default class ChannelWorker extends WorkerEntrypoint<Env> {
   // A router deployed before `selectors` existed passes none.
   match(selector: unknown, delivery: Delivery<unknown>, selectors: unknown[] = []) {
     return channel(context(this.env)).match(selector, delivery, selectors);
+  }
+
+  job(repo: string, action: JobAction) {
+    const { job } = channel(context(this.env));
+    if (!job) throw new Error("This connection cannot run jobs.");
+    return job(repo, action);
   }
 
   sync(url: string) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CAPACITY_WAIT_MS, handoffRun, imageFailure, instanceName, isCapacityError, WaitingForImage, within } from "./outpost-api.ts";
+import { allowsState, CAPACITY_WAIT_MS, handoffRun, imageFailure, instanceName, isCapacityError, WaitingForImage, within } from "./outpost-api.ts";
 
 const conversation = { id: "acme/api#42" };
 
@@ -62,4 +62,16 @@ test("a lost handoff response isn't mistaken for a pending rollout", async () =>
     throw new Error("connection lost");
   };
   await assert.rejects(handoffRun({ agent: { id: "bot", runtime: "droid" } }, request, new AbortController().signal), /connection lost/);
+});
+
+test("only the job instance may write its archives and containers cannot read them", () => {
+  const namespace = { idFromName: (name: string) => `id-${name}` };
+  for (const file of ["session.json", "session.tar.gz", "commits.bundle"]) {
+    const key = `jobs/abc/${file}`;
+    assert.ok(allowsState(key, "PUT", "id-job:abc", namespace));
+    assert.ok(!allowsState(key, "PUT", "id-job:def", namespace));
+    assert.ok(!allowsState(key, "GET", "id-job:abc", namespace));
+    assert.ok(!allowsState(key, "GET", "id-scratch:abc", namespace));
+  }
+  assert.ok(allowsState("sessions/thread/agent.json", "GET", "id-scratch:abc", namespace));
 });

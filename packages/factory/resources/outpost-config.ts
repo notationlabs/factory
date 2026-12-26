@@ -10,6 +10,7 @@ type OutpostConfigApi = {
     containers?: Config["containers"];
     policies?: Config["policies"];
     agents?: Config["agents"];
+    jobs?: Config["jobs"];
     triggers?: Config["triggers"];
   };
   UpdateParams: undefined;
@@ -73,6 +74,21 @@ const outpostConfigSchema = outpostConfig.defineSchema({
     propertyType: "param",
     presence: "optional",
     value: v.record(v.string(), agentEntry),
+    collect: mergeContributions,
+  },
+  jobs: {
+    propertyType: "param",
+    presence: "optional",
+    value: v.record(v.string(), v.object({
+      channel: v.string(),
+      event: v.string(),
+      match: v.object({ labels: v.array(v.string()), from: v.unknown(), actions: v.array(v.string()) }),
+      container: v.string(),
+      requiredChecks: v.array(v.string()),
+      nodes: v.array(v.object({
+        id: v.string(), agent: v.string(), needs: v.array(v.string()), secrets: v.array(v.string()), check: v.optional(v.string()),
+      })),
+    })),
     collect: mergeContributions,
   },
   triggers: {

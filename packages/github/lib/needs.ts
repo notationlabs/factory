@@ -24,14 +24,15 @@ const authors = (match: unknown) => {
 export const outpostNeeds = (outpost: OutpostConfig, connections: string[]) => {
   const needs: Record<string, AppNeeds> = {};
   for (const name of connections) {
-    const triggers = Object.values(outpost.triggers ?? {}).filter((trigger) => {
+    const jobs = Object.values(outpost.jobs ?? {});
+    const triggers = [...Object.values(outpost.triggers ?? {}), ...jobs].filter((trigger) => {
       const channel = outpost.channels?.[trigger.channel];
       return channel?.provider === "github" && channel.connection === name;
     });
     const teams = triggers.some((trigger) => authors(trigger.match).some((set) => set?.kind === "team"));
     needs[name] = {
       events: [...new Set(triggers.map((trigger) => trigger.event as GithubEvent))],
-      permissions: { ...(triggers.length && { issues: "write" }), ...(teams && { members: "read" }) },
+      permissions: { ...(jobs.some((job) => triggers.includes(job)) && { contents: "write", pull_requests: "write" }), ...(triggers.length && { issues: "write" }), ...(teams && { members: "read" }) },
     };
   }
   const policies = Object.values(outpost.policies ?? {}).filter((policy) => policy.provider === "github");

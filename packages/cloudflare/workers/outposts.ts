@@ -16,7 +16,7 @@ export type OutpostsEnv = DeploymentEnv & {
   /** Each runtime's account: its secret names, and its CLI's setup. */
   ACCOUNTS: Record<string, { secrets: string[]; setup?: string }>;
   /** Each outpost secret: the env var name containers read it as, its binding, and the repos it's for. */
-  OUTPOST_SECRETS?: { name: string; binding: string; allowedRepos: RepoPattern[] }[];
+  OUTPOST_SECRETS?: { name: string; binding: string; allowedRepos: RepoPattern[]; jobsOnly?: boolean }[];
 };
 
 /** The name of the outpost Worker of a repo's container, which its Artifacts repo shares. */

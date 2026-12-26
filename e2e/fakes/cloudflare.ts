@@ -1,3 +1,4 @@
+import { jobQueue } from "./jobs.ts";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -59,6 +60,7 @@ export class FakeCloudflare {
   readonly deliveries = new Map<string, DeliveryRecord>();
   /** What the inbox threw while it worked on a delivery. */
   readonly errors: unknown[] = [];
+  readonly #queue = jobQueue(() => this.#store(), this.errors);
   readonly #watches = new Map<string, Watch>();
   readonly #state = new Map<string, Buffer>();
   readonly #options: HubOptions;
@@ -162,6 +164,10 @@ export class FakeCloudflare {
           if (!response.ok) throw new Error(`The runner answered ${response.status}: ${await response.text()}`);
           return "queued";
         },
+      },
+      jobs: {
+        enqueue: (request) => this.#queue().enqueue(request),
+        signal: (_repo, run, event) => this.#queue().signal(run, event),
       },
       inbox: {
         receive: async (record) => {

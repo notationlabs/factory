@@ -2,6 +2,7 @@ import { Container } from "@cloudflare/containers";
 import type { Attach, AttachResult, Heartbeat, HeartbeatResult, Relay, RelayResult, Run } from "@notation/factory/router";
 import runner from "factory:runner";
 import {
+  allowsState,
   CAPACITY_RETRY_S,
   CAPACITY_WAIT_MS,
   capacityFailure,
@@ -12,6 +13,7 @@ import {
   instanceName,
   instanceWorktree,
   isCapacityError,
+  jobInstance,
   LEASE_MS,
   OUTPOST_HEADERS,
   type OutpostInstances,
@@ -145,12 +147,13 @@ const runnerSource = async (request: Request, env: Env) => {
  * outlives its `/data`, and reads only the objects of its Worker's
  * containers, which share them.
  */
-const stateStore = async (request: Request, env: Env) => {
+const stateStore = async (request: Request, env: Env, { containerId }: { containerId: string }) => {
   const namespace = env.OUTPOSTS.idFromName(STATE_INSTANCE).toString();
   const key = new URL(request.url).pathname.slice(1);
   if (!/^[\w.%/-]+$/.test(key) || key.split("/").some((part) => part === "" || part === "." || part === "..")) {
     return new Response("not a key", { status: 400 });
   }
+  if (!allowsState(key, request.method, containerId, env.OUTPOSTS)) return new Response("forbidden", { status: 403 });
   if (request.method === "GET") {
     const found = await env.DEPLOYER.getState(namespace, key);
     return found ? new Response(found) : new Response("not found", { status: 404 });
@@ -220,6 +223,7 @@ const heartbeat = async (run: Run): Promise<"ok" | "lost" | "retry"> => {
     });
     if (!response.ok) {
       console.error(JSON.stringify({ run: run.id, heartbeat: response.status, error: await response.text() }));
+      if (run.job && response.status === 401) return "lost";
       return response.status < 500 ? "ok" : "retry";
     }
     return ((await response.json().catch(() => ({}))) as Partial<HeartbeatResult>).lost ? "lost" : "ok";
@@ -252,6 +256,13 @@ export class OutpostContainer extends Container<Env> {
    * which has the router start watching the run.
    */
   async run(run: Run) {
+    if (run.job) {
+      // Schedule before acknowledging. If scheduling is repeated, the hub grants a single runner claim.
+      if (await this.ctx.storage.get("scheduled")) return;
+      await this.schedule(0, "deliver", { run, since: Date.now() } satisfies PendingRun);
+      await this.ctx.storage.put("scheduled", true);
+      return;
+    }
     // A retried inbox alarm dispatches the same run again.
     if (await this.ctx.storage.get(`${PENDING}${run.id}`)) return;
     await this.ctx.storage.put(`${PENDING}${run.id}`, run);
@@ -265,7 +276,8 @@ export class OutpostContainer extends Container<Env> {
   /**
    * Waits for a free instance with the requested runtime. While Cloudflare
    * rolls out the image or has no capacity, try every `CAPACITY_RETRY_S`
-   * for up to `CAPACITY_WAIT_MS`. It stops waiting for an image whose
+   * for up to `CAPACITY_WAIT_MS`. Jobs keep their place while capacity is
+   * unavailable. It stops waiting for an image whose
    * build failed. The run's first reply replaces the waiting message.
    * It posts the run's heartbeats until the runner takes the run, which
    * posts them from then on. The scheduled calls of `deliver` run one at a
@@ -281,12 +293,12 @@ export class OutpostContainer extends Container<Env> {
       await this.ctx.storage.delete(key);
       return;
     }
-    const beating = setInterval(() => void this.beatPending(), HEARTBEAT_MS);
+    const beating = setInterval(() => void (run.job ? heartbeat(run) : this.beatPending()), HEARTBEAT_MS);
     let retrying = false;
     let started = false;
     try {
       await this.startAndWaitForPorts({
-        startOptions: { envVars: await this.env.DEPLOYER.credentials(run.runtimes, run.repo) },
+        startOptions: { envVars: await this.env.DEPLOYER.credentials(run.runtimes, run.repo, run.job?.node.secrets) },
         cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
       });
       started = true;
@@ -304,7 +316,7 @@ export class OutpostContainer extends Container<Env> {
         console.error(JSON.stringify({ run: run.id, waiting: true, ms: waited, error: message(error) }));
         const failure = rollout
           ? imageFailure(run.container, run.agent.runtime, waited, await this.failedBuild(run))
-          : waited < CAPACITY_WAIT_MS
+          : run.job || waited < CAPACITY_WAIT_MS
             ? undefined
             : capacityFailure(run.container, max);
         if (!failure) {
@@ -313,7 +325,7 @@ export class OutpostContainer extends Container<Env> {
             : capacityNotice(run.container, max);
           const posted = noticed ? undefined : await relay(run, notice);
           const next = posted ? { ...run, reply: { ...run.reply, message: posted } } : run;
-          await this.ctx.storage.put(key, next);
+          if (!run.job) await this.ctx.storage.put(key, next);
           await this.schedule(CAPACITY_RETRY_S, "deliver", { run: next, since, noticed: true } satisfies PendingRun);
           retrying = true;
           return;
@@ -532,7 +544,7 @@ export default {
     }
     const run = JSON.parse(body) as Run;
     if (!env.RUNTIMES.includes(run.agent.runtime)) return new Response("building", { status: 503 });
-    await env.OUTPOSTS.get(env.OUTPOSTS.idFromName(instanceName(run))).run(run);
+    await env.OUTPOSTS.get(env.OUTPOSTS.idFromName(run.job ? jobInstance(run.id) : instanceName(run))).run(run);
     return new Response(null, { status: 202 });
   },
 };

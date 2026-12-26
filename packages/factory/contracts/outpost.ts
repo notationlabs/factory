@@ -60,6 +60,20 @@ export type TriggerEntry = {
   worktree?: { base?: string };
 };
 
+export type JobNode = {
+  id: string;
+  agent: string;
+  needs: string[];
+  secrets: string[];
+  check?: string;
+};
+
+export type JobEntry = Pick<TriggerEntry, "channel" | "event" | "container"> & {
+  match: { labels: string[]; from: unknown; actions: string[] };
+  nodes: JobNode[];
+  requiredChecks: string[];
+};
+
 /** An outpost's config, keyed by each resource's id. */
 export type OutpostConfig = {
   channels: Record<string, ChannelEntry>;
@@ -67,4 +81,5 @@ export type OutpostConfig = {
   policies: Record<string, PolicyEntry>;
   agents: Record<string, AgentEntry>;
   triggers: Record<string, TriggerEntry>;
+  jobs?: Record<string, JobEntry>;
 };

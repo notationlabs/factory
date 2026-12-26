@@ -38,6 +38,7 @@ export class FakeGithub {
   readonly #rootKey: string;
   readonly #roles: Record<string, Role>;
   readonly #issues = new Map<string, Issue>();
+  beforeMerge?: () => void;
   readonly pulls = new Map<number, string>();
   #ids = 1000;
 
@@ -134,6 +135,10 @@ export class FakeGithub {
     const commentOf = (id: string) => comments().find((c) => c.id === Number(id));
     return [
       ["GET ", () => json({ default_branch: "main" })],
+      ["GET commits/([^/]+)/check-runs", (sha) => json({
+        total_count: 1,
+        check_runs: [{ name: "integration-tests", head_sha: sha, app: { slug: "github-actions" }, status: "completed", conclusion: "success" }],
+      })],
       ["GET git/ref/heads/(.+)", (branch) => {
         try {
           return json({ object: { sha: this.git(repo, "rev-parse", `refs/heads/${branch}`) } });
@@ -147,7 +152,12 @@ export class FakeGithub {
       }],
       ["PATCH git/refs/heads/(.+)", (branch) => {
         if (body.force !== false) throw new Error("Forced branch update");
-        this.git(repo, "merge-base", "--is-ancestor", branch, body.sha);
+        if (branch === "main") this.beforeMerge?.();
+        try {
+          this.git(repo, "merge-base", "--is-ancestor", branch, body.sha);
+        } catch {
+          return json({ message: "Update is not a fast forward" }, 422);
+        }
         this.git(repo, "update-ref", `refs/heads/${branch}`, body.sha);
         return json({});
       }],
@@ -175,7 +185,7 @@ export class FakeGithub {
       }],
       ["GET pulls", () => json([...this.pulls].filter(([, ref]) => head === `${repo.split("/")[0]}:${ref}`).map(([number, ref]) => pull(number, ref)))],
       ["GET pulls/(\\d+)", (id) => json(pull(Number(id), this.pulls.get(Number(id))!))],
-      ["GET installation", () => json({ id: 7, permissions: { contents: "write", issues: "write", pull_requests: "write" } })],
+      ["GET installation", () => json({ id: 7, permissions: { contents: "write", issues: "write", pull_requests: "write", checks: "write" } })],
       ["GET collaborators/([^/]+)/permission", (login = "") => {
         const role = this.#roles[login];
         return role ? json({ permission: role, role_name: role }) : notFound();

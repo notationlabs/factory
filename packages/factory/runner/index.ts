@@ -1728,8 +1728,10 @@ const jobFiles = async (cwd: string, base: string) => {
   return files;
 };
 
-const jobTests = async (command: string, cwd: string, timeout: number, signal: AbortSignal): Promise<JobTest[]> => {
-  const result = await exec("sh", ["-c", command], { cwd, timeout, signal });
+const jobTests = async (command: string, cwd: string, trusted: string, base: string, timeout: number, signal: AbortSignal): Promise<JobTest[]> => {
+  const result = await exec("sh", ["-c", command], {
+    cwd, timeout, signal, env: { ...process.env, FACTORY_BASE_SHA: base, FACTORY_BASE_DIR: trusted },
+  });
   const failed: JobTest = { name: result.timedOut ? "Check timed out" : "Check command", status: "failed" };
   try {
     const tests = JSON.parse(result.stdout);
@@ -1765,8 +1767,8 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
     const merge = await exec("git", ["merge", "--no-commit", "--no-ff", base.sha], { cwd });
     if (merge.code !== 0 && !(await git(["ls-files", "-u"], { cwd }))) throw new Error("Cannot integrate the new base.");
   }
-  const tests = node.check ? await jobTests(node.check, cwd, run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS, signal) : undefined;
-  const prompt = JSON.stringify({ issue, base, candidate, results, findings, tests });
+  const tests = node.check ? await jobTests(node.check, cwd, trusted, base.sha, run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS, signal) : undefined;
+  const prompt = JSON.stringify({ issue, base, candidate, results, findings, tests, passedChecks: job.passedChecks });
   const credential = await openCredential(adapter, configDir, process.env, { signal, progress });
   const result = await runAgent(adapter, run, {
     cwd, configDir, prompt, env: {}, instructions: [own, jobInstructions(job)].filter(Boolean).join("\n\n"),

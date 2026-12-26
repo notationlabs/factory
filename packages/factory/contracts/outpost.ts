@@ -71,6 +71,7 @@ export type JobNode = {
 export type JobEntry = Pick<TriggerEntry, "channel" | "event" | "container"> & {
   match: { labels: string[]; from: unknown; actions: string[] };
   nodes: JobNode[];
+  requiredChecks: string[];
 };
 
 /** An outpost's config, keyed by each resource's id. */

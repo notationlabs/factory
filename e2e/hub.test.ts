@@ -193,6 +193,7 @@ import { Job } from "@notation/factory";
 new Job("resource", {
   event: issues.issue({ labels: ["resource"], from: github.collaborators() }),
   container: dev,
+  requiredChecks: ["integration-tests"],
   workflow: (node) => {
     const build = node("build", { agent: coder });
     const review = node("review", [build], { agent: coder });
@@ -200,7 +201,8 @@ new Job("resource", {
     return node("sign", [review, check], { agent: coder });
   },
 });`);
-  await until("job deployment", () => status().state === "deployed");
+  await until("job deployment", () => status().ref === github.git(REPO, "rev-parse", "main"));
+  assert.equal(status().state, "deployed", status().error);
   const label = (number: number, login: string, name = "resource") => {
     const issue = github.issue(REPO, number);
     issue.labels = [{ name }];
@@ -226,6 +228,44 @@ new Job("resource", {
     readFileSync(join(root, name), "utf8").includes("You are the sign agent"));
   assert.equal(signatures.length, 1);
   const prompt = JSON.parse(readFileSync(join(root, signatures[0].replace(".args", ".prompt")), "utf8"));
+  assert.deepEqual(prompt.passedChecks, ["integration-tests"]);
   assert.equal(prompt.candidate.head, head);
   assert.deepEqual(prompt.results.test.tests, [{ name: "live", status: "passed" }]);
+});
+
+test("a concurrent push forces a new review, then the next queued issue builds on the merge", async () => {
+  const open = (number: number) => {
+    github.openIssue(REPO, number, "alice", "More work", "Update README");
+    const issue = github.issue(REPO, number);
+    issue.labels = [{ name: "resource" }];
+    return deliver(github.webhook("issues", {
+      action: "opened", issue, sender: issue.user, repository: { full_name: REPO, default_branch: "main" },
+    }));
+  };
+  github.beforeMerge = () => {
+    delete github.beforeMerge;
+    git("pull", "--ff-only", "origin", "main");
+    writeFileSync(join(work, "concurrent"), "keep this");
+    git("add", "concurrent");
+    git("commit", "-qm", "Concurrent push");
+    git("push", "-q", "origin", "main");
+  };
+  assert.deepEqual((await open(46)).jobs, ["resource"]);
+  assert.deepEqual((await open(47)).jobs, ["resource"]);
+  const first = await until("the repaired merge", () => replies(46)[0]);
+  assert.match(first, /merged/);
+  const second = await until("the next merge", () => replies(47)[0]);
+  assert.match(second, /merged/);
+  assert.equal(github.pulls.size, 3);
+  assert.equal(github.git(REPO, "show", "main:concurrent"), "keep this");
+  const prompts = readdirSync(root).filter((file) => file.endsWith(".args") &&
+    readFileSync(join(root, file), "utf8").includes("You are the sign agent"))
+    .map((file) => JSON.parse(readFileSync(join(root, file.replace(".args", ".prompt")), "utf8")));
+  const checked = prompts.filter((prompt) => prompt.issue.number === 46);
+  assert.equal(checked.length, 2);
+  assert.notEqual(checked[0].base.sha, checked[1].base.sha);
+  const last = prompts.find((prompt) => prompt.issue.number === 47);
+  assert.ok(first.includes(last.base.sha));
+  assert.ok(second.includes(last.candidate.head));
+  assert.equal(last.candidate.head, github.git(REPO, "rev-parse", "main"));
 });

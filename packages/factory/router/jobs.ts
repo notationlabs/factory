@@ -8,22 +8,25 @@ export type JobFile = { path: string; mode: "100644" | "100755"; content: string
 export type JobTest = { name: string; status: "passed" | "failed" | "skipped" };
 export type JobVerdict = { verdict: "approved" | "fix" | "blocked"; summary: string; tests?: JobTest[] };
 type Base = { branch: string; sha: string };
-type Candidate = { head: string; pull: number };
+type Candidate = { head: string; pull: number; base: string };
 
 export type JobAction =
   | { kind: "base" }
+  | { kind: "checks"; head: string; names: string[] }
   | { kind: "publish"; base: Base; branch: string; issue: JobIssue; previous?: Candidate; files: JobFile[]; date: string }
   | { kind: "merge"; base: Base; branch: string; candidate: Candidate }
   | { kind: "notice"; issue: number; marker: string; text: string };
 
 export type JobResponse =
   | { kind: "base"; base: Base }
+  | { kind: "checks"; pending: string[]; failed: string[] }
   | { kind: "published"; candidate: Candidate }
   | { kind: "merged" | "notified" }
   | { kind: "blocked"; reason: string };
 
 export type JobRun = {
   node: JobNode;
+  passedChecks?: string[];
   issue: JobIssue;
   base: Base;
   candidate?: Candidate;
@@ -32,7 +35,8 @@ export type JobRun = {
 };
 
 export type JobSignal =
-  | { kind: "claim" | "heartbeat" | "lost" }
+  | { kind: "claim" | "heartbeat" }
+  | { kind: "lost" }
   | { kind: "finish"; report?: RunReport; text: string };
 
 export type JobQueue = {
@@ -50,7 +54,7 @@ export type JobRequest = {
 };
 
 type Attempt = { id: string; since: number; sent?: boolean; retries: number };
-export type JobWatch = { at: number; claimed?: boolean; end?: Extract<JobSignal, { kind: "finish" | "lost" }> | { kind: "lost" } };
+export type JobWatch = { at: number; claimed?: boolean; end?: Extract<JobSignal, { kind: "finish" | "lost" }> };
 
 export type JobState = JobRequest & {
   branch: string;
@@ -63,6 +67,7 @@ export type JobState = JobRequest & {
   findings?: string;
   outcome?: string;
   errors: number;
+  checkingSince?: number;
 };
 
 export const startJob = (request: JobRequest): JobState => ({
@@ -81,7 +86,8 @@ export const signalJob = (watch: JobWatch, event: JobSignal, now: number) => {
     if (watch.claimed) return false;
     watch.claimed = true;
   } else if (event.kind === "finish") {
-    if (event.report && !watch.claimed) return false;
+    // A handoff can time out after the runner claims it. The outpost's error must not replace the runner's report.
+    if (Boolean(event.report) !== Boolean(watch.claimed)) return false;
     watch.end = event;
   } else if (event.kind === "lost") {
     watch.end = { kind: "lost" };
@@ -109,7 +115,10 @@ const dispatch = async (job: JobState, node: JobNode, id: string, outpost: Outpo
     files: container.files, timeoutMs: container.runTimeoutMs,
     agent: { ...agent, id: node.agent },
     conversation: { id: `job-${id}` },
-    job: { node, issue, base: base!, candidate, results, findings },
+    job: {
+      node, issue, base: base!, candidate, results, findings,
+      ...(node.id === workflow.nodes.at(-1)!.id && { passedChecks: workflow.requiredChecks }),
+    },
     cloneToken, tokens: [],
     reply: { url: `${origin}/relay`, ticket, signature: await signTicket(key, ticket), heartbeat: `${origin}/heartbeat` },
     refresh: { url: `${origin}/tokens`, ticket: refresh, signature: await signTokenTicket(key, refresh) },
@@ -123,6 +132,7 @@ const stop = (job: JobState, reason: string) => {
 
 const repair = (job: JobState, findings: string) => {
   if (++job.repairs > 3) return stop(job, `The repair limit was reached. ${findings}`);
+  delete job.checkingSince;
   job.findings = findings;
   job.results = {};
 };
@@ -229,7 +239,24 @@ export const advanceJob = async (
     repair(job, rejected.map(([id, result]) => `${id}: ${result.summary}`).join("\n"));
     return now;
   }
-  if (candidate && job.results[nodes.at(-1)!.id]?.verdict === "approved") {
+  const sign = nodes.at(-1)!;
+  if (candidate && workflow.requiredChecks.length && !job.attempts[sign.id] &&
+      sign.needs.every((id) => job.results[id]?.verdict === "approved")) {
+    const checks = await act({ kind: "checks", head: candidate.head, names: workflow.requiredChecks });
+    if (checks.kind !== "checks") throw new Error("The hub couldn't read CI results.");
+    if (checks.failed.length) {
+      repair(job, `GitHub Actions failed on ${candidate.head}. Fix ${checks.failed.join(", ")}.`);
+      return now;
+    }
+    if (checks.pending.length) {
+      job.checkingSince ??= now;
+      if (now - job.checkingSince < 2 * 60 * 60 * 1000) return now + 30_000;
+      stop(job, `Timed out waiting for ${checks.pending.join(", ")} on ${candidate.head}.`);
+      return now;
+    }
+    delete job.checkingSince;
+  }
+  if (candidate && job.results[sign.id]?.verdict === "approved") {
     const result = await act({ kind: "merge", branch, base, candidate });
     if (result.kind === "merged") job.outcome = `Job **${job.name}** merged #${candidate.pull} at ${candidate.head}.`;
     else if (result.kind === "blocked") stop(job, result.reason);

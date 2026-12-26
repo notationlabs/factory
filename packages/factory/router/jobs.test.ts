@@ -1,0 +1,205 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { JobEntry, JobNode } from "../contracts/outpost.ts";
+import type { RouterStore } from "./handle.ts";
+import { advanceJob, signalJob, startJob, type JobAction, type JobResponse, type JobWatch } from "./jobs.ts";
+import { LOST_AFTER_MS, type Run, type RunReport } from "./run.ts";
+
+const node = (id: string, needs: string[] = []): JobNode => ({ id, needs, agent: id, secrets: [] });
+const nodes = [node("build"), node("review", ["build"]), { ...node("test", ["build"]), check: "run" }, node("sign", ["review", "test"])];
+const workflow: JobEntry = {
+  channel: "issues", event: "issues", match: { labels: ["new"], from: {}, actions: ["opened"] },
+  nodes, container: "dev", requiredChecks: ["integration-tests"],
+};
+const approved = { verdict: "approved", summary: "ok" } as const;
+const built = { commit: "base", job: approved, files: [{ path: "README", mode: "100644", content: "first" }] } satisfies RunReport;
+const passed = { commit: "head", job: { ...approved, tests: [{ name: "live", status: "passed" }] } } satisfies RunReport;
+
+const fixture = () => {
+  const request = {
+    repo: "acme/api", connection: "github/gh", origin: "https://router", issue: { number: 1, title: "test", body: "" },
+    name: "resource", workflow,
+  };
+  const job = startJob(request);
+  const watches = new Map<string, JobWatch>();
+  const calls: Run[] = [];
+  const actions: JobAction[] = [];
+  const answers: Partial<Record<JobAction["kind"], JobResponse>> = {
+    base: { kind: "base", base: { branch: "main", sha: "base" } },
+    publish: { kind: "published", candidate: { head: "head", pull: 2, base: "base" } },
+    checks: { kind: "checks", pending: [], failed: [] },
+    merge: { kind: "merged" },
+    notice: { kind: "notified" },
+  };
+  const store = {
+    config: {
+      connections: { "github/gh": { channel: "gh" } },
+      codeHost: { provider: "github", connection: "gh", allow: [{ owner: "acme" }] },
+    },
+    channel: () => ({
+      token: async (_repo: string, permissions: unknown) => {
+        assert.deepEqual(permissions, { contents: "read" });
+        return "clone";
+      },
+      job: async (_repo: string, action: JobAction) => {
+        actions.push(action);
+        return answers[action.kind];
+      },
+    }),
+    rootKey: async () => "root",
+    outpost: async () => ({
+      jobs: { resource: workflow },
+      containers: { dev: { policies: ["write"], runtimes: ["a", "b"], files: {} } },
+      agents: Object.fromEntries(nodes.map(({ agent }) => [agent, { runtime: "a" }])),
+    }),
+    deployer: {
+      run: async (run: Run) => {
+        calls.push(structuredClone(run));
+        return "queued";
+      },
+    },
+  } as unknown as RouterStore;
+  const tick = async (now = 100) => {
+    const wake = await advanceJob(job, watches, store, now);
+    for (const attempt of Object.values(job.attempts)) {
+      if (!watches.has(attempt.id)) watches.set(attempt.id, { at: now });
+    }
+    return wake;
+  };
+  const finish = (name: string, report: RunReport) => {
+    const watch = watches.get(job.attempts[name].id)!;
+    assert.ok(signalJob(watch, { kind: "claim" }, 100));
+    assert.ok(signalJob(watch, { kind: "finish", text: "", report: structuredClone(report) }, 100));
+  };
+  const review = async () => {
+    await tick();
+    await tick();
+    await tick();
+    finish("build", built);
+    await tick();
+    await tick();
+    await tick();
+    await tick();
+  };
+  return { job, store, tick, review, finish, answers, actions, calls, watches };
+};
+
+test("the hub checkpoints attempts before dispatch and runs independent checks together", async () => {
+  const { job, tick, review, finish, calls, actions } = fixture();
+  await review();
+  assert.deepEqual(calls.map((r) => r.job?.node.id), ["build", "review", "test"]);
+  assert.deepEqual(calls[1].runtimes, ["a"]);
+  assert.deepEqual(calls[1].tokens, []);
+  assert.equal(calls[1].job?.candidate?.head, "head");
+  finish("review", { commit: "head", job: approved });
+  await tick();
+  assert.deepEqual(Object.keys(job.attempts), ["test"]);
+  finish("test", passed);
+  await tick();
+  assert.equal(calls.length, 3);
+  const id = job.attempts.sign.id;
+  await tick();
+  assert.equal(calls[3].id, id);
+  assert.deepEqual(calls[3].job?.passedChecks, ["integration-tests"]);
+  assert.deepEqual(calls[3].job?.results.test.tests, passed.job.tests);
+  finish("sign", { commit: "head", job: approved });
+  await tick();
+  assert.equal(await tick(), "done");
+  assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "checks", "checks", "merge", "notice"]);
+});
+
+test("failed or skipped tests veto approval and the builder receives the findings on the existing PR", async () => {
+  for (const status of ["skipped", "failed"] as const) {
+    const { job, tick, review, finish, calls } = fixture();
+    await review();
+    finish("test", { commit: "head", job: { ...approved, tests: [{ name: "live", status }] } });
+    await tick();
+    assert.deepEqual(Object.keys(job.attempts), ["review"]);
+    finish("review", { commit: "head", job: { verdict: "fix", summary: "missing docs" } });
+    await tick();
+    await tick();
+    await tick();
+    const repair = calls.at(-1)!.job!;
+    assert.equal(repair.node.id, "build");
+    assert.equal(repair.candidate?.pull, 2);
+    assert.match(repair.findings!, /missing docs/);
+    assert.ok(repair.findings!.includes(`live ${status}`));
+    assert.deepEqual(repair.results, {});
+  }
+});
+
+test("missing CI times out, and a failed check requests repairs before sign-off", async () => {
+  for (const pending of [true, false]) {
+    const { job, tick, review, finish, answers } = fixture();
+    await review();
+    answers.checks = { kind: "checks", pending: pending ? ["ci"] : [], failed: pending ? [] : ["ci"] };
+    finish("review", { commit: "head", job: approved });
+    finish("test", passed);
+    await tick();
+    assert.equal(job.attempts.sign, undefined);
+    if (pending) {
+      await tick(100 + 7200_000);
+      assert.match(job.outcome!, /Timed out waiting for ci/);
+    } else {
+      assert.match(job.findings!, /Fix ci/);
+    }
+  }
+});
+
+test("a moved base invalidates every approval and requires the builder to integrate it", async () => {
+  const { tick, review, finish, answers, job, calls } = fixture();
+  await review();
+  finish("review", { commit: "head", job: approved });
+  finish("test", passed);
+  await tick();
+  await tick();
+  answers.merge = { kind: "base", base: { branch: "main", sha: "new" } };
+  finish("sign", { commit: "head", job: approved });
+  await tick();
+  assert.deepEqual(job.results, {});
+  await tick();
+  await tick();
+  assert.equal(calls.at(-1)?.job?.base.sha, "new");
+  assert.equal(calls.at(-1)?.job?.node.id, "build");
+});
+
+test("stale revisions, blocked reviews and missing evidence stop on the issue", async () => {
+  for (const report of [
+    { commit: "old", job: approved }, { commit: "head", job: { verdict: "blocked", summary: "missing permission" } },
+    { commit: "head", job: approved },
+  ] satisfies RunReport[]) {
+    const { job, tick, review, finish, actions } = fixture();
+    await review();
+    finish("test", report);
+    await tick();
+    assert.match(job.outcome!, /stopped/);
+    assert.equal(await tick(), "done");
+    assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "notice"]);
+  }
+});
+
+test("a lost attempt is replaced without replaying successful siblings", async () => {
+  const { job, tick, review, finish, calls } = fixture();
+  await review();
+  const previous = job.attempts.test.id;
+  finish("review", { commit: "head", job: approved });
+  await tick(100 + LOST_AFTER_MS);
+  assert.notEqual(job.attempts.test.id, previous);
+  await tick(101 + LOST_AFTER_MS);
+  assert.deepEqual(calls.map((r) => r.job?.node.id), ["build", "review", "test", "test"]);
+  for (let i = 2; i <= 4; i++) await tick(100 + i * LOST_AFTER_MS);
+  assert.match(job.outcome!, /exhausted/);
+});
+
+test("duplicate handoffs and late failures cannot replace a runner's result", () => {
+  const watch: JobWatch = { at: 0 };
+  const finished = { kind: "finish", report: passed, text: "" } as const;
+  assert.equal(signalJob(watch, finished, 1), false);
+  assert.ok(signalJob(watch, { kind: "claim" }, 1));
+  assert.equal(signalJob(watch, { kind: "claim" }, 2), false);
+  assert.equal(signalJob(watch, { kind: "finish", text: "handoff failed" }, 2), false);
+  assert.ok(signalJob(watch, finished, 3));
+  assert.equal(signalJob(watch, { kind: "lost" }, 4), false);
+  assert.equal(signalJob(watch, { kind: "claim" }, 5), false);
+  assert.equal(watch.end, finished);
+});

@@ -19,6 +19,8 @@ type DeclareNode = {
 export type JobOptions = {
   event: Selector<unknown>;
   container: Container;
+  /** GitHub Actions checks that must succeed on the candidate before sign-off. */
+  requiredChecks?: string[];
   /** Returns the agent that signs off the work. The root agent implements it and fixes findings. */
   workflow: (node: DeclareNode) => NodeRef;
 };
@@ -27,12 +29,15 @@ const validId = (name: string) => /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name) && 
 
 /** Runs a graph of agents for a labelled GitHub issue. */
 export class Job extends OutpostGroup {
-  constructor(id: string, { event, container, workflow }: JobOptions) {
+  constructor(id: string, { event, container, workflow, requiredChecks = [] }: JobOptions) {
     const match = event.match as { labels?: string[]; from?: unknown; actions?: string[] };
     if (!validId(id)) throw new Error(`Invalid job name ${id}`);
     if (event.event !== "issues" || !match?.labels?.length || match.labels.some((label) => !label.trim()) ||
         !match.from || (Array.isArray(match.from) && !match.from.length)) {
       throw new Error(`Job ${id} needs an issue selector with labels and from`);
+    }
+    if (requiredChecks.some((name) => !name.trim()) || new Set(requiredChecks).size !== requiredChecks.length) {
+      throw new Error(`Job ${id} needs distinct, nonempty check names`);
     }
     const nodes: JobNode[] = [];
     const refs = new Set<NodeRef>();
@@ -68,6 +73,7 @@ export class Job extends OutpostGroup {
           match: { ...match, actions: ["opened", "labeled"] },
           container: container.id,
           nodes,
+          requiredChecks,
         },
       },
     });

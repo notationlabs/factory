@@ -21,6 +21,22 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
     if (!existing) await comment(auth, repo, action.issue, `${marker}\n${action.text}`);
     return { kind: "notified" };
   }
+  if (action.kind === "checks") {
+    const token = await repoToken(auth, repo, { checks: "read" });
+    type Check = { name: string; head_sha: string; app: { slug: string }; status: string; conclusion: string | null };
+    const pending: string[] = [];
+    const failed: string[] = [];
+    for (const name of action.names) {
+      const path = `/repos/${repo}/commits/${action.head}/check-runs?check_name=${encodeURIComponent(name)}&filter=latest&per_page=100`;
+      const response = await github("GET", path, token);
+      if (!response.ok) throw new Error(`GitHub could not read ${name} on ${action.head}.`);
+      const { check_runs, total_count } = await response.json() as { check_runs: Check[]; total_count: number };
+      const runs = check_runs.filter((c) => c.name === name && c.head_sha === action.head && c.app?.slug === "github-actions");
+      if (!runs.length || total_count > check_runs.length || runs.some((c) => c.status !== "completed")) pending.push(name);
+      else if (runs.some((c) => c.conclusion !== "success")) failed.push(name);
+    }
+    return { kind: "checks", pending, failed };
+  }
   const token = await repoToken(auth, repo, { contents: "write", pull_requests: "write" });
   const call = async <T>(path: string, method = "GET", body?: unknown, missing?: T): Promise<T> => {
     const response = await github(method, `/repos/${repo}${path}`, token, { body });
@@ -55,7 +71,13 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
     if (current.sha !== base.sha) return { kind: "base", base: current };
     // The merge endpoint checks the head but can incorporate a newer base. Fast-forward
     // to the reviewed SHA so a concurrent push cannot introduce untested changes.
-    await move(base.branch, head);
+    try {
+      await move(base.branch, head);
+    } catch (error) {
+      const updated = await baseNow();
+      if (updated.branch !== base.branch || updated.sha === base.sha) throw error;
+      if (updated.sha !== head) return { kind: "base", base: updated };
+    }
     return { kind: "merged" };
   }
 
@@ -75,7 +97,7 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
   const identity = { name: "Notation Factory", email: "factory@users.noreply.github.com", date };
   const { sha } = await call<{ sha: string }>("/git/commits", "POST", {
     message: `${issue.title}\n\nRefs #${issue.number}`, tree: tree.sha,
-    parents: previous ? [previous.head, base.sha] : [base.sha], author: identity, committer: identity,
+    parents: previous ? [previous.head, ...(previous.base !== base.sha ? [base.sha] : [])] : [base.sha], author: identity, committer: identity,
   });
   const current = await ref(branch);
   if (current !== sha) {
@@ -91,5 +113,5 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
   if (!pr || !matches(pr, sha) || (previous && previous.pull !== pr.number)) {
     return { kind: "blocked", reason: "The job pull request changed or closed." };
   }
-  return { kind: "published", candidate: { head: sha, pull: pr.number } };
+  return { kind: "published", candidate: { head: sha, pull: pr.number, base: base.sha } };
 };

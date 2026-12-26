@@ -131,8 +131,9 @@ interface ChannelBase<E> {
     delivery: Delivery<E>,
     selectors: unknown[],
   ): AuthorCheck | undefined | Promise<AuthorCheck | undefined>;
-  /** Sets up the platform side of the connection, such as a webhook, to deliver to `url`. Throws if it fails. */
+  /** Publishes and merges a job candidate or reads its checks. */
   job?(repo: string, action: JobAction): Promise<JobResponse>;
+  /** Sets up the platform side of the connection, such as a webhook, to deliver to `url`. Throws if it fails. */
   sync(url: string): Promise<void>;
   /** For a code host's channel: the files under `dir` in `repo` at `ref`, or at the default branch's head. */
   read?(repo: string, dir: string, ref?: string): Promise<SourceFiles>;

@@ -57,6 +57,16 @@ export class JobQueue extends DurableObject<RouterEnv> {
     }
     await storage.transaction(async (tx: DurableObjectTransaction) => {
       const active = new Map(Object.values(job.attempts).map((attempt) => [attempt.id, attempt]));
+      // A claim, heartbeat or result may have arrived as an attempt was expiring.
+      // Read it on the next tick before replacing that attempt.
+      for (const [id, observed] of watches) {
+        if (active.has(id) || observed.end) continue;
+        const latest = await tx.get(`watch/${id}`) as JobWatch | undefined;
+        if (latest && (latest.end || latest.at !== observed.at || latest.claimed !== observed.claimed)) {
+          await tx.setAlarm(Date.now());
+          return;
+        }
+      }
       for (const id of watches.keys()) {
         if (!active.has(id) || job.outcome) await tx.delete(`watch/${id}`);
       }

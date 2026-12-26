@@ -18,7 +18,9 @@ const passed = { commit: "head", job: { ...approved, tests: [{ name: "live", sta
 const fixture = () => {
   const request = {
     repo: "acme/api", connection: "github/gh", origin: "https://router", issue: { number: 1, title: "test", body: "" },
-    name: "resource", workflow,
+    name: "resource", workflow: structuredClone(workflow), delivery: "event", action: "opened",
+    agents: Object.fromEntries(nodes.map(({ agent }) => [agent, { runtime: "a" }])),
+    container: { files: {} },
   };
   const job = startJob(request);
   const watches = new Map<string, JobWatch>();
@@ -224,4 +226,69 @@ test("a build longer than the heartbeat deadline keeps the same pending attempt"
   await tick(ready + 1);
   assert.equal(job.attempts.build.id, id);
   assert.equal(calls.length, 1);
+});
+
+test("long summaries remain useful for review, repair and sign-off", async () => {
+  const { review, finish, tick, job } = fixture();
+  await review();
+  const summary = "Detailed finding. ".repeat(300);
+  finish("review", { commit: "head", job: { ...approved, summary } });
+  finish("test", { ...passed, job: { ...passed.job, summary: summary.repeat(4) } });
+  await tick();
+  assert.equal(job.results.review.summary, summary);
+  assert.equal(job.results.test.summary.length, 16_000);
+  assert.match(job.results.test.summary, /truncated/);
+  assert.ok(job.attempts.sign);
+});
+
+test("a queued job keeps the original graph and agent settings across redeploys", async () => {
+  const { store, job, review, calls } = fixture();
+  const deployed = (await store.outpost(job.repo))!;
+  deployed.jobs = { resource: { ...workflow, nodes: nodes.slice(0, 2), requiredChecks: [] } };
+  deployed.agents = {};
+  store.outpost = async () => deployed;
+  await review();
+  assert.deepEqual(calls.map((run) => run.job?.node.id), ["build", "review", "test"]);
+  assert.equal(calls[1].agent.runtime, "a");
+  assert.equal(job.outcome, undefined);
+});
+
+test("removing a job or revoking its secrets stops further dispatch", async () => {
+  for (const removed of [true, false]) {
+    const { store, job, tick, calls } = fixture();
+    const deployed = (await store.outpost(job.repo))!;
+    if (removed) delete deployed.jobs;
+    else job.workflow.nodes[0].secrets = ["REVOKED"];
+    store.outpost = async () => deployed;
+    await tick();
+    assert.match(job.outcome!, /no longer/);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test("base updates have their own budget, including when conflicts prevent CI", async () => {
+  const { job, review, finish, tick, answers } = fixture();
+  await review();
+  answers.checks = { kind: "checks", pending: ["ci"], failed: [] };
+  for (let i = 1; i <= 11; i++) {
+    const head = job.candidate!.head;
+    finish("review", { commit: head, job: approved });
+    finish("test", { ...passed, commit: head });
+    answers.base = { kind: "base", base: { branch: "main", sha: `base-${i}` } };
+    await tick();
+    assert.equal(job.repairs, 0);
+    if (i > 10) break;
+    assert.equal(job.outcome, undefined);
+    assert.deepEqual(job.results, {});
+    assert.equal(job.base?.sha, `base-${i}`);
+    await tick();
+    await tick();
+    finish("build", { ...built, commit: head });
+    answers.publish = { kind: "published", candidate: { head: `head-${i}`, pull: 2, base: `base-${i}` } };
+    await tick();
+    await tick();
+    await tick();
+    await tick();
+  }
+  assert.match(job.outcome!, /default branch kept moving/);
 });

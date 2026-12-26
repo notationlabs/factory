@@ -254,7 +254,11 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
         if (action === "labeled" && !workflow.match.labels.some((l) => l.toLowerCase() === label?.name?.toLowerCase())) continue;
         if ((await channel.match(workflow.match, delivery, selectors))?.result !== "allowed") continue;
         if (!store.jobs) return json(503, { error: "The hub has no job queue." });
+        if (!delivery.id) return json(400, { error: "The job needs a GitHub delivery ID." });
+        const { files, runTimeoutMs } = outpost.containers[workflow.container];
         const accepted = await store.jobs.enqueue({
+          delivery: id, action, container: { files, runTimeoutMs },
+          agents: Object.fromEntries(workflow.nodes.map(({ agent }) => [agent, outpost.agents[agent]])),
           connection: key, origin, repo: delivery.repo, name: nameOfJob, workflow,
           issue: { number: issue.number, title: issue.title, body: issue.body },
         });

@@ -52,6 +52,10 @@ export type JobRequest = {
   issue: JobIssue;
   name: string;
   workflow: JobEntry;
+  action: string;
+  delivery: string;
+  agents: OutpostConfig["agents"];
+  container: Pick<OutpostConfig["containers"][string], "files" | "runTimeoutMs">;
 };
 
 type Attempt = { id: string; since: number; sent?: boolean; building?: boolean; retries: number };
@@ -65,8 +69,10 @@ export type JobState = JobRequest & {
   results: Record<string, JobVerdict>;
   publication?: { files: JobFile[]; date: string };
   repairs: number;
+  baseUpdates: number;
   findings?: string;
   outcome?: string;
+  merged?: boolean;
   errors: number;
   checkingSince?: number;
 };
@@ -77,6 +83,7 @@ export const startJob = (request: JobRequest): JobState => ({
   attempts: {},
   results: {},
   repairs: 0,
+  baseUpdates: 0,
   errors: 0,
 });
 
@@ -99,10 +106,10 @@ export const signalJob = (watch: JobWatch, event: JobSignal, now: number) => {
 
 const revision = (job: JobState) => job.candidate?.head ?? job.base!.sha;
 
-const dispatch = async (job: JobState, node: JobNode, id: string, outpost: OutpostConfig, store: RouterStore) => {
+const dispatch = async (job: JobState, node: JobNode, id: string, store: RouterStore) => {
   const { connection, origin, repo, workflow, issue, candidate, base, results, findings } = job;
-  const container = outpost.containers[workflow.container];
-  const agent = outpost.agents[node.agent];
+  const { container } = job;
+  const agent = job.agents[node.agent];
   const binding = store.config.connections?.[connection]?.channel;
   const channel = binding ? store.channel(binding) : undefined;
   if (!channel || !store.deployer || !container || !agent) throw new Error("The job's agent, container or hub is unavailable.");
@@ -131,30 +138,49 @@ const stop = (job: JobState, reason: string) => {
   job.outcome = `Job **${job.name}** stopped${job.candidate ? ` on #${job.candidate.pull}` : ""}. ${reason}`;
 };
 
-const repair = (job: JobState, findings: string) => {
-  if (++job.repairs > 3) return stop(job, `The repair limit was reached. ${findings}`);
+const rebuild = (job: JobState, findings: string) => {
   delete job.checkingSince;
   job.findings = findings;
   job.results = {};
 };
 
+const repair = (job: JobState, findings: string) => {
+  if (++job.repairs > 3) return stop(job, `The repair limit was reached. ${findings}`);
+  rebuild(job, findings);
+};
+
+const integrate = (job: JobState, base: Base) => {
+  if (base.branch !== job.base!.branch) return stop(job, "The default branch changed.");
+  // A busy default branch must not keep the rest of the repository's queue waiting forever.
+  if (++job.baseUpdates > 10) return stop(job, "The default branch kept moving after ten updates.");
+  job.base = base;
+  rebuild(job, "The base moved. Integrate the new base and resolve any conflicts.");
+};
+
+/** Keeps long verdicts usable in later prompts and GitHub comments. */
+export const jobSummary = (text: string) => {
+  const cut = "\n… (summary truncated)";
+  return text.length <= 16_000 ? text : text.slice(0, 16_000 - cut.length) + cut;
+};
+
 const accept = (job: JobState, node: JobNode, report: RunReport, now: number) => {
   const result = report.job;
   if (report.commit !== revision(job) || !result || !["approved", "fix", "blocked"].includes(result.verdict) ||
-      typeof result.summary !== "string" || !result.summary.trim() || result.summary.length > 4000) {
+      typeof result.summary !== "string" || !result.summary.trim()) {
     return stop(job, `${node.id} returned an invalid result for ${revision(job)}.`);
   }
+  result.summary = jobSummary(result.summary);
   if (result.verdict === "blocked") return stop(job, `${node.id} was blocked. ${result.summary}`);
   if (node.check) {
     const tests = result.tests;
-    if (!Array.isArray(tests) || !tests.length || tests.some((test) => !test?.name || !["passed", "failed", "skipped"].includes(test.status))) {
+    if (!Array.isArray(tests) || !tests.length || tests.some((test) => typeof test?.name !== "string" || !test.name.trim() || !["passed", "failed", "skipped"].includes(test.status))) {
       return stop(job, `${node.id} supplied no valid test report.`);
     }
     const failed = tests.filter((test) => test.status !== "passed");
     if (failed.length) {
       result.verdict = "fix";
       const evidence = failed.map((test) => `${test.name} ${test.status}`).join(", ");
-      result.summary = `${evidence}. ${result.summary}`.slice(0, 4000);
+      result.summary = jobSummary(`${evidence}. ${result.summary}`);
     }
   }
   if (!node.needs.length) {
@@ -183,10 +209,19 @@ export const advanceJob = async (
   }
   const host = store.config.codeHost;
   const outpost = await store.outpost(repo);
+  // Keep the declaration that matched the issue, but honour removal of the job or its access.
+  const current = outpost?.jobs?.[job.name];
   if (!host || connection !== `${host.provider}/${host.connection}` || !allowsRepo(host.allow, repo) ||
-      !outpost || JSON.stringify(outpost.jobs?.[job.name]) !== JSON.stringify(workflow)) {
+      !current || !outpost?.containers[workflow.container]) {
     stop(job, "The repository or workflow is no longer configured.");
     return now;
+  }
+  for (const node of workflow.nodes) {
+    const allowed = current.nodes.find((n) => n.id === node.id && n.agent === node.agent)?.secrets;
+    if (node.secrets.some((secret) => !allowed?.includes(secret))) {
+      stop(job, `The workflow no longer grants the required secrets to ${node.id}.`);
+      return now;
+    }
   }
   if (!base) {
     const result = await act({ kind: "base" });
@@ -239,7 +274,7 @@ export const advanceJob = async (
           continue;
         }
       }
-      if (await dispatch(job, node, attempt.id, outpost, store) === "building") {
+      if (await dispatch(job, node, attempt.id, store) === "building") {
         attempt.building = true;
         wake = Math.min(wake, now + BUILD_POLL_MS);
       } else {
@@ -269,6 +304,13 @@ export const advanceJob = async (
       return now;
     }
     if (checks.pending.length) {
+      // A conflict can prevent pull_request checks from starting at all.
+      const latest = await act({ kind: "base" });
+      if (latest.kind !== "base") throw new Error("The hub couldn't read the default branch.");
+      if (latest.base.sha !== base.sha || latest.base.branch !== base.branch) {
+        integrate(job, latest.base);
+        return now;
+      }
       job.checkingSince ??= now;
       if (now - job.checkingSince < 2 * 60 * 60 * 1000) return now + 30_000;
       stop(job, `Timed out waiting for ${checks.pending.join(", ")} on ${candidate.head}.`);
@@ -278,12 +320,12 @@ export const advanceJob = async (
   }
   if (candidate && job.results[sign.id]?.verdict === "approved") {
     const result = await act({ kind: "merge", branch, base, candidate });
-    if (result.kind === "merged") job.outcome = `Job **${job.name}** merged #${candidate.pull} at ${candidate.head}.`;
-    else if (result.kind === "blocked") stop(job, result.reason);
-    else if (result.kind === "base") {
-      job.base = result.base;
-      repair(job, "The base moved. Integrate the new base and resolve any conflicts.");
-    } else throw new Error("The hub couldn't merge the approved changes.");
+    if (result.kind === "merged") {
+      job.merged = true;
+      job.outcome = `Job **${job.name}** merged #${candidate.pull} at ${candidate.head}.`;
+    } else if (result.kind === "blocked") stop(job, result.reason);
+    else if (result.kind === "base") integrate(job, result.base);
+    else throw new Error("The hub couldn't merge the approved changes.");
     return now;
   }
   for (const node of nodes) {

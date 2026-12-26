@@ -112,6 +112,15 @@ export class FakeGithub {
     const text = await request.text();
     const body = text ? JSON.parse(text) : undefined;
     const [, repo = "", rest = ""] = url.pathname.match(/^\/repos\/([^/]+\/[^/]+)\/?(.*)$/) ?? [];
+    const comments = rest.match(/^issues\/(\d+)\/comments$/);
+    if (comments) {
+      const token = request.headers.get("authorization")?.match(/^Bearer token-(.+)$/);
+      const permission = this.pulls.has(Number(comments[1])) ? "pull_requests" : "issues";
+      const level = token && JSON.parse(token[1])[permission];
+      if (level !== "write" && !(request.method === "GET" && level === "read")) {
+        return json({ message: "Resource not accessible by integration" }, 403);
+      }
+    }
     for (const [route, answer] of this.#routes(repo, body, url.searchParams.get("head"))) {
       const [method, pattern] = route.split(" ") as [string, string];
       const match = (repo ? rest : url.pathname).match(new RegExp(`^${pattern}$`));

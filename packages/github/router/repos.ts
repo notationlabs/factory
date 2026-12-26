@@ -389,9 +389,13 @@ export const issuePost = async (auth: AppAuth, repo: string, issue: number) => {
   return (await (await ok(await github("GET", path, token), `GET ${path}`)).json()) as Omit<IssueComment, "id">;
 };
 
+// GitHub uses /issues for both kinds of comment but checks pull_requests
+// permission when the number belongs to a pull request.
+type CommentTarget = { issue: number; pullRequest?: boolean };
+
 /** The comments on an issue or a pull request, oldest first. */
-export const issueComments = async (auth: AppAuth, repo: string, issue: number) => {
-  const token = await repoToken(auth, repo, { issues: "read" });
+export const issueComments = async (auth: AppAuth, repo: string, { issue, pullRequest }: CommentTarget) => {
+  const token = await repoToken(auth, repo, pullRequest ? { pull_requests: "read" } : { issues: "read" });
   const all: IssueComment[] = [];
   for (let page = 1; ; page++) {
     const path = `/repos/${repo}/issues/${issue}/comments?per_page=100&page=${page}`;
@@ -421,8 +425,8 @@ export const commentText = (body: string, footer?: string) => {
  * App, or replaces the body of the App's comment `replace` on it. If that
  * comment is gone, it comments anew. Resolves to the comment's id.
  */
-export const comment = async (auth: AppAuth, repo: string, issue: number, body: string, replace?: number, footer?: string) => {
-  const token = await repoToken(auth, repo, { issues: "write" });
+export const comment = async (auth: AppAuth, repo: string, { issue, pullRequest }: CommentTarget, body: string, replace?: number, footer?: string) => {
+  const token = await repoToken(auth, repo, pullRequest ? { pull_requests: "write" } : { issues: "write" });
   const text = commentText(body, footer);
   if (replace !== undefined) {
     const path = `/repos/${repo}/issues/comments/${replace}`;

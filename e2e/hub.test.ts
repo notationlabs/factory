@@ -188,6 +188,11 @@ test("an outpost that doesn't evaluate shows its error on the repo, and the last
 });
 
 test("a labelled issue goes through review, repair, checks and sign-off on the merged commit", async () => {
+  writeFileSync(join(work, ".factory/check.mjs"), `
+import { readFileSync } from "node:fs";
+const hasDetail = readFileSync("README.md", "utf8").includes("detail");
+console.log(JSON.stringify([{ name: "live", status: hasDetail ? "passed" : "skipped" }]));
+`);
   await pushOutpost(INFRA + `
 import { Job } from "@notation/factory";
 new Job("resource", {
@@ -197,7 +202,7 @@ new Job("resource", {
   workflow: (node) => {
     const build = node("build", { agent: coder });
     const review = node("review", [build], { agent: coder });
-    const check = node("test", [build], { agent: coder, check: "echo '[{\\"name\\":\\"live\\",\\"status\\":\\"passed\\"}]'" });
+    const check = node("test", [build], { agent: coder, check: 'node "$FACTORY_BASE_DIR/.factory/check.mjs"' });
     return node("sign", [review, check], { agent: coder });
   },
 });`);
@@ -220,6 +225,10 @@ new Job("resource", {
   assert.equal((await deliver(label(45, "alice"))).jobs, undefined);
   const notice = await until("job completion", () => replies(45)[0]);
   assert.match(notice, /merged/);
+  const repairs = readdirSync(root).filter((file) => file.endsWith(".prompt") &&
+    readFileSync(join(root, file), "utf8").includes("live skipped"));
+  assert.equal(repairs.length, 1);
+  assert.match(readFileSync(join(root, repairs[0]), "utf8"), /missing detail/);
   assert.equal(github.pulls.size, 1);
   const head = github.git(REPO, "rev-parse", "main");
   assert.ok(notice.includes(head));

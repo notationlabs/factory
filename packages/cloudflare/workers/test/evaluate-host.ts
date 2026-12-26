@@ -7,8 +7,9 @@ import type { DurableObjectNamespace, WorkerLoader } from "../types.ts";
 // Serves the deployer's evaluate and worktree over fetch, for deployer.test.ts.
 export default {
   async fetch(request: Request, env: { LOADER: WorkerLoader; JOBS: DurableObjectNamespace<TestJobs> }) {
-    if (new URL(request.url).pathname === "/jobs") {
-      const queue = env.JOBS.get(env.JOBS.idFromName("test"));
+    const path = new URL(request.url).pathname;
+    if (path.startsWith("/jobs/")) {
+      const queue = env.JOBS.get(env.JOBS.idFromName(path));
       if (request.method === "GET") return Response.json(await queue.notices());
       return Response.json(await queue.enqueue(await request.json() as JobRequest));
     }

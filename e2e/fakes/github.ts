@@ -139,6 +139,9 @@ export class FakeGithub {
         total_count: 1,
         check_runs: [{ name: "integration-tests", head_sha: sha, app: { slug: "github-actions" }, status: "completed", conclusion: "success" }],
       })],
+      ["GET compare/([a-f0-9]+)\\.\\.\\.([a-f0-9]+)", (from, to) => json({
+        merge_base_commit: { sha: this.git(repo, "merge-base", from, to) },
+      })],
       ["GET git/ref/heads/(.+)", (branch) => {
         try {
           return json({ object: { sha: this.git(repo, "rev-parse", `refs/heads/${branch}`) } });

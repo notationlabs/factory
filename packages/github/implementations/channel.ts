@@ -49,11 +49,12 @@ export class Channel
     });
   }
 
-  /** Issue events. `actions` defaults to `["opened"]`. */
-  issue(opts: IssueSelector): Selector<IssueEvent> {
+  /** Jobs listen for opening and labelling by default. Triggers listen for opening. */
+  issue(opts: IssueSelector): Selector<IssueEvent> & { jobActions: string[] } {
     return {
       channel: this,
       event: "issues",
+      jobActions: opts.actions ?? ["opened", "labeled"],
       match: v.parse(issueSelector, opts),
     };
   }

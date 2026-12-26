@@ -6,12 +6,12 @@ import { collectOutpost } from "../deployer/collect.ts";
 import { Container } from "./container.ts";
 import { Job, type JobOptions } from "./job.ts";
 
-const collect = (workflow: (node: Parameters<JobOptions["workflow"]>[0], agent: claude.Agent) => ReturnType<JobOptions["workflow"]>, labels = ["resource"]) =>
+const collect = (workflow: (node: Parameters<JobOptions["workflow"]>[0], agent: claude.Agent) => ReturnType<JobOptions["workflow"]>, labels = ["resource"], actions?: ("opened" | "labeled" | "edited")[]) =>
   collectOutpost(async () => {
     const channel = github.Connection.get("gh").channel({ id: "issues" });
     const agent = new claude.Agent("coder", { model: "claude-opus-5-5" });
     new Job("resource", {
-      event: channel.issue({ labels, from: github.collaborators() }),
+      event: channel.issue({ labels, actions, from: github.collaborators() }),
       container: new Container("dev", { runtimes: [claude.runtime] }),
       workflow: (node) => workflow(node, agent),
     });
@@ -41,4 +41,10 @@ test("a job rejects ambiguous or incomplete workflows", async () => {
     node("ignored", [root], { agent });
     return node("end", [root], { agent });
   }), /sign-off/);
+});
+
+test("a job respects an explicit label action and rejects edits", async () => {
+  const { jobs } = await collect((node, agent) => node("sign", [node("build", { agent })], { agent }), ["resource"], ["labeled"]);
+  assert.deepEqual(jobs?.resource.match.actions, ["labeled"]);
+  await assert.rejects(collect((node, agent) => node("build", { agent }), ["resource"], ["edited"]), /only opened and labeled/);
 });

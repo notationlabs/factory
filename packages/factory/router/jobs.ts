@@ -153,7 +153,8 @@ const accept = (job: JobState, node: JobNode, report: RunReport, now: number) =>
     const failed = tests.filter((test) => test.status !== "passed");
     if (failed.length) {
       result.verdict = "fix";
-      result.summary = failed.map((test) => `${test.name} ${test.status}`).join(", ");
+      const evidence = failed.map((test) => `${test.name} ${test.status}`).join(", ");
+      result.summary = `${evidence}. ${result.summary}`.slice(0, 4000);
     }
   }
   if (!node.needs.length) {

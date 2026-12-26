@@ -17,7 +17,7 @@ type DeclareNode = {
 };
 
 export type JobOptions = {
-  event: Selector<unknown>;
+  event: Selector<unknown> & { jobActions: string[] };
   container: Container;
   /** GitHub Actions checks that must succeed on the candidate before sign-off. */
   requiredChecks?: string[];
@@ -35,6 +35,9 @@ export class Job extends OutpostGroup {
     if (event.event !== "issues" || !match?.labels?.length || match.labels.some((label) => !label.trim()) ||
         !match.from || (Array.isArray(match.from) && !match.from.length)) {
       throw new Error(`Job ${id} needs an issue selector with labels and from`);
+    }
+    if (!event.jobActions.length || event.jobActions.some((action) => !["opened", "labeled"].includes(action))) {
+      throw new Error(`Job ${id} supports only opened and labeled issue events`);
     }
     if (requiredChecks.some((name) => !name.trim()) || new Set(requiredChecks).size !== requiredChecks.length) {
       throw new Error(`Job ${id} needs distinct, nonempty check names`);
@@ -70,7 +73,7 @@ export class Job extends OutpostGroup {
         [id]: {
           channel: event.channel.id,
           event: event.event,
-          match: { ...match, actions: ["opened", "labeled"] },
+          match: { ...match, actions: event.jobActions },
           container: container.id,
           nodes,
           requiredChecks,

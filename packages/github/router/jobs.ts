@@ -64,7 +64,11 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
     const pr = await call<Pull>(`/pulls/${pull}`);
     const current = await baseNow();
     if (current.branch !== base.branch) return { kind: "blocked", reason: "The default branch changed." };
-    if (current.sha === head || (pr.merged && pr.head.sha === head && pr.base.ref === base.branch)) return { kind: "merged" };
+    if (current.sha === head) return { kind: "merged" };
+    if (pr.merged && pr.head.sha === head && pr.base.ref === base.branch) {
+      const comparison = await call<{ merge_base_commit: { sha: string } }>(`/compare/${head}...${current.sha}`);
+      if (comparison.merge_base_commit.sha === head) return { kind: "merged" };
+    }
     if (!matches(pr, head) || await ref(branch) !== head) {
       return { kind: "blocked", reason: "The pull request changed after review." };
     }

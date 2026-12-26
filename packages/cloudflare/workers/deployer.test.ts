@@ -97,7 +97,7 @@ test("a trigger the config doesn't declare is an error", async () => {
 });
 
 test("the job queue stores duplicate deliveries once and advances to the next issue after a stop", async () => {
-  const url = "http://deployer/jobs";
+  const url = `http://deployer/jobs/${crypto.randomUUID()}`;
   const enqueue = async (number: number) => {
     const response = await worker.fetch(url, {
       method: "POST",

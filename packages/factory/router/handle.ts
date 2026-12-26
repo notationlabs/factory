@@ -244,14 +244,14 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
     dispatches.push({ trigger: id, run, state: "pending" });
   }
   const jobs: string[] = [];
-  if (entry.provider === "github" && delivery.event === "issues") {
+  if (outpost.jobs && entry.provider === "github" && delivery.event === "issues") {
     const { issue, action, label, sender } = delivery.payload as {
       issue?: JobIssue & { pull_request?: unknown }; action: string; label?: { name: string }; sender?: { login: string };
     };
     if (issue && !issue.pull_request && Number.isSafeInteger(issue.number) && sender?.login) {
-      for (const [nameOfJob, workflow] of Object.entries(outpost.jobs ?? {})) {
+      for (const [nameOfJob, workflow] of Object.entries(outpost.jobs)) {
         if (!listens(outpost, workflow, entry.provider, name, delivery)) continue;
-        if (action === "labeled" && !workflow.match.labels.some((l) => l.toLowerCase() === label?.name.toLowerCase())) continue;
+        if (action === "labeled" && !workflow.match.labels.some((l) => l.toLowerCase() === label?.name?.toLowerCase())) continue;
         if ((await channel.match(workflow.match, delivery, selectors))?.result !== "allowed") continue;
         if (!store.jobs) return json(503, { error: "The hub has no job queue." });
         const accepted = await store.jobs.enqueue({
@@ -864,6 +864,7 @@ const removeReply = async (channel: RemoteChannel, thread: unknown, posted: stri
 const messages = async (request: Request, store: RouterStore) => {
   const found = await ticketed<MessagesRequest>(request, store);
   if (found instanceof Response) return found;
+  if (found.body.ticket.job) return json(403, { error: "Jobs use the issue snapshot." });
   try {
     const result: MessagesResult = { messages: await found.channel.messages(found.body.ticket.thread) };
     return json(200, result);

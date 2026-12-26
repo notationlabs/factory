@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { type BuildReport, signBuildReport } from "@notation/factory/router";
 import { getTrigger, listBuilds, startBuild } from "../lib/builds.ts";
+import { deleteOldImages } from "../lib/images.ts";
 import type { FailedBuild } from "./outpost-api.ts";
 import { reconcile, type StateStore } from "./notation.ts";
 import { type ContainerSource, outpostResources, type Publications } from "./outpost-resources.ts";
@@ -227,6 +228,7 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
    * Starts the build of `publication` if it's due, and reports it once it
    * runs and once it stops. A build that fails or is terminated starts again
    * once, after RETRY_DELAY_MS, and is reported as in progress until then.
+   * Each build that stops has the Worker's old images deleted.
    */
   async #poll(publication: Publication) {
     const { accountId } = await settingsOf(this.env);
@@ -254,6 +256,8 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
     const url = buildUrl(accountId, worker, build.build_uuid);
     const { build_outcome: outcome } = build;
     const summary = `Workers Builds: ${outcome ?? "no outcome"}.`;
+    // Full storage fails a build, so this also runs before a failed build starts again.
+    await this.#deleteOldImages(token, accountId, worker);
     if ((outcome === "fail" || outcome === "terminated") && !retried) {
       await this.#report(publication, {
         state: "in_progress",
@@ -263,6 +267,16 @@ export class OutpostDeployment extends DurableObject<DeploymentEnv> {
       return this.#save({ ...publication, url, startAt: Date.now() + RETRY_DELAY_MS, retried: true });
     }
     return this.#finish({ ...publication, url }, outcome === "success" || outcome === "cancelled" ? outcome : "failure", summary);
+  }
+
+  /** A failure is only logged, since the images don't affect the build's outcome, and the next build tries again. */
+  async #deleteOldImages(token: string, accountId: string, worker: string) {
+    try {
+      const deleted = await deleteOldImages(token, accountId, worker);
+      if (deleted.length) console.log(JSON.stringify({ worker, deletedImages: deleted }));
+    } catch (error) {
+      console.error(JSON.stringify({ worker, deleteImages: "failed", error: String(error) }));
+    }
   }
 
   async #finish(publication: Publication, outcome: NonNullable<Publication["outcome"]>, summary: string) {

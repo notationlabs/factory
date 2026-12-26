@@ -27,7 +27,7 @@ fi
 
 errors=$(mktemp)
 trap 'rm -f "$errors"' EXIT
-for delay in 5 10 20; do
+for delay in 30 60 120; do
   status=0
   docker "$@" 2>"$errors" || status=$?
   cat "$errors" >&2

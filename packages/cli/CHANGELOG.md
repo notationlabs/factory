@@ -1,5 +1,12 @@
 # @notation/factory-cli
 
+## 0.14.1
+
+### Patch Changes
+
+- Updated dependencies [8af61f3]
+  - @notation/factory-github@0.14.1
+
 ## 0.14.0
 
 ### Patch Changes

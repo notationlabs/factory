@@ -9,4 +9,4 @@ You can pause and resume jobs. `factory jobs pause` and `factory jobs resume` ap
 
 Issue selectors support the action `unlabeled`.
 
-Upgrade the hub before you use `pause` or `resume` in an outpost. Don't go back to an older hub while jobs are paused, since it would continue them.
+Finish the upgrade of the hub before you pause a job, or use `pause` or `resume` in an outpost. Don't go back to an older hub while jobs are paused, since it would continue them.

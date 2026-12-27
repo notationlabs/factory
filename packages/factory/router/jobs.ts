@@ -62,6 +62,8 @@ export type PauseRequest = {
   job?: string;
   /** The ID of the event that asked for it. The queue ignores an event that it has seen. */
   delivery?: string;
+  /** When the event happened. The queue ignores an event that is older than the last one, since events can arrive in any order. */
+  at?: number;
 };
 
 /** A job that a `PauseRequest` applied to. */
@@ -79,7 +81,7 @@ export type PausedJob = {
 export type JobQueue = {
   enqueue(job: NewJob): Promise<boolean>;
   signal(repo: string, run: string, event: JobSignal): Promise<boolean>;
-  /** Resolves to the jobs that it applied to, or to `undefined` for an event that the queue has seen. */
+  /** Resolves to the jobs that it applied to, or to `undefined` for an event that it ignores. */
   pause(repo: string, request: PauseRequest): Promise<PausedJob[] | undefined>;
 };
 
@@ -109,7 +111,7 @@ export type NewJob = JobRequest & { program: Program; workflow?: JobEntry };
  */
 export type JobPauses = { /** When the current pause began. */ since?: number; ended: { from: number; to: number }[] };
 
-export type Attempt = { id: string; since: number; /** How long the job was paused while the attempt waited to be sent. */ paused?: number; sent?: boolean; building?: boolean; /** Whether it waits for a newer Worker. */ outdated?: boolean; retries: number };
+export type Attempt = { id: string; since: number; /** How long the job was paused while the attempt waited to be sent. */ paused?: number; sent?: boolean; building?: boolean; /** Whether it waits for a newer Worker. */ outdated?: boolean; retries: number; /** Whether a runner claimed an earlier attempt of the step. */ ran?: boolean };
 export type JobWatch = { at: number; claimed?: boolean; end?: Extract<JobSignal, { kind: "finish" | "lost" }> };
 
 /** The commit that a step works on. */
@@ -135,7 +137,7 @@ export type JobStep = { [K in StepKind]: {
   since: number;
   /** How long the job was paused during the step. The step's time limit doesn't count it. */
   paused?: number;
-  /** Whether the hub may have posted the comment. It's saved before the hub posts it. */
+  /** Whether the hub may have posted the comment. It's saved before the hub posts it. Version 0.15.0 didn't save it. */
   begun?: boolean;
   outcome?: StepOutcomes[K];
   error?: string;
@@ -197,6 +199,9 @@ export const jobAttempts = (job: JobState): Attempt[] =>
 /** Whether a runner may have the attempt. A run that was sent can still wait for a container. */
 const isOut = (attempt: Attempt, watch: JobWatch | undefined) => Boolean(attempt.sent || watch?.claimed || watch?.end);
 
+/** Whether a runner claimed this attempt, or an earlier one of its step. Version 0.15.0 saved only the number of retries. */
+const hasRun = ({ ran, retries }: Attempt, watch: JobWatch | undefined) => Boolean(watch?.claimed) || (ran ?? retries > 0);
+
 /**
  * Whether the job did something that can't be dropped. Reading the default branch and getting a lock don't count, and
  * neither does a run that no runner has claimed.
@@ -204,10 +209,10 @@ const isOut = (attempt: Attempt, watch: JobWatch | undefined) => Boolean(attempt
 export const hasStarted = (job: JobState, watches: Map<string, JobWatch>) =>
   Boolean(job.old || job.notices) || job.steps.some((step) => {
     if (step.kind === "base" || step.kind === "lock" || step.kind === "unlock") return false;
-    if (step.kind === "comment" && isOpen(step)) return Boolean(step.begun);
+    if (step.kind === "comment" && isOpen(step)) return step.begun !== false;
     // The other steps without an attempt either ended, or need a change that an agent made.
     if (!step.attempt) return true;
-    return step.attempt.retries > 0 || Boolean(watches.get(step.attempt.id)?.claimed);
+    return hasRun(step.attempt, watches.get(step.attempt.id));
   });
 
 /**
@@ -226,8 +231,8 @@ const holdJob = (job: JobState, watches: Map<string, JobWatch>, from: number) =>
   for (const step of job.steps) {
     const watch = step.attempt && watches.get(step.attempt.id);
     if (!step.attempt || watch?.claimed || watch?.end) continue;
-    step.attempt = { ...step.attempt, id: crypto.randomUUID() };
-    delete step.attempt.sent;
+    const { sent, ...waiting } = step.attempt;
+    step.attempt = { ...waiting, id: crypto.randomUUID(), ...(sent && { since: from }) };
   }
   job.paused = from;
   job.wake = from;
@@ -494,7 +499,7 @@ const settle = (
     const error = watch?.end?.kind === "finish" ? watch.end.text : "The runner stopped responding.";
     throw new StepError(`${name} exhausted its retries on run ${current.id}. ${error.slice(0, 1000)}`);
   }
-  step.attempt = { id: crypto.randomUUID(), since: now, retries: current.retries + 1 };
+  step.attempt = { id: crypto.randomUUID(), since: now, retries: current.retries + 1, ran: hasRun(current, watch) };
   return "replaced";
 };
 
@@ -506,7 +511,8 @@ const attempt = async (
   const container = job.container.id;
   const current = step.attempt!;
   const watch = watches.get(current.id);
-  if (current.building && !isReported(watch) && now - current.since - (current.paused ?? 0) >= BUILD_WAIT_MS) {
+  // A crash after the dispatch can leave `building` on an attempt that a runner has.
+  if (current.building && !watch?.claimed && now - current.since - (current.paused ?? 0) >= BUILD_WAIT_MS) {
     throw new StepError(current.outdated
       ? `The Worker of container ${container} is from an older version of Factory. Deploy the outpost again.`
       : `The image for ${container} did not finish building.`);
@@ -533,6 +539,7 @@ const attempt = async (
   current.sent = true;
   delete current.building;
   delete current.outdated;
+  delete current.paused;
   current.since = now;
   return now + LOST_AFTER_MS;
 };
@@ -592,7 +599,7 @@ const perform = async (
       return { outcome: result.kind === "merged" };
     }
     case "comment": {
-      if (!step.begun) {
+      if (step.begun === false) {
         step.begun = true;
         return now;
       }
@@ -671,7 +678,7 @@ const record = (job: JobState, requests: StepRequest[], now: number) => {
   }
   if (requests.length > MAX_STEPS) return stop(job, `The workflow asked for more than ${MAX_STEPS} steps.`);
   for (const request of requests.slice(job.steps.length)) {
-    const step = { ...request, since: now } as JobStep;
+    const step = { ...request, since: now, ...(request.kind === "comment" && { begun: false }) } as JobStep;
     job.steps.push(step);
     const place = step.kind === "lock" ? job.lockPlaces?.[step.args.name] : undefined;
     if (step.kind === "lock" && place !== undefined) {

@@ -74,7 +74,9 @@ The queue keeps each pause under its own key, and not on the jobs, so a pause al
 | `paused/repo/*` | `factory jobs pause` |
 | `paused/repo/<job>` | An event without an issue |
 | `paused/issue/<number>/*` | `factory jobs pause --issue` |
-| `paused/issue/<number>/<job>` | An event on the issue. An issue that is opened with the pause label counts as such an event |
+| `paused/issue/<number>/<job>` | An event on the issue. An issue that is opened with the pause label counts as such an event, and so does each label that its author adds within two seconds, since those events can arrive first |
+
+GitHub can deliver events in any order. The queue ignores a pause or resume event that is older than the last one for the same key.
 
 A job is paused while any of its four keys exists. Only the alarm writes the jobs, so the queue also keeps a record of each queued job's pauses, at `job-pauses/<number>`. It writes this record in the same transaction as the keys, with the times when a pause began and ended. The next alarm applies the record to the job, so a crash or a quick resume can't lose a pause.
 
@@ -83,7 +85,7 @@ When the alarm applies a pause:
 - A job that hasn't started any work loses its steps and attempts, which releases its locks. It keeps its place in line for each lock. When it's resumed, the deployer makes a new snapshot of the config for it.
 - Any other job keeps its steps. A run that no runner has claimed gets a new attempt ID, without using up a retry.
 
-The queue refuses a runner's claim while the job is paused, and for an attempt ID that the job no longer has. So a runner that waited for a container never starts its agent during a pause.
+The queue refuses a runner's claim while the job is paused or a pause isn't applied yet, and for an attempt ID that the job no longer has. So a runner that waited for a container never starts its agent during a pause.
 
 The alarm checks for a pause again just before each step, and before it hands a run to the container. A step that has passed this check finishes. For a paused job, the alarm only saves what runners report. If no job has anything else to do, the queue sets no alarm.
 

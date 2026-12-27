@@ -22,6 +22,8 @@ export type Delivery<E> = {
   data: E;
   /** The event as a trigger's worktree function reads it, such as GitHub's webhook payload. */
   payload: unknown;
+  /** When the event happened, in milliseconds. The platform can deliver a later event first. */
+  at?: number;
   /** The web page of the post that the delivery is about. A restarted run's sign-in sends the browser back there. */
   url?: string;
   /** The id of the conversation that the event ended, such as when an issue closes. The router tells the hub's services. */

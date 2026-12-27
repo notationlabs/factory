@@ -666,6 +666,16 @@ test("an issue opened with the pause label counts as pausing it, by the person w
     assert.deepEqual(await asks(["build", "paused"], "eve"), { result: "denied" });
     assert.equal(await asks(["build"], "bob"), undefined);
     assert.equal(await asks(["paused"], "bob", selector({ actions: ["unlabeled"], labels: ["paused"], mention: undefined, from: collaborators })), undefined);
+    // GitHub can deliver the event of another first label before the one of the new issue.
+    const first = (login: string, updated_at: string) => {
+      const payload = labelEvent("labeled", "build", ["build", "paused"], login);
+      return { ...payload, issue: { ...payload.issue, user: { login: "bob" }, created_at: "2026-01-01T00:00:00Z", updated_at } };
+    };
+    const early = await accepted("issues", first("bob", "2026-01-01T00:00:01Z"));
+    assert.equal(early.at, Date.parse("2026-01-01T00:00:01Z"));
+    assert.deepEqual(await channel.match(pause, early, [], true), { result: "allowed" });
+    assert.equal(await channel.match(pause, await accepted("issues", first("bob", "2026-01-01T00:01:00Z")), [], true), undefined);
+    assert.equal(await channel.match(pause, await accepted("issues", first("eve", "2026-01-01T00:00:01Z")), [], true), undefined);
     // Someone else can have added the pause label, so another label by an allowed person doesn't pause the job.
     assert.equal(await channel.match(pause, await accepted("issues", labelEvent("labeled", "build", ["paused", "build"], "bob")), [], true), undefined);
   });

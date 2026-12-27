@@ -83,6 +83,8 @@ export type GithubEvent = {
   labels: string[];
   /** The label that the event added or removed. */
   label?: string;
+  /** Whether the event is a part of opening the issue: the issue opened, or its author gave it a first label. */
+  opening?: boolean;
 };
 
 /** The data of an event that no selector reads. */
@@ -99,6 +101,14 @@ const authorOf = (post: Post): Author => ({
   bot: post.user?.type === "Bot",
   write: false,
 });
+
+/**
+ * Whether the event is a part of opening the issue. GitHub sends an event for the new issue and one for each label that
+ * it was opened with, and they can arrive in any order. Nobody else has had the time to add a label then.
+ */
+const isOpening = ({ action, issue, sender }: any) =>
+  action === "opened" || (action === "labeled" && sender?.login === issue?.user?.login &&
+    Date.parse(issue?.updated_at) - Date.parse(issue?.created_at) <= 2000);
 
 /** Whether an issue or comment event with `action` posted a message. Other events, such as adding a label, start a run with what happened. */
 const postsMessage = (action: string) => action === "opened" || action === "created" || action === "edited";
@@ -120,6 +130,7 @@ const parse = (event: string, payload: any): GithubEvent | undefined => {
     before: payload.changes?.body?.from ?? body,
     labels: (payload.issue?.labels ?? []).map((l: { name: string }) => l.name),
     ...(payload.label?.name && { label: payload.label.name }),
+    ...(event === "issues" && isOpening(payload) && { opening: true }),
   };
 };
 
@@ -308,8 +319,8 @@ const selects = (selector: Selector, event: GithubEvent, selectors: Selector[]) 
 /** Whether the event tells a job to pause or resume. A comment has to mention the selector's `mention` each time. */
 const commands = (selector: Selector, event: GithubEvent) => {
   const { actions, labels, mention } = selector;
-  // The person who opens an issue adds its first labels. GitHub sends an event for each of them later, when a job can have started.
-  if (event.action === "opened" && actions.includes("labeled") && labels?.length && !mention) {
+  // The person who opens an issue adds its first labels, and a job can start before the event of its pause label arrives.
+  if (event.opening && actions.includes("labeled") && labels?.length && !mention) {
     return labels.every((l) => hasLabel(event.labels, l));
   }
   // Another label on an issue that has the selector's labels isn't a new command.
@@ -472,6 +483,7 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
           event,
           data,
           payload: eventPayload(payload),
+          ...(Date.parse(payload.issue?.updated_at) && { at: Date.parse(payload.issue.updated_at) }),
           ...(typeof post?.html_url === "string" && { url: post.html_url }),
           ...(ended && { ended }),
         },

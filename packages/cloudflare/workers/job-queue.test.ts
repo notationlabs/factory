@@ -405,6 +405,8 @@ test("a run that still waits for a container when its job is paused can't start,
     if (alarmed) await queue.settle();
     assert.equal(await queue.signal(waiting, { kind: "claim" }), false);
     await queue.resume();
+    // The alarm hasn't applied the pause yet.
+    if (!alarmed) assert.equal(await queue.signal(waiting, { kind: "claim" }), false);
     await queue.settle();
     assert.equal(await queue.signal(waiting, { kind: "claim" }), false);
     await finishAll();
@@ -413,19 +415,157 @@ test("a run that still waits for a container when its job is paused can't start,
   });
 });
 
-/** Loses what the alarm saved since the last one, once `reached` says that it did what the test waits for. */
-const crashAfter = async (queue: QueueHub, reached: () => boolean) => {
-  for (;;) {
-    const saved = [...queue.storage];
-    const { alarm } = queue;
-    assert.ok(await queue.tick());
-    if (!reached()) continue;
-    queue.storage.clear();
-    for (const [key, value] of saved) queue.storage.set(key, value);
-    queue.alarm = alarm;
-    return;
-  }
+/** Runs alarms until one has an effect that `reached` picks, and crashes just after it, so that nothing later is saved. */
+const crashAfter = async (queue: QueueHub, reached: (effect: JobAction | Run) => boolean) => {
+  const { onEffect } = queue;
+  let saved: [string, unknown][] | undefined;
+  queue.onEffect = (effect) => {
+    if (reached(effect)) saved ??= [...queue.storage];
+  };
+  while (!saved) assert.ok(await queue.tick());
+  queue.onEffect = onEffect;
+  queue.storage.clear();
+  for (const [key, value] of saved) queue.storage.set(key, value);
+  queue.alarm = Date.now();
 };
+
+const isRun = (effect: JobAction | Run) => !("kind" in effect);
+
+test("a job without work takes the current config, whenever its runner tries to claim the old run", async (t) => {
+  for (const when of ["before the alarm", "after the first run was lost"]) await t.test(when, async (t) => {
+    const { queue, hub, last, wait } = start(t, ship);
+    await queue.enqueue(1);
+    await queue.settle();
+    if (when !== "before the alarm") {
+      wait(10 * MINUTE);
+      await queue.settle();
+      assert.equal(hub.runs.length, 2);
+    }
+    const old = last();
+    await queue.pause();
+    await queue.resume();
+    assert.equal(await queue.signal(old, { kind: "claim" }), false);
+    const outpost = structuredClone(hub.outpost);
+    outpost.agents.builder = { runtime: "claude", model: "new" };
+    queue.snapshot = async () => ({ program: { main: "new", modules: {} }, outpost });
+    await queue.settle();
+    assert.equal((last().agent as any).model, "new");
+  });
+});
+
+test("a job that is paused and resumed while its run is prepared doesn't send the run with the old config", async (t) => {
+  const { queue, hub, last } = start(t, ship);
+  const outpost = structuredClone(hub.outpost);
+  outpost.agents.builder = { runtime: "claude", model: "new" };
+  queue.snapshot = async () => ({ program: { main: "new", modules: {} }, outpost });
+  let switched = false;
+  queue.onToken = async () => {
+    if (switched) return;
+    switched = true;
+    await queue.pause();
+    await queue.resume();
+  };
+  await queue.enqueue(1);
+  await queue.settle();
+  assert.ok(switched);
+  assert.equal(hub.runs.length, 1);
+  assert.equal((last().agent as any).model, "new");
+});
+
+test("a job whose pause can't be saved keeps its lock", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { queue, hub, last, finishAll } = start(t, locked);
+  for (const issue of [1, 2]) await queue.enqueue(issue);
+  await queue.settle();
+  await queue.signal(last(), { kind: "claim" });
+  await queue.pause({ issue: 1 });
+  const { get } = queue.storage;
+  let failures = 1;
+  queue.storage.get = function (key) {
+    if (key.startsWith("job-pauses/") && failures-- > 0) throw new Error("offline");
+    return get.call(this, key);
+  };
+  await queue.settle();
+  assert.equal(failures < 1, true);
+  assert.equal(hub.runs.length, 1);
+  await queue.report(last());
+  await queue.resume({ issue: 1 });
+  await finishAll();
+  assert.deepEqual(hub.runs.map(({ job }) => job!.issue.number), [1, 1, 2, 2]);
+});
+
+test("an event that is older than the last one is ignored", async (t) => {
+  const { queue } = start(t, ship);
+  const event = { issue: 1, job: "change" };
+  assert.ok(await queue.resume({ ...event, delivery: "d2", at: 2000 }));
+  assert.equal(await queue.pause({ ...event, delivery: "d1", at: 1000 }), undefined);
+  assert.ok(await queue.pause({ ...event, delivery: "d3", at: 2000 }));
+});
+
+test("a runner that claimed its run isn't stopped by the limit of the wait for its image", async (t) => {
+  const { queue, hub, last, finishAll, wait } = start(t, async ({ edit, exec }) => { await edit(builder); await exec("test"); });
+  await queue.enqueue(1);
+  await queue.settle();
+  await queue.finish(last());
+  hub.result = "building";
+  await queue.settle();
+  wait(179 * MINUTE);
+  hub.result = "queued";
+  await crashAfter(queue, isRun);
+  assert.ok(await queue.signal(last(), { kind: "claim" }));
+  wait(2 * MINUTE);
+  await queue.pause();
+  await queue.resume();
+  await queue.settle();
+  assert.equal(queue.outcome(1), undefined);
+  assert.ok(await queue.report(last()));
+  await finishAll();
+  assert.match(queue.outcome(1)!, /finished/);
+});
+
+test("a wait for an image counts only the pauses since it began", async (t) => {
+  const { queue, hub, last, wait } = start(t, async ({ edit, exec }) => { await edit(builder); await exec("test"); });
+  const pauseFor = async (ms: number) => {
+    await queue.pause();
+    await queue.settle();
+    wait(ms);
+    await queue.resume();
+    await queue.settle();
+  };
+  await queue.enqueue(1);
+  await queue.settle();
+  await queue.finish(last());
+  hub.result = "building";
+  await queue.settle();
+  await pauseFor(48 * HOUR);
+  hub.result = "queued";
+  wait(MINUTE);
+  await queue.settle();
+  assert.equal(hub.runs.length, 2);
+  hub.result = "building";
+  await pauseFor(HOUR);
+  wait(4 * HOUR);
+  await queue.settle();
+  assert.match(queue.outcome(1)!, /did not finish building/);
+});
+
+test("a comment that version 0.15.0 may have posted counts as work", async (t) => {
+  const { queue, hub } = start(t, async ({ comment }) => { await comment("Hello."); });
+  let snapshots = 0;
+  queue.snapshot = async () => (snapshots++, { program: { main: "new", modules: {} }, outpost: hub.outpost });
+  await queue.enqueue(1);
+  while (queue.job(1)!.steps[0]?.kind !== "comment") await queue.tick();
+  // Version 0.15.0 didn't save `begun`.
+  const [key, job] = [...queue.storage].find(([key]) => key.startsWith("pending/"))! as [string, any];
+  delete job.steps[0].begun;
+  queue.storage.set(key, job);
+  await queue.pause();
+  await queue.settle();
+  await queue.resume();
+  await queue.settle();
+  assert.equal(snapshots, 0);
+  assert.match(queue.outcome(1)!, /finished/);
+});
 
 test("a run that was sent long after its step began keeps its runner when the hub loses track of it", async (t) => {
   const { queue, hub, last, finishAll, wait } = start(t, async ({ edit, exec }) => { await edit(builder); await exec("test"); });
@@ -437,7 +577,7 @@ test("a run that was sent long after its step began keeps its runner when the hu
   await queue.settle();
   wait(48 * HOUR);
   await queue.resume();
-  await crashAfter(queue, () => hub.runs.length === 2);
+  await crashAfter(queue, isRun);
   const run = last();
   assert.ok(await queue.signal(run, { kind: "claim" }));
   wait(2000);
@@ -503,7 +643,7 @@ test("a comment that the hub hasn't begun to post isn't work, and one that it ma
     queue.snapshot = async () => (snapshots++, { program: { main: "new", modules: {} }, outpost: hub.outpost });
     await queue.enqueue(1);
     while (queue.job(1)!.steps[0]?.kind !== "comment") await queue.tick();
-    if (begun) await crashAfter(queue, () => kinds().includes("notice"));
+    if (begun) await crashAfter(queue, (effect) => !isRun(effect) && (effect as JobAction).kind === "notice");
     await queue.pause();
     await queue.settle();
     await queue.resume();
@@ -634,5 +774,7 @@ test("random pauses, crashes and lost runners never start a step of a paused job
     totals.jobs += count;
     totals.merged += merged.length;
   }
+  // A lost runner can end a job, but that is rare. Otherwise the steps would fail for another reason.
+  assert.ok(totals.merged >= 0.9 * totals.jobs, JSON.stringify(totals));
   t.diagnostic(JSON.stringify(totals));
 });

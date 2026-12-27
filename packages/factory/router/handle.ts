@@ -329,7 +329,7 @@ const switchJobs = async (
     if (!paused && !(await commanded(job.resume))) continue;
     if (!store.jobs) throw new Error("The hub has no job queue.");
     const jobs = await store.jobs.pause(delivery.repo, {
-      paused, job: id, delivery: delivery.id, ...(provider === "github" && { issue: issue!.number }),
+      paused, job: id, delivery: delivery.id, ...(delivery.at !== undefined && { at: delivery.at }), ...(provider === "github" && { issue: issue!.number }),
     });
     if (jobs) (names[paused ? "paused" : "resumed"] ??= []).push(id);
   }

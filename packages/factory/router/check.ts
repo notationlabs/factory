@@ -17,7 +17,7 @@ export type OutpostCheck = { problem?: TokenProblem; warnings: string[] };
 
 /**
  * Checks a repo's evaluated outpost config against the hub:
- * 1. Warns about each trigger that no event can reach, since the hub doesn't
+ * 1. Warns about each trigger, and each `pause` or `resume` of a job, that no event can reach, since the hub doesn't
  *    have its connection, or its channel is scoped to another repo.
  * 2. Has the code host or a token provider check that it can mint a token
  *    for each policy that a container lists. The first one that it can't is
@@ -26,13 +26,20 @@ export type OutpostCheck = { problem?: TokenProblem; warnings: string[] };
  */
 export const checkOutpost = async (repo: string, outpost: OutpostConfig, hub: CheckHub): Promise<OutpostCheck> => {
   const warnings: string[] = [];
-  for (const [id, trigger] of Object.entries(outpost.triggers ?? {})) {
-    const target = outpost.channels?.[trigger.channel];
+  const selectors = [
+    ...Object.entries(outpost.triggers ?? {}).map(([id, trigger]) => [`The trigger ${id} can never run`, trigger] as const),
+    ...Object.entries(outpost.jobs ?? {}).flatMap(([id, { pause, resume }]) => [
+      ...(pause ? [[`No event can pause the job ${id}`, pause] as const] : []),
+      ...(resume ? [[`No event can resume the job ${id}`, resume] as const] : []),
+    ]),
+  ];
+  for (const [effect, { channel }] of selectors) {
+    const target = outpost.channels?.[channel];
     if (!target) continue;
     if (!hub.connections.includes(`${target.provider}/${target.connection}`)) {
-      warnings.push(`The trigger ${id} can never run, since the hub has no ${target.provider} connection named ${target.connection}.`);
+      warnings.push(`${effect}, since the hub has no ${target.provider} connection named ${target.connection}.`);
     } else if (target.provider === hub.codeHost.provider && target.scope !== repo) {
-      warnings.push(`The trigger ${id} can never run, since its channel ${trigger.channel} is for ${target.scope}, and ${repo}'s outpost only gets ${repo}'s events.`);
+      warnings.push(`${effect}, since its channel ${channel} is for ${target.scope}, and ${repo}'s outpost only gets ${repo}'s events.`);
     }
   }
   for (const [id, job] of Object.entries(outpost.jobs ?? {})) {

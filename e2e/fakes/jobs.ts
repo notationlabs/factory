@@ -42,6 +42,10 @@ export const jobQueue = (store: () => RouterStore, errors: unknown[]) => {
       next = at;
       schedule();
     },
+    deleteAlarm: async () => {
+      next = null;
+      clearTimeout(timer);
+    },
     transaction: <T>(fn: (tx: unknown) => Promise<T>) => {
       const result = serial.then(() => fn(storage));
       serial = result.then(() => {}, () => {});

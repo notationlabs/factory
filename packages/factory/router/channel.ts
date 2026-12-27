@@ -22,6 +22,8 @@ export type Delivery<E> = {
   data: E;
   /** The event as a trigger's worktree function reads it, such as GitHub's webhook payload. */
   payload: unknown;
+  /** When the event happened, in milliseconds. The platform can deliver a later event first. */
+  at?: number;
   /** The web page of the post that the delivery is about. A restarted run's sign-in sends the browser back there. */
   url?: string;
   /** The id of the conversation that the event ended, such as when an issue closes. The router tells the hub's services. */
@@ -117,6 +119,8 @@ export type Operator = { login: string; id: string };
  */
 export type RoleMatch = { all: boolean; repos: string[] };
 
+type Match = AuthorCheck & { at?: number };
+
 interface ChannelBase<E> {
   /** Checks the delivery's signature and parses it. */
   receive(request: Request): Promise<Received<E>>;
@@ -125,12 +129,20 @@ interface ChannelBase<E> {
    * may start a run. `selectors` are those of all the outpost's triggers on
    * the provider's connections for the delivery's scope, including
    * `selector`.
+   *
+   * With `command`, the event doesn't start anything, and tells a job to
+   * pause or resume. Its text isn't given to an agent, so only the person
+   * who acted needs to match `from`, and not the author of the post that
+   * they acted on. With `pause`, a new post counts as adding the labels
+   * that it has. If they were added before the event, the result has the
+   * time in `at`.
    */
   match(
     selector: unknown,
     delivery: Delivery<E>,
     selectors: unknown[],
-  ): AuthorCheck | undefined | Promise<AuthorCheck | undefined>;
+    command?: "pause" | "resume",
+  ): Match | undefined | Promise<Match | undefined>;
   /** Publishes and merges a job candidate or reads its checks. */
   job?(repo: string, action: JobAction): Promise<JobResponse>;
   /** Sets up the platform side of the connection, such as a webhook, to deliver to `url`. Throws if it fails. */

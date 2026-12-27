@@ -170,6 +170,7 @@ export const routerStore = async (env: RouterEnv, background?: (task: Promise<un
   jobs: {
     enqueue: (job) => env.JOBS.get(env.JOBS.idFromName(job.repo.toLowerCase())).enqueue(job),
     signal: (repo, run, event) => env.JOBS.get(env.JOBS.idFromName(repo.toLowerCase())).signal(run, event),
+    pause: (repo, request) => env.JOBS.get(env.JOBS.idFromName(repo.toLowerCase())).pause(request),
   },
   deploys: deploys(env),
   sessions: sessions(env),

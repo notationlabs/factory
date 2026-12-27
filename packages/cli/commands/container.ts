@@ -70,7 +70,7 @@ const choose = async <T>(question: string, items: T[], label: (item: T) => strin
 };
 
 /** The outpost's repo and `.factory/config.ts`. Outside an outpost, `--repo` is enough, and there's no config. */
-const outpost = async (given?: string): Promise<{ repo: string; config: OutpostCliConfig }> => {
+export const outpost = async (given?: string): Promise<{ repo: string; config: OutpostCliConfig }> => {
   let dir: string;
   try {
     dir = await outpostDir();

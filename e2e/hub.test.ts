@@ -368,6 +368,36 @@ test("the workflow in the docs builds, tests, repairs and merges an issue", asyn
   assert.equal(JSON.parse(repair).tests.code, 1);
 });
 
+test("an issue opened with the pause label waits until the label is removed, and then merges", async () => {
+  git("pull", "--ff-only", "origin", "main");
+  writeFileSync(join(work, "README.md"), "# api\n");
+  const infra = readFileSync(join(work, ".factory/infra.ts"), "utf8");
+  await pushOutpost(infra.replace("  container: dev,\n  run:", `  container: dev,
+  pause: issues.issue({ actions: ["labeled"], labels: ["paused"], from: github.collaborators() }),
+  resume: issues.issue({ actions: ["unlabeled"], labels: ["paused"], from: github.collaborators() }),
+  run:`));
+  await until("job deployment", () => status().ref === github.git(REPO, "rev-parse", "main"));
+  assert.equal(status().state, "deployed", status().error);
+  assert.ok(hub.outposts.get(REPO)!.config.jobs!.feature!.pause);
+
+  github.openIssue(REPO, 61, "alice", "Describe the API", "Update README");
+  const issue = github.issue(REPO, 61);
+  const send = (action: string, label?: string, login = "alice") => deliver(github.webhook("issues", {
+    action, issue, ...(label && { label: { name: label } }), sender: { login, type: "User" }, repository: { full_name: REPO, default_branch: "main" },
+  }));
+  const calls = agentCalls();
+  // GitHub sends the labels of a new issue in events of their own, after the first one.
+  issue.labels = [{ name: "build" }, { name: "paused" }];
+  assert.deepEqual((await send("opened")).jobs, ["feature"]);
+  assert.deepEqual((await send("labeled", "paused")).paused, ["feature"]);
+  issue.labels = [{ name: "build" }];
+  assert.equal((await send("unlabeled", "paused", "mallory")).resumed, undefined);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.equal(agentCalls(), calls);
+  assert.deepEqual((await send("unlabeled", "paused")).resumed, ["feature"]);
+  assert.match(await until("job completion", () => replies(61)[0]), /merged/);
+});
+
 test("Factory's own README job rejects an extra file before sign-off and merges the repair", async () => {
   git("pull", "--ff-only", "origin", "main");
   cpSync(new URL("../.factory/", import.meta.url), join(work, ".factory"), { recursive: true });

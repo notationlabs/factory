@@ -2,6 +2,7 @@
 import { parseFlags, wantsHelp } from "../commands/args.ts";
 import { containerResume, containerSsh, parseResumeArgs, parseSshArgs } from "../commands/container.ts";
 import { infraDown, infraReplay, infraStatus, infraUp } from "../commands/infra.ts";
+import { parseJobsArgs, switchJobs } from "../commands/jobs.ts";
 import { signInTo } from "../commands/operator.ts";
 import { repoInstall, repoStatus } from "../commands/repo.ts";
 import { repoUninstall } from "../commands/uninstall.ts";
@@ -36,6 +37,11 @@ const usage = `Usage:
   factory container resume [<session>] [--repo <owner/name>] [--hub <url>]
                                  open the agent's interactive interface on
                                  a session, by its ID or URL
+  factory jobs pause [--repo <owner/name>] [--issue <number>] [--hub <url>]
+                                 pause the jobs of an issue, or of the whole
+                                 repo. Running agents finish their step
+  factory jobs resume [--repo <owner/name>] [--issue <number>] [--hub <url>]
+                                 continue the paused jobs
 
 Add --help or -h to any command to print this, without running the command.`;
 
@@ -71,6 +77,7 @@ const run = async () => {
   if (group === "repo" && command === "status") return repoStatus({ repo: parseFlags(args, { values: ["repo"] }).values.repo });
   if (group === "container" && command === "ssh") return containerSsh(parseSshArgs(args));
   if (group === "container" && command === "resume") return containerResume(parseResumeArgs(args));
+  if (group === "jobs" && (command === "pause" || command === "resume")) return switchJobs(command, parseJobsArgs(args));
   console.error(usage);
   process.exitCode = 1;
 };

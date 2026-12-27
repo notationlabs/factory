@@ -67,6 +67,8 @@ const commands = [
   "repo status",
   "container ssh",
   "container resume",
+  "jobs pause",
+  "jobs resume",
 ];
 
 test("--help and -h print the usage and run no command", async (t) => {
@@ -144,4 +146,23 @@ test("flags are values, lists or switches", () => {
   assert.deepEqual([...switches], ["dry-run"]);
   assert.deepEqual(rest, ["x"]);
   assert.throws(() => parseFlags(["--credential"], { lists: ["credential"] }), /--credential needs a value/);
+});
+
+test("jobs resume asks a named hub directly, since a hub that lost the repo's outpost no longer says that it serves it", async (t) => {
+  const asked: string[] = [];
+  const hub = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    asked.push(`${req.method} ${req.url} ${body}`);
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(req.url!.startsWith("/admin/serves") ? { serves: false, containers: [] } : { jobs: [] }));
+  });
+  await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
+  t.after(() => hub.close());
+  const url = `http://127.0.0.1:${(hub.address() as AddressInfo).port}`;
+  const named = await factory(t, ["jobs", "resume", "--repo", "acme/api", "--issue", "7", "--hub", url], url);
+  assert.equal(named.status, 0, named.stderr);
+  assert.match(named.stdout, /Resumed the jobs of acme\/api#7/);
+  assert.deepEqual(asked, ['POST /admin/jobs/resume {"repo":"acme/api","issue":7}']);
+  assert.match((await factory(t, ["jobs", "pause", "--repo", "acme/api"], url)).stderr, /No hub that you're signed in to serves acme\/api/);
 });

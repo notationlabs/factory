@@ -136,11 +136,24 @@ Needs `sessions:resume` on the session's repository.
 
 ### Hub discovery
 
-The container commands use the first of `--hub`, then `hub` in `.factory/config.ts`, then the one hub with an unexpired cached session whose `GET /admin/serves` answers `serves: true`. A hub answers `serves: false` unless a role in its config lets the signed-in person use `containers:ssh` or `sessions:resume` on the repository. Cached hubs are asked in parallel, without opening the browser. A hub that fails to answer counts as not serving the repository. No serving hub, or more than one, is an error.
+The container and jobs commands use the first of `--hub`, then `hub` in `.factory/config.ts`, then the one hub with an unexpired cached session whose `GET /admin/serves` answers `serves: true`. A hub answers `serves: false` unless a role in its config lets the signed-in person use `containers:ssh`, `sessions:resume` or `jobs:pause` on the repository. Cached hubs are asked in parallel, without opening the browser. A hub that fails to answer counts as not serving the repository. No serving hub, or more than one, is an error.
 
 ### Leases
 
 The CLI runs `argv` with `env` added and inherited stdio. It counts each answer's `leaseMs` from when the answer arrives, and renews the lease at half the time left, with at least 10 seconds between attempts, and keeps retrying after a failed renewal. Renewals and the release send the lease token from the first answer in place of the admin session, so they never open the browser to sign in. If a renewal answers 410, the instance no longer has the lease. If it answers 401 or 403, the lease token expired after 24 hours or no role allows the connection any more. In each case the CLI stops renewing, sends SIGTERM to the command, says that the session was detached and why, and doesn't release the lease. It ignores SIGINT while the command runs, since the terminal sends it to the command, and passes SIGTERM and SIGHUP to the command. When the command exits, it waits for a renewal in flight, releases the lease, and exits with the command's exit code, or 128 plus the signal number.
+
+## `factory jobs`
+
+### `factory jobs pause` and `factory jobs resume`
+
+```bash [Terminal]
+factory jobs pause [--repo <owner/name>] [--issue <number>] [--hub <url>]
+factory jobs resume [--repo <owner/name>] [--issue <number>] [--hub <url>]
+```
+
+[Pause or resume](../core/jobs.md#pause-and-resume-jobs) the jobs of an issue, or of the whole repository without `--issue`. `pause` lists the queued jobs that it applies to, the agents that are still running, and the locks that each job keeps. `resume` says which jobs are still paused, because the issue or the repository is paused too. If the repository no longer has an outpost, pass `--hub` to resume its jobs, which ends them.
+
+Needs `jobs:pause` on the repository. The commands find the hub as [the container commands do](#factory-container-hub-discovery).
 
 ## Config files and sessions
 

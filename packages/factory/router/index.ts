@@ -25,6 +25,8 @@ export type {
   ContainerBuild,
   DeliveriesResult,
   DeployLog,
+  JobsRequest,
+  JobsResult,
   ReplayResult,
   RepoDeploy,
   ReposResult,
@@ -76,6 +78,8 @@ export {
 } from "./run.ts";
 export { instanceName, type SessionRecord, type SessionStore } from "./sessions.ts";
 export { SYNC_HEADER, signSync } from "./sync.ts";
-export { advanceJob, grantLocks, hasMerged, isDue, jobAttempts, retryDelay, signalJob, startJob } from "./jobs.ts";
+export {
+  advanceJob, applyPauses, grantLocks, hasMerged, isDue, jobActivity, jobAttempts, refreshJob, retryDelay, signalJob, startJob,
+} from "./jobs.ts";
 export { isOldJob, type OldJob, readOldJob, startOldJob } from "./saved-jobs.ts";
-export type { JobAction, JobQueue, JobRequest, NewJob, JobResponse, JobSignal, JobState, JobWatch } from "./jobs.ts";
+export type { JobAction, JobPauses, JobQueue, JobRequest, NewJob, PausedJob, PauseRequest, JobResponse, JobSignal, JobState, JobWatch } from "./jobs.ts";

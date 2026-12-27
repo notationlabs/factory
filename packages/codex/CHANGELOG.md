@@ -1,5 +1,13 @@
 # @notation/factory-codex
 
+## 0.15.0
+
+### Patch Changes
+
+- Updated dependencies [77b61f2]
+- Updated dependencies [5005632]
+  - @notation/factory@0.15.0
+
 ## 0.14.1
 
 ### Patch Changes

@@ -389,6 +389,41 @@ export const issuePost = async (auth: AppAuth, repo: string, issue: number) => {
   return (await (await ok(await github("GET", path, token), `GET ${path}`)).json()) as Omit<IssueComment, "id">;
 };
 
+/**
+ * Who completed `labels` on a new issue, and when, as of the event that `added` another label. An issue that isn't new can
+ * have more events than this reads. GitHub can list an event a moment after it sends its webhook, so this asks a few times,
+ * and throws if the list still doesn't explain the labels.
+ */
+export const labelledBy = async (
+  auth: AppAuth, repo: string, issue: number, labels: string[], added: { label: string; login: string; at: number },
+) => {
+  const token = await repoToken(auth, repo, { issues: "read" });
+  const path = `/repos/${repo}/issues/${issue}/events?per_page=100`;
+  type LabelEvent = { event: string; created_at: string; label?: { name: string }; actor?: IssueComment["user"] };
+  const same = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+  for (let attempt = 1; ; attempt++) {
+    const events = ((await (await ok(await github("GET", path, token), `GET ${path}`)).json()) as LabelEvent[])
+      .filter(({ event }) => event === "labeled" || event === "unlabeled");
+    const matches = events.filter(({ event, label, actor }) => event === "labeled" && same(label?.name, added.label) && same(actor?.login, added.login));
+    const trigger = matches.filter(({ created_at }) => Date.parse(created_at) <= added.at).at(-1) ?? matches[0];
+    // The times are in seconds, so only the order of the list says what happened first.
+    const end = trigger ? events.indexOf(trigger) : -1;
+    const completed = labels.map((name) => {
+      const changes = events.filter(({ label }) => same(label?.name, name));
+      const before = changes.filter((change) => events.indexOf(change) < end).at(-1);
+      // The labels that an issue opens with are all on it before the first event.
+      const change = before?.event === "labeled" ? before : changes.find((change) => events.indexOf(change) > end);
+      return change?.event === "labeled" ? events.indexOf(change) : -1;
+    });
+    if (trigger && !completed.includes(-1)) {
+      const { actor, created_at } = events[Math.max(...completed)]!;
+      return { user: actor, at: Date.parse(created_at) };
+    }
+    if (attempt === 3) throw new Error(`GitHub doesn't list who added the labels of ${repo}#${issue}.`);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+};
+
 // GitHub uses /issues for both kinds of comment but checks pull_requests
 // permission when the number belongs to a pull request.
 type CommentTarget = { issue: number; pullRequest?: boolean };

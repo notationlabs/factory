@@ -157,7 +157,7 @@ Remove the repository from its hub:
 factory repo uninstall [--repo <owner/name>] [--hub <url>]
 ```
 
-GitHub lets only a person remove an App from a repository, so the command opens the page where you do it. It then waits up to 15 minutes for the hub to delete the outpost and its containers. Push the work in them that you want to keep first. You need a role on the hub that grants `containers:ssh` or `sessions:resume` on the repository, which is how the command finds the hub. See [Finding the hub](#container-commands-finding-the-hub).
+GitHub lets only a person remove an App from a repository, so the command opens the page where you do it. It then waits up to 15 minutes for the hub to delete the outpost and its containers. Push the work in them that you want to keep first. You need a role on the hub that grants `containers:ssh`, `sessions:resume` or `jobs:pause` on the repository, which is how the command finds the hub. See [Finding the hub](#container-commands-finding-the-hub).
 
 ## Container commands
 
@@ -218,9 +218,20 @@ An outpost repository doesn't name its hub. The CLI uses the first of these:
 
 1. The `--hub <url>` flag.
 2. `hub` in `.factory/config.ts`.
-3. The hub that says it serves the repository, out of the hubs that you have a cached session for. A hub says so only if one of its roles lets you use `containers:ssh` or `sessions:resume` on the repository.
+3. The hub that says it serves the repository, out of the hubs that you have a cached session for. A hub says so only if one of its roles lets you use `containers:ssh`, `sessions:resume` or `jobs:pause` on the repository.
 
 The CLI asks cached hubs without opening the browser. If no hub serves the repository, the command fails and says to sign in with `factory infra sign-in <url>`. If more than one does, it fails and says to pass `--hub`.
+
+## Job commands
+
+`factory jobs pause` stops the jobs of an issue, or of the whole repository, from starting another step. `factory jobs resume` continues them. See [Pause and resume jobs](./jobs.md#pause-and-resume-jobs).
+
+```bash [Terminal]
+factory jobs pause [--repo <owner/name>] [--issue <number>] [--hub <url>]
+factory jobs resume [--repo <owner/name>] [--issue <number>] [--hub <url>]
+```
+
+They find the hub as the container commands do.
 
 ## Sign-in
 

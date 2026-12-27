@@ -171,6 +171,7 @@ export class FakeCloudflare {
       jobs: {
         enqueue: (job) => this.#queue().enqueue(job),
         signal: (_repo, run, event) => this.#queue().signal(run, event),
+        pause: (_repo, request) => this.#queue().pause(request),
       },
       inbox: {
         receive: async (record) => {

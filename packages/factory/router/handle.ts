@@ -2,7 +2,7 @@ import type { JobSnapshot, Program, savedJobProgram } from "../deployer/index.ts
 import type { JobProgress, JobReplay } from "../lib/job-protocol.ts";
 import type { JobIssue, JobQueue } from "./jobs.ts";
 import type { Instance, ReleaseRequest, ShellAccess, ShellRefusal, ShellRequest } from "../contracts/hub.ts";
-import type { OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
+import type { EventEntry, OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
 import type { AccessPermission, RepoPattern, RouterConfig, ServiceEntry } from "../contracts/router.ts";
 import { allowsRepo } from "../lib/repos.ts";
 import { allowedRepos, granted } from "./access.ts";
@@ -10,6 +10,8 @@ import {
   type ContainerBuild,
   type DeliveriesResult,
   type DeployLog,
+  type JobsRequest,
+  type JobsResult,
   type ReplayRequest,
   type ReplayResult,
   type ReposResult,
@@ -251,6 +253,8 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
     matches.push({ trigger: id, author, run });
     dispatches.push({ trigger: id, run, state: "pending" });
   }
+  // Before a job is queued, so that an issue opened with the pause label starts paused.
+  const switched = await switchJobs(outpost, entry.provider, name, channel, delivery, store);
   const jobs: string[] = [];
   if (outpost.jobs && entry.provider === "github" && delivery.event === "issues") {
     const { issue, action, label, sender } = delivery.payload as {
@@ -300,9 +304,42 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
       return json(200, result);
     }
   }
-  const result = { ...summary, matches, ...(jobs.length && { jobs }) };
+  const result = { ...summary, matches, ...(jobs.length && { jobs }), ...switched };
   console.log(JSON.stringify(result));
   return json(202, result);
+};
+
+/**
+ * Pauses and resumes the jobs whose `pause` and `resume` match the delivery, and resolves to their names. An event on an
+ * issue is for the job of that issue. Any other event is for all jobs of that name in the repo.
+ */
+const switchJobs = async (
+  outpost: OutpostConfig, provider: string, name: string, channel: RemoteChannel, delivery: Delivery<unknown>, store: RouterStore,
+) => {
+  const names: { resumed?: string[]; paused?: string[] } = {};
+  const { issue } = (delivery.payload ?? {}) as { issue?: { number: number; pull_request?: unknown } };
+  // An event on a pull request isn't for an issue, and must not pause the job for all issues.
+  if (provider === "github" && (!issue || issue.pull_request)) return names;
+  /** Whether the event asks for `command`, and when that happened, if the platform says so. */
+  const commanded = async (command: "pause" | "resume", selector: EventEntry | undefined) => {
+    if (!selector || !listens(outpost, selector, provider, name, delivery)) return undefined;
+    const match = await channel.match(selector.match, delivery, [], command);
+    return match?.result === "allowed" ? { at: match.at ?? delivery.at } : undefined;
+  };
+  for (const [id, job] of Object.entries(outpost.jobs ?? {})) {
+    const pause = await commanded("pause", job.pause);
+    const resume = await commanded("resume", job.resume);
+    if (!pause && !resume) continue;
+    // If an event asks for both, only the later one counts, or the pause. A resume before the pause could let a step start.
+    const paused = pause !== undefined && !(resume && (pause.at ?? 0) < (resume.at ?? 0));
+    const { at } = (paused ? pause : resume)!;
+    if (!store.jobs) throw new Error("The hub has no job queue.");
+    const jobs = await store.jobs.pause(delivery.repo, {
+      paused, job: id, delivery: delivery.id, ...(at !== undefined && { at }), ...(provider === "github" && { issue: issue!.number }),
+    });
+    if (jobs) (names[paused ? "paused" : "resumed"] ??= []).push(id);
+  }
+  return names;
 };
 
 /** Whether `trigger` listens on a channel of the delivery's connection and scope, for the delivery's event. `name` is the connection's name. */
@@ -1477,6 +1514,23 @@ const replay = async (request: Request, store: RouterStore, found: SignedIn) => 
   return json(200, result);
 };
 
+/** Pauses or resumes the jobs of an issue or a repo where the person has `jobs:pause`. */
+const switchRepoJobs = async (request: Request, paused: boolean, store: RouterStore, found: SignedIn) => {
+  const body = await readJson<JobsRequest>(request);
+  if (body instanceof Response) return body;
+  const { repo, issue } = body;
+  if (typeof repo !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(repo)) return json(400, { error: "the body needs repo, as owner/name" });
+  if (issue !== undefined && (!Number.isSafeInteger(issue) || issue < 1)) return json(400, { error: "issue must be an issue's number" });
+  const person = await permitted(store, found, "jobs:pause", repo);
+  if (person instanceof Response) return person;
+  if (!store.jobs) return json(501, { error: "the hub has no job queue" });
+  // Jobs that were paused before their outpost was removed can still be resumed, which ends them.
+  if (paused && !(await store.outpost(repo))) return json(404, { error: `The hub has no outpost for ${repo}.` });
+  const jobs = await store.jobs.pause(repo, { paused, ...(issue !== undefined && { issue }) });
+  console.log(JSON.stringify({ operator: person.login, repo, issue, state: paused ? "paused" : "resumed" }));
+  return json(200, { jobs: jobs ?? [] } satisfies JobsResult);
+};
+
 /**
  * The routes under `/admin/`. Signing in needs no session. The others need
  * an admin session, and check its person's roles. `containerRoutes` has the
@@ -1493,6 +1547,9 @@ const admin = async (request: Request, route: string, store: RouterStore) => {
   if (method === "GET" && route === "repos") return listRepos(store, found);
   if (method === "GET" && route === "deliveries") return listDeliveries(store, found);
   if (method === "POST" && route === "replay") return replay(request, store, found);
+  if (method === "POST" && (route === "jobs/pause" || route === "jobs/resume")) {
+    return switchRepoJobs(request, route === "jobs/pause", store, found);
+  }
   return json(404, { error: "not found" });
 };
 

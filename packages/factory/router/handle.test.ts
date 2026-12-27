@@ -1985,3 +1985,116 @@ test("authorize lets in a signed-in person whose role grants the permission on t
   assert.equal(granted(s.config.operators, "containers:ssh", "ACME/API"), true);
   assert.equal(granted(s.config.operators, "deploys:read", "acme/api"), false);
 });
+
+/** A store whose job queue records what it's asked. The job `change` of `acme/api` has the given `pause` and `resume` events. */
+const jobsStore = (channel: RemoteChannel<FakeEvent>, events: Partial<NonNullable<OutpostConfig["jobs"]>[string]> = {}) => {
+  const asked: unknown[] = [];
+  const base = adminStore(channel);
+  const s: RouterStore = {
+    ...base,
+    config: {
+      ...base.config,
+      operators: { provider: "github", connection: "main", roles: { operators: { who: { logins: ["alice"] }, can: ["jobs:pause"], repos: [{ owner: "acme" }] } } },
+    },
+    outpost: async (repo) => repo === "acme/api" ? {
+      ...outpost, triggers: {},
+      channels: { ...outpost.channels, issues: { provider: "github", connection: "main", scope: "acme/api" } },
+      jobs: { change: { channel: "issues", event: "issues", match: { labels: ["build"], from: {}, actions: ["opened"] }, container: "c", secrets: [], ...events } },
+    } : undefined,
+    jobs: {
+      enqueue: async () => true,
+      signal: async () => true,
+      pause: async (repo, request) => {
+        asked.push([repo, request]);
+        return [{ issue: 7, name: "change", paused: request.paused, running: [], locks: [] }];
+      },
+    },
+  };
+  return { s, asked };
+};
+
+const deliverTo = async (s: RouterStore, connection: string) => {
+  const response = await handle(new Request(`${ORIGIN}/webhook/${connection}`, { method: "POST" }), s);
+  return { status: response.status, body: await response.json() };
+};
+
+test("an event on an issue pauses the job of that issue, and any other event pauses the job for the repo", async () => {
+  const pick = { pick: true };
+  const issue = accepted({ event: "issues", payload: { action: "labeled", issue: { number: 7 }, label: { name: "paused" } } });
+  const github = jobsStore(issue, { pause: { channel: "issues", event: "issues", match: pick } });
+  assert.deepEqual((await deliverTo(github.s, "github/main")).body.paused, ["change"]);
+  assert.deepEqual(github.asked, [["acme/api", { paused: true, job: "change", delivery: "d1", issue: 7 }]]);
+
+  const message = jobsStore(accepted(), { resume: { channel: "here", event: "post", match: pick } });
+  assert.deepEqual((await deliverTo(message.s, "fake/main")).body.resumed, ["change"]);
+  assert.deepEqual(message.asked, [["acme/api", { paused: false, job: "change", delivery: "d1" }]]);
+});
+
+test("an event that asks for both only pauses the job", async () => {
+  const both = { channel: "issues", event: "issues", match: { pick: true } };
+  const { s, asked } = jobsStore(accepted({ event: "issues", payload: { action: "labeled", issue: { number: 7 } } }), { pause: both, resume: both });
+  const { body } = await deliverTo(s, "github/main");
+  assert.deepEqual([body.paused, body.resumed], [["change"], undefined]);
+  assert.deepEqual(asked, [["acme/api", { paused: true, job: "change", delivery: "d1", issue: 7 }]]);
+});
+
+test("an event that resumes a job counts over a pause that happened before it", async () => {
+  const both = { channel: "issues", event: "issues", match: { pick: true } };
+  for (const [pausedAt, paused, at] of [[1000, false, 2000], [2000, true, 2000]] as const) {
+    const channel = {
+      ...accepted({ event: "issues", at: 2000, payload: { action: "labeled", issue: { number: 7 } } }),
+      match: async (_selector: unknown, _delivery: unknown, _selectors: unknown[], command?: string) => ({ result: "allowed" as const, ...(command === "pause" && { at: pausedAt }) }),
+    };
+    const { s, asked } = jobsStore(channel, { pause: both, resume: both });
+    await deliverTo(s, "github/main");
+    assert.deepEqual(asked, [["acme/api", { paused, job: "change", delivery: "d1", at, issue: 7 }]]);
+  }
+});
+
+test("a job is paused before the hub reads its workflow, so that a resume in the meantime counts", async () => {
+  const event = { channel: "issues", event: "issues", match: { pick: true, labels: ["build"], from: {}, actions: ["opened"] } };
+  const issue = { number: 7, title: "Test", body: "" };
+  const { s } = jobsStore(accepted({ event: "issues", payload: { action: "opened", issue, sender: { login: "alice" } } }), { ...event, pause: event });
+  const calls: string[] = [];
+  const jobs = s.jobs!;
+  s.jobs = { ...jobs, pause: async (...args) => (calls.push("pause"), jobs.pause(...args)), enqueue: async () => (calls.push("enqueue"), true) };
+  s.deployer = { ...s.deployer!, jobSnapshot: async () => (calls.push("snapshot"), { program: { main: "", modules: {} }, outpost: { ...(await s.outpost("acme/api"))!, containers: { c: { runtimes: [], policies: [], files: {} } } } }) };
+  assert.deepEqual((await deliverTo(s, "github/main")).body.jobs, ["change"]);
+  assert.deepEqual(calls, ["pause", "snapshot", "enqueue"]);
+});
+
+test("an event that isn't for the job, or whose author isn't allowed, or that is on a pull request, pauses nothing", async () => {
+  const event = { event: "issues", payload: { action: "labeled", issue: { number: 7 } } };
+  const pause = { channel: "issues", event: "issues", match: { pick: true } };
+  for (const [channel, selector] of [
+    [accepted({ ...event, data: { allow: false } }), pause],
+    [accepted(event), { ...pause, match: { pick: false } }],
+    [accepted(event), { ...pause, channel: "here" }],
+    [accepted({ ...event, event: "issue_comment" }), pause],
+    [accepted({ ...event, payload: { action: "labeled", issue: { number: 7, pull_request: {} } } }), pause],
+    [accepted({ ...event, payload: {} }), pause],
+  ] as const) {
+    const { s, asked } = jobsStore(channel, { pause: selector });
+    assert.equal((await deliverTo(s, "github/main")).body.paused, undefined);
+    assert.deepEqual(asked, []);
+  }
+});
+
+test("a person with jobs:pause can pause and resume the jobs of an issue or a repo", async () => {
+  const { s, asked } = jobsStore(adminChannel());
+  const session = await sessionOf("alice");
+  const post = (route: string, body: unknown, as = session) => adminCall(s, "POST", `/admin/jobs/${route}`, { body, session: as });
+  assert.deepEqual((await post("pause", { repo: "acme/api", issue: 7 })).body, { jobs: [{ issue: 7, name: "change", paused: true, running: [], locks: [] }] });
+  assert.equal((await post("resume", { repo: "acme/api" })).status, 200);
+  assert.deepEqual(asked, [["acme/api", { paused: true, issue: 7 }], ["acme/api", { paused: false }]]);
+
+  // A repo without an outpost can't be paused by mistake. Its jobs from before can still be resumed.
+  assert.equal((await post("pause", { repo: "acme/typo" })).status, 404);
+  assert.equal((await post("resume", { repo: "acme/removed" })).status, 200);
+  asked.length = 0;
+  assert.equal((await post("pause", { repo: "acme/api" }, await sessionOf("mallory", "2"))).status, 403);
+  assert.equal((await post("pause", { repo: "other/web" })).status, 403);
+  assert.equal((await adminCall(s, "POST", "/admin/jobs/pause", { body: { repo: "acme/api" } })).status, 401);
+  for (const body of [{}, { repo: "api" }, { repo: "acme/api", issue: 0 }, { repo: "acme/api", issue: "7" }]) assert.equal((await post("pause", body)).status, 400);
+  assert.deepEqual(asked, []);
+});

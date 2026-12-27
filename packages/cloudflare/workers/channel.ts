@@ -23,8 +23,8 @@ export default class ChannelWorker extends WorkerEntrypoint<Env> {
   }
 
   // A router deployed before `selectors` existed passes none.
-  match(selector: unknown, delivery: Delivery<unknown>, selectors: unknown[] = []) {
-    return channel(context(this.env)).match(selector, delivery, selectors);
+  match(selector: unknown, delivery: Delivery<unknown>, selectors: unknown[] = [], command?: "pause" | "resume") {
+    return channel(context(this.env)).match(selector, delivery, selectors, command);
   }
 
   job(repo: string, action: JobAction) {

@@ -18,8 +18,8 @@ import { parseInstanceName, SESSION_PATH, type SessionRecord, sessionUrl } from 
 /**
  * `GET /admin/serves`: whether the hub has an outpost for the repo, and the
  * outpost's containers. It answers that the hub doesn't serve the repo
- * unless a role lets the person use `containers:ssh` or `sessions:resume`
- * on it.
+ * unless a role lets the person use `containers:ssh`, `sessions:resume` or
+ * `jobs:pause` on it.
  */
 export type ServesResult = { repo: string; serves: boolean; containers: string[] };
 
@@ -220,7 +220,7 @@ const leaseHolder = async (
   return person instanceof Response ? person : grant;
 };
 
-const CONNECT: AccessPermission[] = ["containers:ssh", "sessions:resume"];
+const CONNECT: AccessPermission[] = ["containers:ssh", "sessions:resume", "jobs:pause"];
 
 /** `GET /admin/serves`. A 502 if the hub has an outpost for the repo, and the platform can't say whether the person has a role. */
 const serves = async (request: Request, url: URL, store: RouterStore) => {

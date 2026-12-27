@@ -45,6 +45,7 @@ export const ACCESS_PERMISSIONS = [
   "deliveries:replay",
   "containers:ssh",
   "sessions:resume",
+  "jobs:pause",
 ] as const;
 export type AccessPermission = (typeof ACCESS_PERMISSIONS)[number];
 

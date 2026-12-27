@@ -40,6 +40,23 @@ test("a job needs an issue selector with labels, a runtime and a run function", 
   assert.deepEqual(jobs!.resource.match.actions, ["labeled"]);
 });
 
+test("a job contributes the events that pause and resume it, from any channel", async () => {
+  const from = github.collaborators();
+  const declare = (events: (channel: github.Channel) => object) => collectOutpost(async () => {
+    const channel = github.Connection.get("gh").channel({ id: "issues" });
+    new Job("resource", {
+      event: channel.issue({ labels: ["resource"], from }), container: new Container("dev", { runtimes: [claude.runtime] }), run, ...events(channel),
+    });
+  });
+  const { jobs } = await declare((channel) => ({
+    pause: channel.issue({ labels: ["paused"], from }),
+    resume: channel.issueComment({ mention: "/resume", from }),
+  }));
+  assert.deepEqual(jobs!.resource.pause, { channel: "issues", event: "issues", match: { labels: ["paused"], from, actions: ["opened", "labeled"] } });
+  assert.deepEqual([jobs!.resource.resume!.event, (jobs!.resource.resume!.match as any).mention], ["issue_comment", "/resume"]);
+  await assert.rejects(declare((channel) => ({ resume: channel.issue({ labels: ["paused"], from }) })), /actions for resume/);
+});
+
 test("a job declared with nodes, as before 0.15, has its nodes' secrets and still checks their runtimes", async () => {
   const { jobs } = await collect((agent) => ({
     requiredChecks: ["ci"],

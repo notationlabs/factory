@@ -36,7 +36,7 @@ GitHub channels expose two selector builders: `gh.issue` for `issues` webhooks a
 
 | Selector | Supported actions |
 | :--- | :--- |
-| `gh.issue(opts)` | Defaults to `"opened"`; supports `"opened"`, `"edited"`, `"reopened"`, and `"labeled"` |
+| `gh.issue(opts)` | Defaults to `"opened"`; supports `"opened"`, `"edited"`, `"reopened"`, `"labeled"`, and `"unlabeled"` |
 | `gh.issueComment(opts)` | Defaults to `"created"`; supports `"created"` and `"edited"` |
 
 Both selectors accept four optional filters alongside the required `from` field:

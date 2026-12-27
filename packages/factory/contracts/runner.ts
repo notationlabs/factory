@@ -63,9 +63,12 @@ export type Compaction = { before?: number; after?: number; note?: string };
 
 /**
  * What a runtime's CLI said at the end of a run. `compaction` is set when
- * the CLI compacted the session because of `compact`.
+ * the CLI compacted the session because of `compact`. `earlier` is set when
+ * the CLI's last turn had no text, so `result` is from a turn before it. It
+ * is a conversation's reply, but not a job's answer, since the last turn may
+ * have changed the answer.
  */
-export type RuntimeOutput = { result?: string; isError?: boolean; sessionId?: string; stats?: RunStats; compaction?: Compaction };
+export type RuntimeOutput = { result?: string; earlier?: boolean; isError?: boolean; sessionId?: string; stats?: RunStats; compaction?: Compaction };
 
 /**
  * How the runner has a CLI compact a session. The runner writes `input` to

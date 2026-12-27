@@ -73,6 +73,12 @@ case "$prompt" in
           echo /scratch.txt >> .gitignore
           git add .gitignore && git commit -qm ignore
         fi ;;
+      *"job fixture stale"*)
+        if ! grep -q "needs a JSON verdict" "${calls}.prompt"; then
+          node -e 'console.log(JSON.stringify({type:"result",result:JSON.stringify({verdict:"approved",summary:"before the tests ended"})}))'
+          echo '{"type":"result","result":""}'
+          exit 0
+        fi ;;
       *"job fixture test"*)
         grep -q '# api' README.md
         test ! -e scratch.txt
@@ -163,6 +169,11 @@ END
     # A process that keeps the output open.
     sleep 30 &
     exit 0 ;;
+  *"never finish the tests"*)
+    echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1"}]}'
+    echo "{\\"type\\":\\"result\\",\\"result\\":\\"Waiting for the tests.\\",\\"session_id\\":\\"$session\\"}"
+    case "$prompt" in *crash*) exit 3 ;; esac
+    sleep 30 ;;
   *"use tmp"*)
     mkdir -p "${tmp}/work"
     echo scratch > "${tmp}/work/notes.txt" ;;
@@ -687,6 +698,11 @@ test("a reviewer chooses from the job's verdicts, corrects its reply, and gets t
   assert.match(prompt.correction, /needs a JSON verdict/);
   assert.equal(prompt.findings, "Look closely.");
   assert.equal(prompt.issue.number, 12);
+});
+
+test("a job's agent is asked again when its last turn has no text, and its earlier verdict isn't used", async () => {
+  const { job } = await jobRun("stale", { verdicts: ["approved", "rejected"] });
+  assert.deepEqual(job, { verdict: "approved", summary: "ready" });
 });
 
 test("the runner refuses a job's run from an older hub before it claims it", async () => {
@@ -1721,6 +1737,14 @@ test("a CLI that works in the background after a result isn't stopped until it f
   const id = "github:acme/api#67";
   await post(run({ id, message: say(id, "work in the background") }, { worktree: { branch: "issue-67" } }));
   assert.equal((await nextReply()).text, "The tests pass.");
+});
+
+test("a CLI that stops while it still works in the background fails the run", async () => {
+  const id = "github:acme/api#68";
+  await post(run({ id, message: say(id, "never finish the tests") }, { worktree: { branch: "issue-68" }, timeoutMs: 1000 }));
+  assert.match((await nextReply()).text, /ran for longer than 1 second, so Factory stopped it: Waiting for the tests\./);
+  await post(run({ id, message: say(id, "never finish the tests, crash") }, { worktree: { branch: "issue-68" } }));
+  assert.match((await nextReply()).text, /exited with code 3: Waiting for the tests\./);
 });
 
 test("stopping a run's agent stops the processes that the agent started too", async () => {

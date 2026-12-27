@@ -61,14 +61,16 @@ const coder = new claude.Agent("coder", {
 
 ## Background work
 
-An agent can run subagents and shell commands in the background. The run continues until they end, and then the agent gets another turn. The reply is the last message that has text. If the last turn fails, the run fails.
+An agent can run subagents and shell commands in the background. The run continues until they end, and then the agent gets another turn. The reply is the last message that has text. If the last turn fails, the run fails. In a job, the last turn must have the verdict, or the runner asks the agent for it again.
+
+A background subagent has to wait for the commands that it starts. If it ends before they do, Claude Code can stop them when the run ends.
 
 These limits apply:
 
 | Background work | Limit |
 | :--- | :--- |
 | Subagents | The container's [`runTimeout`](../core/containers.md#declaring-a-container). Claude Code's own limit is 10 minutes after the agent's last turn, and Factory turns it off with `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` |
-| Shell commands | 10 minutes, or the `timeout` that the agent gives the command, up to 2 hours. To raise the default, set `BASH_DEFAULT_TIMEOUT_MS` above `600000`, which also raises the default for commands in the foreground |
+| Shell commands in the background | 10 minutes, or the `timeout` that the agent gives the command, up to 2 hours. A command that reaches its limit in the foreground moves to the background, and gets a further 10 minutes. To raise the default, set `BASH_DEFAULT_TIMEOUT_MS` above `600000`, which also raises the default for commands in the foreground |
 
 A dev server that the agent leaves running in the background delays the reply until the server reaches its limit. Tell the agent to stop it before it replies.
 

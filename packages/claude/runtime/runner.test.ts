@@ -54,6 +54,7 @@ test("parse returns the last message when a later turn has no text, and counts e
   );
   assert.deepEqual(output, {
     result: "Opened the pull request.",
+    earlier: true,
     isError: undefined,
     sessionId: "s1",
     stats: { version: "2.1.357", turns: 9, costUsd: 0.8 },

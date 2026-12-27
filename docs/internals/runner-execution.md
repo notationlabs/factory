@@ -85,7 +85,9 @@ If the router answers a heartbeat with `lost`, or refuses a reply with 409, the 
 
 The runner starts each command in its own process group. To stop the agent, it sends `SIGTERM` to the group, and `SIGKILL` 10 seconds later. This also stops the processes that the agent started, such as `tsc` or a dev server. The runner stops the agent when the run is lost, when it has run for the container's `runTimeout`, or 30 seconds after the CLI has finished its work (`RESULT_GRACE_MS`). A CLI has finished once it writes a result, unless its runtime has [`finished`](../authoring/runtimes.md#implementing-runtimerunner). Claude Code's runtime does, because Claude Code can write a result and then wait for a background command. When it stops the agent at that limit, the run's error says that the run hit the time limit, not the CLI's exit code. The runner waits for the CLI's output to close, which a process that the agent started, such as a dev server, can keep open.
 
-The final result is the reply if it isn't an error, whatever the CLI's exit code.
+The final result is the reply if it isn't an error, whatever the CLI's exit code. If a conversation's CLI fails or reaches the time limit while `finished` shows that it was still working, the run fails and its error quotes the last result. A job's run fails whenever its CLI fails or reaches the limit.
+
+When Claude Code's last turn has no text, a conversation's reply is the last message before it. The runner asks a job's agent for its verdict again instead, because the background work can change the verdict.
 
 If the CLI writes no result, or an error result, the run fails. The error gives the CLI's exit code, or the signal that stopped it, such as `SIGTERM (exit code 143)`. It then quotes the error result, or else the end of the CLI's stderr. It never quotes stdout, which is the CLI's event stream.
 

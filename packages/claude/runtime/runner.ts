@@ -202,7 +202,13 @@ const claude: RuntimeRunner = {
     // The turn after some background work ends can have no text, and its
     // result is then empty. The reply is the last one that the agent wrote.
     const reply = last.is_error ? last : (results.filter((e) => e.result?.trim()).at(-1) ?? last);
-    return { result: reply.result, isError: reply.is_error, sessionId: last.session_id, stats: stats(events, results) };
+    return {
+      result: reply.result,
+      ...(reply !== last && { earlier: true }),
+      isError: reply.is_error,
+      sessionId: last.session_id,
+      stats: stats(events, results),
+    };
   },
   // Claude Code writes a turn's result while the turn's background commands
   // still run, and starts another turn, with an init event, once they end.

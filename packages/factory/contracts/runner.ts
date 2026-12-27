@@ -63,9 +63,12 @@ export type Compaction = { before?: number; after?: number; note?: string };
 
 /**
  * What a runtime's CLI said at the end of a run. `compaction` is set when
- * the CLI compacted the session because of `compact`.
+ * the CLI compacted the session because of `compact`. `earlier` is set when
+ * the CLI's last turn had no text, so `result` is from a turn before it. It
+ * is a conversation's reply, but not a job's answer, since the last turn may
+ * have changed the answer.
  */
-export type RuntimeOutput = { result?: string; isError?: boolean; sessionId?: string; stats?: RunStats; compaction?: Compaction };
+export type RuntimeOutput = { result?: string; earlier?: boolean; isError?: boolean; sessionId?: string; stats?: RunStats; compaction?: Compaction };
 
 /**
  * How the runner has a CLI compact a session. The runner writes `input` to
@@ -137,11 +140,19 @@ export type RuntimeRunner = {
   interactive?(sessionId: string, agent: Run["agent"], context: InteractiveContext): Interactive | Promise<Interactive>;
   /**
    * Reads the CLI's output, and returns its final result. Returns undefined
-   * if the output has no final result. The runner also calls it with each
-   * line of the output while the CLI runs, and stops the CLI shortly after a
-   * line that it returns a result for.
+   * if the output has no final result. Without `finished`, the runner also
+   * calls it with each line of the output while the CLI runs, and stops the
+   * CLI shortly after a line that it returns a result for.
    */
   parse(stdout: string): RuntimeOutput | undefined;
+  /**
+   * For a CLI that can keep working after it writes a result, such as to wait
+   * for background commands. The runner calls it once for each run. It
+   * returns a function that the runner calls with each line of the output,
+   * and that returns whether the CLI has finished its work as of that line.
+   * The runner stops a CLI that doesn't exit shortly after it has finished.
+   */
+  finished?(): (line: string) => boolean;
   /**
    * Reads one line of the CLI's output while it runs, and returns the text
    * of the agent's message on that line, if it has one. The runner posts

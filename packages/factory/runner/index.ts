@@ -132,7 +132,7 @@ const ACCOUNT_WAIT_MS = 2 * 60 * 60 * 1000;
 
 /**
  * How long the runner waits for an agent's CLI output to close after the CLI
- * writes its final result, before it stops the CLI. A process that the agent
+ * has finished its work, before it stops the CLI. A process that the agent
  * started, such as a dev server, can keep the output open.
  */
 const RESULT_GRACE_MS = Number(process.env.FACTORY_RESULT_GRACE_MS ?? 30 * 1000);
@@ -1219,8 +1219,9 @@ const openCredential = async (
  * session id the CLI reported either way. `progress` gets each message the
  * agent writes while it runs, if the runtime reads them, and `onSession` the
  * session's id. Once `signal` aborts, the runner stops the CLI. It also stops
- * the CLI `RESULT_GRACE_MS` after the CLI writes its final result, and a
- * result that isn't an error is the reply whatever the CLI's exit code.
+ * the CLI `RESULT_GRACE_MS` after the CLI has finished its work, and a
+ * result that isn't an error is the reply whatever the CLI's exit code,
+ * unless the CLI was still working.
  * `env` is added to the CLI's environment. With `compact`, the CLI compacts
  * the session instead of answering `prompt`, and the text says what that did.
  */
@@ -1258,6 +1259,8 @@ const runAgent = async (
   const timeout = run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
   const finished = new AbortController();
   let grace: ReturnType<typeof setTimeout> | undefined;
+  const isFinished = adapter.finished?.() ?? ((line: string) => grace !== undefined || call.parse(line) !== undefined);
+  let working = false;
   const result = await exec(command, commandArgs, {
     cwd,
     env: {
@@ -1274,7 +1277,13 @@ const runAgent = async (
     ...(call.respond && { respond: (line) => call.respond!(line) }),
     signal: AbortSignal.any([signal, finished.signal]),
     onLine: (line) => {
-      if (!grace && call.parse(line)) {
+      const done = isFinished(line);
+      // Without `finished`, a line can't show that the CLI is still working.
+      working = !done && adapter.finished !== undefined;
+      if (!done) {
+        clearTimeout(grace);
+        grace = undefined;
+      } else if (!grace) {
         grace = setTimeout(() => {
           log({ run: run.id, state: "stopping agent", reason: `${adapter.name} didn't exit after its result.` });
           finished.abort();
@@ -1295,7 +1304,9 @@ const runAgent = async (
   clearTimeout(grace);
   const output = call.parse(result.stdout);
   if (run.job && !output && result.code === 0 && !result.timedOut) return { text: "" };
-  if (!output || output.isError || (run.job && (result.timedOut || (result.code !== 0 && !finished.signal.aborted)))) {
+  const failed = result.timedOut || (result.code !== 0 && !finished.signal.aborted);
+  // A CLI that was stopped while it still worked has only an interim result, such as "Waiting for the tests".
+  if (!output || output.isError || (failed && (run.job || working))) {
     // stdout is the CLI's event stream, so only its result or its stderr can say what went wrong.
     const detail = output?.result ?? result.stderr.trim().slice(-4000);
     const what = result.timedOut
@@ -1304,7 +1315,9 @@ const runAgent = async (
     const error = detail ? `${what}: ${detail}` : `${what}.`;
     return { text: "", sessionId: output?.sessionId, stats: output?.stats, error };
   }
-  const text = output.compaction ? compactionText(output.compaction) : (output.result ?? "");
+  // The runner asks a job's agent again when its last turn has no answer.
+  const reply = run.job && output.earlier ? "" : (output.result ?? "");
+  const text = output.compaction ? compactionText(output.compaction) : reply;
   return { text, sessionId: output.sessionId, stats: output.stats };
 };
 

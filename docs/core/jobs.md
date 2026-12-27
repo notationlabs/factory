@@ -161,11 +161,13 @@ Write the repository's name in the workflow. Don't take it from an agent's reply
 The issue says that an agent wrote it, and links to the job's issue and to `pull`. The hub treats `body` as untrusted:
 
 - Mentions don't notify anyone, and references such as `#12` don't link to an issue.
-- HTML shows as text. This includes comments, which people wouldn't see.
+- HTML, Markdown links, images, footnotes, tables and formulas show as text, because they can hide text from people. URLs are still links.
 - Links to GitHub go through `redirect.github.com`, so that the page that they open doesn't show a reference.
 - Code blocks stay as they are.
 
-`createIssue` can't edit an issue, or add labels or assignees. Bots never match `from`, so the new issue doesn't start a trigger or a job, even if a person adds a label to it. A person can still copy its text into an issue of their own, so read it first.
+`createIssue` can't edit an issue, or add labels or assignees. Bots never match `from`, so the new issue doesn't start a trigger or a job, even if a person adds a label to it.
+
+An agent can still read the issue's text if a person copies it into an issue of their own. If the other repository has an outpost, this also happens when a person mentions its agent in a comment on the issue. Read the text first.
 
 If the hub restarts, it looks for the issue before it tries again. If it can't create the issue, the step throws. Catch the error if the issue isn't essential. When a deploy finds that a job can't create issues in one of its `issueRepos`, it goes on with a warning.
 

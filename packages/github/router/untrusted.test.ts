@@ -22,7 +22,7 @@ test("mentions, references and HTML outside of code have no effect", () => {
 test("links still work, but don't refer to the issue that they open", () => {
   for (const [text, safe] of [
     ["https://github.com/acme/api/issues/12#issuecomment-3", "https://redirect.github.com/acme/api/issues/%312#issuecomment-3"],
-    ["[a](https://WWW.GitHub.com/acme/api/pull/12)", "[a](https://redirect.github.com/acme/api/pull/%312)"],
+    ["[a](https://WWW.GitHub.com/acme/api/pull/12)", "&#91;a&#93;(https://redirect.github.com/acme/api/pull/%312)"],
     ["https://github.com./acme/api/commit/abc", "https://redirect.github.com/acme/api/commit/%61bc"],
     ["https://docs.github.com/en/rest", "https://docs.github.com/en/rest"],
     ["https://www.npmjs.com/package/@acme/api?a=1&b=2", "https://www.npmjs.com/package/%40acme/api?a=1&amp;b=2"],
@@ -42,7 +42,31 @@ test("code stays as it is, and nothing in it can end its block", () => {
 
 test("a code span that a table or a link would split isn't code", () => {
   assert.equal(inert("https://a.b/` @alice `"), `https://a.b/&#96; @${Z}alice &#96;`);
-  assert.equal(inert("| ` @alice | ` |"), `| &#96; @${Z}alice | &#96; |`);
+  assert.equal(inert("| ` @alice | ` |"), `&#124; &#96; @${Z}alice &#124; &#96; &#124;`);
+});
+
+test("a link can't take a part of a code span", () => {
+  for (const text of ["[a](`) @alice #1 `", '[a](x "`") @alice #1 `', "x [a](\n`) @alice <b>raw</b> `", "[t][`] @alice #1 `\n\n[`]: `"]) {
+    assert.doesNotMatch(inert(text).replace(/`[^`\n]*`/g, ""), /[[\]]/);
+  }
+});
+
+test("nothing in the text is hidden from people", () => {
+  for (const [text, safe] of [
+    ["[//]: # (hidden)", "&#91;//&#93;: # (hidden)"],
+    ["[^1]: hidden", "&#91;^1&#93;: hidden"],
+    ['![ ](https://a.b "hidden")', '!&#91; &#93;(https://a.b "hidden")'],
+    ["|a|\n|-|\n|b|hidden|", "&#124;a&#124;\n&#124;-&#124;\n&#124;b&#124;hidden&#124;"],
+    ["$\\phantom{hidden}$", `${Z}$${Z}&#92;phantom{hidden}${Z}$${Z}`],
+    ["\u{1BCA0}\u0600\uFE0Fa \u2764\uFE0F\uFE0F", "a \u2764\uFE0F"],
+  ] as const) assert.equal(inert(text), safe);
+});
+
+test("a text that is hard to read doesn't take long", () => {
+  const start = performance.now();
+  for (const text of ["@".repeat(15_000) + " x:" + "`a".repeat(7500), "`a ".repeat(10_000), "https://".repeat(3700), "``` `".repeat(6000),
+    Array.from({ length: 240 }, (_, i) => "`".repeat(i + 1)).join(" "), "x:`".repeat(10_000)]) inertWithin(text, 60_000);
+  assert.ok(performance.now() - start < 5000);
 });
 
 test("a long text is cut without ending an escape or a code block in the middle", () => {

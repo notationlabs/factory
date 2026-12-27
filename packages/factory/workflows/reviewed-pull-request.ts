@@ -138,10 +138,11 @@ const createFollowUp = async (job: JobContext, { repo, title }: FollowUp, pull: 
     return `It created ${url}.`;
   } catch (error) {
     const failure = `Factory could not create the issue in ${repo}. ${error instanceof Error ? error.message : String(error)}`;
-    // In a code block, GitHub doesn't act on what the agent wrote.
-    const fence = "`".repeat(Math.max(2, ...[...notes.matchAll(/`+/g)].map(([run]) => run.length)) + 1);
+    // In a code block, GitHub doesn't act on what the agent wrote. A very long fence could end up in a second comment.
+    const text = notes.replace(/`{20,}/g, "`".repeat(20));
+    const fence = "`".repeat(Math.max(2, ...[...text.matchAll(/`+/g)].map(([run]) => run.length)) + 1);
     try {
-      await job.comment(`These are the builder's notes for ${repo}, where Factory could not create an issue:\n\n${fence}markdown\n${notes}\n${fence}`);
+      await job.comment(`These are the builder's notes for ${repo}, where Factory could not create an issue:\n\n${fence}markdown\n${text}\n${fence}`);
     } catch {
       return `${failure} It could not post the notes here either.`;
     }

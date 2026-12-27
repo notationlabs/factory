@@ -5,10 +5,14 @@
 //
 // The code blocks and code spans that GitHub sees must therefore be the same as the ones found here. So the text is
 // written again with only simple blocks and spans, and anything else that could begin or end one is escaped.
+//
+// Markdown can also hide text from people that an agent would read. Links have titles and unused definitions, tables
+// drop extra cells, and formulas can be transparent. So links, images, footnotes, tables and formulas show as text.
+// A URL is still a link.
 
-/** Control characters, and characters that a person can't see but that an agent reads. Tabs and line feeds stay. */
+/** Control characters, and characters that a person can't see but that an agent reads. Tabs, line feeds and the end of an emoji stay. */
 const INVISIBLE =
-  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0D\uFEFF\uFFA0\uFFF0-\uFFFB]|[\u{E0000}-\u{E0FFF}]/gu;
+  /(?![\t\n]|(?<=\p{Extended_Pictographic})\uFE0F)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
 const visible = (text: string) => text.replace(/\r\n?/g, "\n").replace(INVISIBLE, "");
 
@@ -17,8 +21,10 @@ const BREAK = "&#8203;";
 const escaped = (match: string) => {
   if (match === "&") return "&amp;";
   if (match === "<") return "&lt;";
+  // GitHub finds formulas in the rendered page too, so a dollar sign needs a break on both sides.
+  if (match === "$") return `${BREAK}$${BREAK}`;
   // Backslashes and backticks change how the text after them is read. The tildes could begin a code block.
-  if (/^[\\`~]/.test(match)) return [...match].map((c) => `&#${c.charCodeAt(0)};`).join("");
+  if (/^[\\`~[\]|]/.test(match)) return [...match].map((c) => `&#${c.charCodeAt(0)};`).join("");
   return `${match}${BREAK}`;
 };
 
@@ -31,35 +37,45 @@ const percent = (char: string) => `%${char.charCodeAt(0).toString(16).toUpperCas
 const safeUrl = (url: string) =>
   url
     .replace(/(https?:\/\/)(?:www\.)?github\.com\.?(?=[/:?#]|$)/gi, "$1redirect.github.com")
-    .replaceAll("@", "%40")
+    .replace(/[@$[\]|\\]/g, percent)
     .replace(REFERENCE, (all, before: string, char: string) => before === "#" && !/\d/.test(char) ? all : `${before}${percent(char)}`);
 
 /** Escapes text outside of code. */
 const prose = (text: string) =>
   text
     .split(/(https?:\/\/[^\s<>`]+)/i)
-    .map((part, i) => (i % 2 ? safeUrl(part).replace(/[&\\]|~{3,}|gh-(?=\d)/gi, escaped)
-      : part.replace(/[&<\\`@]|~{3,}|#(?=\d)|gh-(?=\d)|\/(?:issues|pulls?|discussions|commits?)\/(?=\w)/gi, escaped)))
+    .map((part, i) => (i % 2 ? safeUrl(part).replace(/&|~{3,}|gh-(?=\d)/gi, escaped)
+      : part.replace(/[&<\\`@$[\]|]|~{3,}|#(?=\d)|gh-(?=\d)|\/(?:issues|pulls?|discussions|commits?)\/(?=\w)/gi, escaped)))
     .join("");
 
-/** Escapes a line, except for its code spans. */
+/** Escapes a line, except for its code spans. It reads the line once, because a crafted line could make a search from each backtick take minutes. */
 const inline = (line: string) => {
   let result = "";
   let rest = 0;
-  const ticks = [...line.matchAll(/`+/g)];
+  const ticks = [...line.matchAll(/`+/g)].map(({ index, 0: run }) => ({ from: index, to: index + run.length }));
+  /** For each run of backticks, the next run with the same length. */
+  const next: (number | undefined)[] = [];
+  const seen = new Map<number, number>();
+  for (let i = ticks.length - 1; i >= 0; i--) {
+    const { from, to } = ticks[i]!;
+    next[i] = seen.get(to - from);
+    seen.set(to - from, i);
+  }
+  // A URL or an email address goes on until a space, and a backtick is then a part of it.
+  const links = line.matchAll(/(?:[a-z]:|www\.|@)\S*/gi);
+  let link = links.next().value;
   for (let i = 0; i < ticks.length; i++) {
-    const end = ticks.findIndex((run, j) => j > i && run[0].length === ticks[i]![0].length);
-    if (end < 0) continue;
-    const from = ticks[i]!.index;
-    const to = ticks[end]!.index + ticks[end]![0].length;
-    const span = line.slice(from, to);
-    // In a table, a pipe ends the cell even in a code span. Next to a dollar sign, a backtick can belong to a formula.
-    if (span.includes("|") || line[from - 1] === "$" || line[to] === "$") continue;
-    // A link without brackets goes on until a space, and a backtick is then a part of it.
-    if (/(?:[a-z]:|www\.|@)\S*$/i.test(line.slice(rest, from))) continue;
-    result += prose(line.slice(rest, from)) + span;
-    rest = to;
+    const { from } = ticks[i]!;
+    while (link && link.index + link[0].length <= from) link = links.next().value;
+    const end = next[i];
+    if (end === undefined || (link && link.index < from)) continue;
+    const { to } = ticks[end]!;
     i = end;
+    const span = line.slice(from, to);
+    result += prose(line.slice(rest, from));
+    // A table can have a single column without pipes, and a pipe would end its cell even in a code span.
+    result += span.includes("|") ? prose(span) : span;
+    rest = to;
   }
   return result + prose(line.slice(rest));
 };

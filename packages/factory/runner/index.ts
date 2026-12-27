@@ -1727,7 +1727,7 @@ ${notes}` : ""}`;
 /** A problem the agent can correct in the same checkout before handing work to the hub. */
 class JobCorrection extends Error {}
 
-const jobVerdict = (text: string, verdicts: string[]): JobVerdict => {
+const jobVerdict = (text: string, verdicts: string[], needsNotes: boolean): JobVerdict => {
   // Only a complete verdict counts. Never infer approval from an example embedded in prose.
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(text.trim());
   let result: JobVerdict | undefined;
@@ -1737,6 +1737,9 @@ const jobVerdict = (text: string, verdicts: string[]): JobVerdict => {
   if (!result || ![...verdicts, "blocked"].includes(result.verdict) ||
       typeof result.summary !== "string" || !result.summary.trim()) {
     throw new JobCorrection("Your reply needs a JSON verdict and a nonempty summary.");
+  }
+  if (needsNotes && result.verdict !== "blocked" && typeof result.notes !== "string") {
+    throw new JobCorrection('Your reply needs a "notes" string. Leave it empty if you have nothing to note.');
   }
   return { verdict: result.verdict, summary: result.summary, ...(typeof result.notes === "string" && { notes: result.notes }) };
 };
@@ -1863,7 +1866,8 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
         throw new Error("The agent changed the reviewed checkout.");
       }
       try {
-        const decision = jobVerdict(result.text, edit ? ["approved"] : verdicts);
+        // Missing notes don't block the work, so the last attempt can leave them out.
+        const decision = jobVerdict(result.text, edit ? ["approved"] : verdicts, run.job!.notes !== undefined && attempt < 2);
         if (edit && decision.verdict === "approved") report.files = await builderFiles(cwd, base.sha);
         report.job = decision;
       } catch (error) {

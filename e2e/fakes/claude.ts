@@ -8,7 +8,8 @@
 export const fakeClaude = (calls: string) => `#!/bin/sh
 set -e
 n=1
-while [ -e "${calls}.$n.args" ]; do n=$((n + 1)); done
+# Agents can start at the same time, and only one of them can create the directory.
+while ! mkdir "${calls}.$n.lock" 2>/dev/null; do n=$((n + 1)); done
 printf '%s' "$*" > "${calls}.$n.args"
 cat > "${calls}.$n.prompt"
 session="session-$(basename "$PWD")"

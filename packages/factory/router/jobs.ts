@@ -58,6 +58,8 @@ export type JobRequest = {
   container: Pick<OutpostConfig["containers"][string], "files" | "runTimeoutMs">;
 };
 
+const TURN_POLL_MS = 5 * 60_000;
+
 type Attempt = { id: string; since: number; sent?: boolean; building?: boolean; retries: number };
 export type JobWatch = { at: number; claimed?: boolean; end?: Extract<JobSignal, { kind: "finish" | "lost" }> };
 
@@ -78,6 +80,10 @@ export type JobState = JobRequest & {
   merged?: boolean;
   errors: number;
   checkingSince?: number;
+  /** Whether the job is the one that can be reviewed and merged. It keeps its turn until it ends. */
+  turn?: boolean;
+  /** When the queue advances the job again, unless an agent finishes first. */
+  wake?: number;
 };
 
 export const startJob = (request: JobRequest): JobState => ({
@@ -89,6 +95,32 @@ export const startJob = (request: JobRequest): JobState => ({
   baseUpdates: 0,
   errors: 0,
 });
+
+/**
+ * Returns the jobs that the queue can advance. A started job always continues. Others start in the order of the
+ * queue, while fewer jobs run than each of them allows.
+ */
+export const activeJobs = (jobs: JobState[], maxParallel: (job: JobState) => number) => {
+  const started = jobs.filter((job) => !job.outcome && job.base);
+  let running = started.length;
+  let limit = Math.min(...started.map(maxParallel));
+  let full = false;
+  return jobs.filter((job) => {
+    if (job.outcome || job.base) return true;
+    limit = Math.min(limit, maxParallel(job));
+    // A job never overtakes an earlier one that can't start yet.
+    full ||= running >= limit;
+    if (!full) running++;
+    return !full;
+  });
+};
+
+/**
+ * Returns the job whose turn it is to be reviewed and merged. Every merge moves the default branch, so a review of
+ * another job at the same time would have to be repeated.
+ */
+export const jobInTurn = (jobs: JobState[]) =>
+  jobs.find((job) => job.turn && !job.outcome) ?? jobs.find((job) => job.candidate && !job.outcome);
 
 /** The runner claims the attempt before starting the agent. A second handoff can never claim it again. */
 export const signalJob = (watch: JobWatch, event: JobSignal, now: number) => {
@@ -193,7 +225,9 @@ const integrate = (job: JobState, base: Base) => {
   // A busy default branch must not keep the rest of the repository's queue waiting forever.
   if (++job.baseUpdates > 10) return stop(job, "The default branch kept moving after ten updates.");
   job.base = base;
-  rebuild(job, "The base moved. Integrate the new base and resolve any conflicts.", `The default branch moved to ${base.sha}. Factory will repeat the review.`);
+  const reviewed = job.workflow.nodes.some(({ id, needs }) => needs.length && job.results[id]);
+  const next = reviewed ? "Factory will repeat the review." : "The builder will integrate it before the review.";
+  rebuild(job, "The base moved. Integrate the new base and resolve any conflicts.", `The default branch moved to ${base.sha}. ${next}`);
 };
 
 /** Keeps long verdicts usable in later prompts and GitHub comments. */
@@ -237,9 +271,10 @@ const accept = (job: JobState, node: JobNode, report: RunReport, now: number) =>
 /**
  * Advances a saved job by a checkpoint. The queue saves new attempt IDs before dispatch
  * and the builder's changes before publication. Only the queue alarm advances the graph.
+ * Without the `turn`, a job stops after it has published the first build.
  */
 export const advanceJob = async (
-  job: JobState, watches: Map<string, JobWatch>, store: RouterStore, now = Date.now(),
+  job: JobState, watches: Map<string, JobWatch>, store: RouterStore, now = Date.now(), turn = true,
 ): Promise<number | "done"> => {
   const { repo, workflow, connection, issue, branch, base, candidate } = job;
   const binding = store.config.connections?.[connection]?.channel;
@@ -300,6 +335,21 @@ export const advanceJob = async (
     } else throw new Error("The hub couldn't publish the changes.");
     delete job.publication;
     return now;
+  }
+  if (candidate && !job.turn) {
+    // The queue advances the job as soon as it's its turn. Until then, only check that it's still configured.
+    if (!turn) return now + TURN_POLL_MS;
+    // Jobs from before turns existed can already have a review running, or findings to repair.
+    if (!Object.keys(job.attempts).length && !job.findings) {
+      const latest = await act({ kind: "base" });
+      if (latest.kind !== "base") throw new Error("The hub couldn't read the default branch.");
+      if (latest.base.sha !== base.sha || latest.base.branch !== base.branch) {
+        integrate(job, latest.base);
+        job.turn = true;
+        return now;
+      }
+    }
+    job.turn = true;
   }
   const nodes = workflow.nodes;
   let wake = Infinity;

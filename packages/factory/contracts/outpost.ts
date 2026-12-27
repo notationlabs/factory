@@ -68,10 +68,15 @@ export type JobNode = {
   check?: string;
 };
 
+/** The highest `maxParallel` of a job. */
+export const MAX_PARALLEL_JOBS = 10;
+
 export type JobEntry = Pick<TriggerEntry, "channel" | "event" | "container"> & {
   match: { labels: string[]; from: unknown; actions: string[] };
   nodes: JobNode[];
   requiredChecks: string[];
+  /** How many jobs the repository can run while this one is among them. Defaults to 1. */
+  maxParallel?: number;
 };
 
 /** An outpost's config, keyed by each resource's id. */

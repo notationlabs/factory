@@ -41,11 +41,35 @@ new Job("feature", {
 
 Open an issue with the `build` label or add it later. Factory checks the issue author against `from`. When someone adds a label, they must also match `from`. With multiple labels, the issue must have all of them and the added label must be among them. To listen only for added labels, set `actions: ["labeled"]`.
 
-Declare another job with a different name and label for another workflow. The hub processes jobs in order for each repository. Ordinary triggers still run independently.
+Declare another job with a different name and label for another workflow. By default the hub finishes a job before it starts the next one in the same repository. Ordinary triggers still run independently.
 
 If a job stops, fix the cause and reapply the label. For jobs that listen for `labeled`, this starts a fresh job with the current issue text and workflow. If the previous job opened a pull request, Factory leaves it as it is and uses a separate branch for the new job. Replaying a webhook cannot start another job. The hub also ignores labels while the same job is queued or running on the issue, and after it merges.
 
 The hub saves the workflow, agent settings and startup file mappings when it queues a job. Edits apply to new jobs. The runner reads the files themselves from the base commit for the current round. Removing the job, its container or access to required secrets stops the job.
+
+## Build several issues at once
+
+Set `maxParallel` to let several issues be in progress at the same time, from 1 to 10. Their builders run in parallel. Reviews, tests and merges still happen one job at a time.
+
+```ts
+new Job("feature", {
+  // …
+  maxParallel: 3,
+});
+```
+
+1. The hub starts jobs in the order of their issues, up to the limit. Jobs that are being reviewed or waiting for their turn count towards it. Each builder starts from the default branch as it is at that moment.
+2. When a builder finishes, the hub opens the pull request. The job then waits for its turn.
+3. If the default branch moved while the job was building or waiting, Factory updates the pull request first. It starts the builder agent again in a checkout with the new default branch merged in. The agent resolves any conflicts and commits, and Factory publishes the result.
+4. The job is reviewed, tested, repaired if necessary, and merged. The next job's turn starts when this one merges or stops.
+
+Factory does all of this for you. Your workflow and prompts don't need a step for it.
+
+This saves time when the builds take longer than the reviews. If the issues change the same files, the builders spend more time on resolving conflicts.
+
+The limit applies to all jobs in the repository. If they set different limits, the hub uses the lowest limit among the running jobs and the next one. A job without `maxParallel` never builds alongside another. Changes to `maxParallel` also apply to jobs that are already queued.
+
+Every running agent needs an instance of the job's container. An agent waits if [`maxInstances`](./containers.md) are in use. Codex agents that share an account also [wait for each other](../reference/codex.md). Builders can run your tests at the same time, so give anything that they create outside the container a unique name.
 
 ## Review and repair
 

@@ -6,7 +6,7 @@ import { collectOutpost } from "../deployer/collect.ts";
 import { Container } from "./container.ts";
 import { Job, type JobOptions } from "./job.ts";
 
-const collect = (workflow: (node: Parameters<JobOptions["workflow"]>[0], agent: claude.Agent) => ReturnType<JobOptions["workflow"]>, labels = ["resource"], actions?: ("opened" | "labeled" | "edited")[]) =>
+const collect = (workflow: (node: Parameters<JobOptions["workflow"]>[0], agent: claude.Agent) => ReturnType<JobOptions["workflow"]>, labels = ["resource"], actions?: ("opened" | "labeled" | "edited")[], maxParallel?: number) =>
   collectOutpost(async () => {
     const channel = github.Connection.get("gh").channel({ id: "issues" });
     const agent = new claude.Agent("coder", { model: "claude-opus-5-5" });
@@ -14,6 +14,7 @@ const collect = (workflow: (node: Parameters<JobOptions["workflow"]>[0], agent: 
       event: channel.issue({ labels, actions, from: github.collaborators() }),
       container: new Container("dev", { runtimes: [claude.runtime] }),
       workflow: (node) => workflow(node, agent),
+      maxParallel,
     });
   });
 
@@ -47,4 +48,12 @@ test("a job respects an explicit label action and rejects edits", async () => {
   const { jobs } = await collect((node, agent) => node("sign", [node("build", { agent })], { agent }), ["resource"], ["labeled"]);
   assert.deepEqual(jobs?.resource.match.actions, ["labeled"]);
   await assert.rejects(collect((node, agent) => node("build", { agent }), ["resource"], ["edited"]), /only opened and labeled/);
+});
+
+test("a job runs one issue at a time unless it sets a valid limit", async () => {
+  const limited = (maxParallel?: number) =>
+    collect((node, agent) => node("sign", [node("build", { agent })], { agent }), undefined, undefined, maxParallel);
+  assert.equal((await limited()).jobs?.resource.maxParallel, undefined);
+  assert.equal((await limited(3)).jobs?.resource.maxParallel, 3);
+  for (const invalid of [0, 1.5, 11]) await assert.rejects(limited(invalid), /maxParallel from 1 to 10/);
 });

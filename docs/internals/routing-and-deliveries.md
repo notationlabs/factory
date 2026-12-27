@@ -78,7 +78,7 @@ The queue keeps each pause under its own key, and not on the jobs, so a pause al
 
 GitHub can deliver events in any order. The queue ignores a pause or resume event that is older than the last one for the same key, or than the last `factory jobs resume` for the issue. If a pause and a resume have the same time, the pause wins.
 
-The event of another label can also arrive before the one of the pause label. So for a label that is added in the first ten seconds of an issue that has the pause label, the router asks GitHub who added the pause label, and checks that person against `from`.
+The event of another label can also arrive before the one of the pause label. So for a label that is added in the first ten seconds of an issue that has the pause label, the router asks GitHub who added the pause label and when, and checks that person against `from`. The time of that pause is when its label was added, so another label can't repeat a pause that a person has ended.
 
 A job is paused while any of its four keys exists. Only the alarm writes the jobs, so the queue also keeps a record of each queued job's pauses, at `job-pauses/<number>`. It writes this record in the same transaction as the keys, with the times when a pause began and ended. The next alarm applies the record to the job, so a crash or a quick resume can't lose a pause.
 

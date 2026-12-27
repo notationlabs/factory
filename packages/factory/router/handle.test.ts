@@ -2038,6 +2038,19 @@ test("an event that asks for both only pauses the job", async () => {
   assert.deepEqual(asked, [["acme/api", { paused: true, job: "change", delivery: "d1", issue: 7 }]]);
 });
 
+test("an event that resumes a job counts over a pause that happened before it", async () => {
+  const both = { channel: "issues", event: "issues", match: { pick: true } };
+  for (const [pausedAt, paused, at] of [[1000, false, 2000], [2000, true, 2000]] as const) {
+    const channel = {
+      ...accepted({ event: "issues", at: 2000, payload: { action: "labeled", issue: { number: 7 } } }),
+      match: async (_selector: unknown, _delivery: unknown, _selectors: unknown[], command?: string) => ({ result: "allowed" as const, ...(command === "pause" && { at: pausedAt }) }),
+    };
+    const { s, asked } = jobsStore(channel, { pause: both, resume: both });
+    await deliverTo(s, "github/main");
+    assert.deepEqual(asked, [["acme/api", { paused, job: "change", delivery: "d1", at, issue: 7 }]]);
+  }
+});
+
 test("a job is paused before the hub reads its workflow, so that a resume in the meantime counts", async () => {
   const event = { channel: "issues", event: "issues", match: { pick: true, labels: ["build"], from: {}, actions: ["opened"] } };
   const issue = { number: 7, title: "Test", body: "" };

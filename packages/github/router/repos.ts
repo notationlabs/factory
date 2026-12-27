@@ -389,14 +389,28 @@ export const issuePost = async (auth: AppAuth, repo: string, issue: number) => {
   return (await (await ok(await github("GET", path, token), `GET ${path}`)).json()) as Omit<IssueComment, "id">;
 };
 
-/** Who added the last of `labels` to a new issue. An issue that isn't new can have more events than this reads. */
-export const labelledBy = async (auth: AppAuth, repo: string, issue: number, labels: string[]) => {
+/**
+ * Who completed `labels` on a new issue, and when, as of `before`. An issue that isn't new can have more events than this
+ * reads. GitHub can list an event a moment after it sends its webhook, so this asks a few times, and throws if it stays away.
+ */
+export const labelledBy = async (auth: AppAuth, repo: string, issue: number, labels: string[], before: number) => {
   const token = await repoToken(auth, repo, { issues: "read" });
   const path = `/repos/${repo}/issues/${issue}/events?per_page=100`;
-  type LabelEvent = { event: string; label?: { name: string }; actor?: IssueComment["user"] };
-  const events = (await (await ok(await github("GET", path, token), `GET ${path}`)).json()) as LabelEvent[];
+  type LabelEvent = { event: string; created_at: string; label?: { name: string }; actor?: IssueComment["user"] };
   const names = labels.map((label) => label.toLowerCase());
-  return events.filter(({ event, label }) => event === "labeled" && names.includes(label?.name.toLowerCase() ?? "")).at(-1)?.actor;
+  for (let attempt = 1; ; attempt++) {
+    const events = (await (await ok(await github("GET", path, token), `GET ${path}`)).json()) as LabelEvent[];
+    const added = names.map((name) => {
+      const all = events.filter(({ event, label }) => event === "labeled" && label?.name.toLowerCase() === name);
+      return all.filter(({ created_at }) => Date.parse(created_at) <= before).at(-1) ?? all[0];
+    });
+    if (added.every((event) => event !== undefined)) {
+      const { actor, created_at } = added.reduce((a, b) => Date.parse(b.created_at) > Date.parse(a.created_at) ? b : a);
+      return { user: actor, at: Date.parse(created_at) };
+    }
+    if (attempt === 3) throw new Error(`GitHub doesn't list who added the labels of ${repo}#${issue}.`);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
 };
 
 // GitHub uses /issues for both kinds of comment but checks pull_requests

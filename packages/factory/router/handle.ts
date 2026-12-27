@@ -320,16 +320,22 @@ const switchJobs = async (
   const { issue } = (delivery.payload ?? {}) as { issue?: { number: number; pull_request?: unknown } };
   // An event on a pull request isn't for an issue, and must not pause the job for all issues.
   if (provider === "github" && (!issue || issue.pull_request)) return names;
-  const commanded = async (command: "pause" | "resume", selector: EventEntry | undefined) =>
-    selector !== undefined && listens(outpost, selector, provider, name, delivery) &&
-    (await channel.match(selector.match, delivery, [], command))?.result === "allowed";
+  /** Whether the event asks for `command`, and when that happened, if the platform says so. */
+  const commanded = async (command: "pause" | "resume", selector: EventEntry | undefined) => {
+    if (!selector || !listens(outpost, selector, provider, name, delivery)) return undefined;
+    const match = await channel.match(selector.match, delivery, [], command);
+    return match?.result === "allowed" ? { at: match.at ?? delivery.at } : undefined;
+  };
   for (const [id, job] of Object.entries(outpost.jobs ?? {})) {
-    const paused = await commanded("pause", job.pause);
-    // If an event asks for both, the job is only paused. A resume before it could let a step start.
-    if (!paused && !(await commanded("resume", job.resume))) continue;
+    const pause = await commanded("pause", job.pause);
+    const resume = await commanded("resume", job.resume);
+    if (!pause && !resume) continue;
+    // If an event asks for both, only the later one counts, or the pause. A resume before the pause could let a step start.
+    const paused = pause !== undefined && !(resume && (pause.at ?? 0) < (resume.at ?? 0));
+    const { at } = (paused ? pause : resume)!;
     if (!store.jobs) throw new Error("The hub has no job queue.");
     const jobs = await store.jobs.pause(delivery.repo, {
-      paused, job: id, delivery: delivery.id, ...(delivery.at !== undefined && { at: delivery.at }), ...(provider === "github" && { issue: issue!.number }),
+      paused, job: id, delivery: delivery.id, ...(at !== undefined && { at }), ...(provider === "github" && { issue: issue!.number }),
     });
     if (jobs) (names[paused ? "paused" : "resumed"] ??= []).push(id);
   }

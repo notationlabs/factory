@@ -227,7 +227,7 @@ export class FakeGithub {
       ["GET issues/(\\d+)", (number = "") => json(this.issue(repo, Number(number)))],
       ["GET issues/(\\d+)/events", (number = "") => {
         const { labels, user } = this.issue(repo, Number(number));
-        return json(labels.map((label) => ({ event: "labeled", label, actor: user })));
+        return json(labels.map((label) => ({ event: "labeled", created_at: "2026-01-01T00:00:00Z", label, actor: user })));
       }],
       ["GET issues/(\\d+)/comments", (number = "") => json(this.issue(repo, Number(number)).comments)],
       ["POST issues/(\\d+)/comments", (number = "") => {

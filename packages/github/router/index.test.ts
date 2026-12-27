@@ -680,18 +680,26 @@ test("another label on a new issue pauses its job only if an allowed person adde
     return { ...payload, issue: { ...payload.issue, user: { login: "bob" }, ...dates } };
   };
   const asks = async (seconds: number, command: "pause" | "resume" = "pause") => keyed.match(pause, await accepted("issues", labelled(seconds)), [], command);
-  const by = (login: string) => [
-    { event: "labeled", label: { name: "Paused" }, actor: { login } },
-    { event: "labeled", label: { name: "build" }, actor: { login: "bob" } },
-  ];
+  const time = (seconds: number) => Date.UTC(2026, 0, 1, 0, 0, seconds);
+  const event = (event: string, name: string, login: string, seconds: number) => ({ event, label: { name }, actor: { login }, created_at: new Date(time(seconds)).toISOString() });
+  const by = (login: string) => [event("labeled", "Paused", login, 1), event("labeled", "build", "bob", 2)];
   const roles = { bob: "write", eve: "triage" };
   await withGithub({ roles, events: by("bob") }, async () => {
-    assert.deepEqual(await asks(1), { result: "allowed" });
-    assert.equal(await asks(1, "resume"), undefined);
+    assert.deepEqual(await asks(2), { result: "allowed", at: time(1) });
+    assert.deepEqual(await asks(8), { result: "allowed", at: time(1) }, "a later label doesn't make the pause newer");
+    assert.equal(await asks(2, "resume"), undefined);
     assert.equal(await asks(60), undefined, "the event of the pause label has arrived by now");
   });
-  await withGithub({ roles, events: by("eve") }, async () => assert.deepEqual(await asks(1), { result: "denied" }));
-  await withGithub({ roles, events: [] }, async () => assert.equal(await asks(1), undefined));
+  await withGithub({ roles, events: by("eve") }, async () => assert.deepEqual(await asks(2), { result: "denied", at: time(1) }));
+  // Someone else removed the label and added it again before the first webhook arrived.
+  const later = [...by("bob"), event("unlabeled", "paused", "eve", 3), event("labeled", "paused", "eve", 4)];
+  await withGithub({ roles, events: later }, async () => assert.deepEqual(await asks(2), { result: "allowed", at: time(1) }));
+  const events: object[] = [];
+  await withGithub({ roles, events }, async () => {
+    setTimeout(() => events.push(...by("bob")), 100);
+    assert.deepEqual(await asks(2), { result: "allowed", at: time(1) }, "GitHub lists the event late");
+  });
+  await withGithub({ roles, events: [] }, async () => assert.rejects(asks(2), /doesn't list who added the labels/));
 });
 
 test("a comment happened when it was written or edited, and not when its issue last changed", async () => {

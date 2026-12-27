@@ -119,6 +119,8 @@ export type Operator = { login: string; id: string };
  */
 export type RoleMatch = { all: boolean; repos: string[] };
 
+type Match = AuthorCheck & { at?: number };
+
 interface ChannelBase<E> {
   /** Checks the delivery's signature and parses it. */
   receive(request: Request): Promise<Received<E>>;
@@ -132,14 +134,15 @@ interface ChannelBase<E> {
    * pause or resume. Its text isn't given to an agent, so only the person
    * who acted needs to match `from`, and not the author of the post that
    * they acted on. With `pause`, a new post counts as adding the labels
-   * that it has.
+   * that it has. If they were added before the event, the result has the
+   * time in `at`.
    */
   match(
     selector: unknown,
     delivery: Delivery<E>,
     selectors: unknown[],
     command?: "pause" | "resume",
-  ): AuthorCheck | undefined | Promise<AuthorCheck | undefined>;
+  ): Match | undefined | Promise<Match | undefined>;
   /** Publishes and merges a job candidate or reads its checks. */
   job?(repo: string, action: JobAction): Promise<JobResponse>;
   /** Sets up the platform side of the connection, such as a webhook, to deliver to `url`. Throws if it fails. */

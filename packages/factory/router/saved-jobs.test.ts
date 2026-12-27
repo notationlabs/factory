@@ -120,6 +120,28 @@ test("the builder gets the findings that 0.14.1 saved, and the repairs before th
   assert.match(hub.outcome()!, /The repair limit was reached/);
 });
 
+test("the saved findings stay complete when another reviewer than the first wrote them", async () => {
+  const state = checkpoints("repaired").find(({ job }) => job.repairs === 2 && job.attempts.build && !job.attempts.build.sent)!;
+  const reviewer = state.job.workflow.nodes[1].id;
+  state.job.findings = `sign: The ${reviewer}: column is missing.`;
+  const hub = upgraded(state, state);
+  await hub.settle();
+  const { findings } = hub.runs.find(({ job }) => job!.edit)!.job!.context!;
+  assert.ok((findings as string).includes(state.job.findings), findings as string);
+});
+
+test("a build that fails after the upgrade doesn't post results for the earlier rounds", async () => {
+  const state = checkpoints("repaired").find(({ job }) => job.repairs === 2 && job.attempts.build && !job.attempts.build.sent)!;
+  const hub = upgraded(state, state);
+  const earlier = hub.comments.size;
+  hub.work = () => ({ verdict: "blocked", summary: "I can't fix it." });
+  await hub.settle();
+  const posted = [...hub.comments.values()].slice(earlier).filter(({ issue }) => issue === state.job.candidate!.pull);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0].text, /I can't fix it/);
+  assert.doesNotMatch(posted[0].text, /####|An earlier/);
+});
+
 test("failed tests and invalid results of an old runner's check don't approve the commit", async () => {
   const state = checkpoints("merged").find(({ job, watches }) =>
     job.attempts.test && watches.some(([id, watch]) => id === job.attempts.test.id && watch.claimed && !watch.end))!;

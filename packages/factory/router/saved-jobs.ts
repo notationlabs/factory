@@ -165,7 +165,8 @@ export const answerFromOld = (job: JobState, step: JobStep): { outcome: unknown 
         const verdict = old.rejected ? "approved" : "fix";
         old.rejected = true;
         // The workflow adds the agent's name again.
-        const summary = verdict === "fix" ? old.findings.replace(`${id}: `, "") || "An earlier review." : "An earlier review.";
+        const findings = old.findings.startsWith(`${id}: `) ? old.findings.slice(id.length + 2) : old.findings;
+        const summary = verdict === "fix" && findings || "An earlier review.";
         return { outcome: { verdict, summary, commit: candidate!.head } };
       }
       if (!results[id]) return adopt(id);

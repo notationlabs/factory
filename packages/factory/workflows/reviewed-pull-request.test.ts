@@ -109,6 +109,21 @@ test("a moved default branch is integrated and reviewed again without using up a
   assert.match(busy.outcome()!, /The default branch kept moving after ten updates/);
 });
 
+test("a renamed default branch stops the job, also while CI is pending", async () => {
+  let renamed = false;
+  const hub = await run((hub) => {
+    hub.answer = ({ kind }) => {
+      if (kind === "checks") {
+        renamed = true;
+        return { kind, pending: ["ci"], failed: [] };
+      }
+      return kind === "base" && renamed ? { kind, base: { branch: "trunk", sha: hub.main.at(-1)! } } : undefined;
+    };
+  });
+  assert.match(hub.outcome()!, /The default branch changed\./);
+  assert.equal(hub.names().filter((name) => name === "review").length, 1);
+});
+
 test("a blocked agent stops the job, and its reason is on the pull request and the issue", async () => {
   const hub = await run((hub) => { hub.work = once("review", { verdict: "blocked", summary: "No permission." }); });
   assert.match(hub.outcome()!, /stopped on #100\. review was blocked on run .+\. No permission\./);

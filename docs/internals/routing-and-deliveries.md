@@ -101,7 +101,7 @@ Cloudflare doesn't replace all of the hub's code at the same moment. For some mi
 
 An agent or command step has an attempt ID, which the queue saves before dispatch. The runner claims the ID through `/heartbeat` before starting. The queue accepts a single claim. Heartbeats and final reports go into separate records so that an alarm waiting for a remote call cannot overwrite them. Job replies to `/relay` update the queue without posting progress to the issue. A lost attempt gets a new ID, up to three times.
 
-The deployer posts these runs to the outpost Worker's `/jobs` path. A Worker from before version 0.15 doesn't have it, so the hub waits for up to three hours until the deploy after its own upgrade has replaced the Worker. The result of an earlier build doesn't end the wait, since the old Worker worked in spite of it.
+The deployer posts these runs to the outpost Worker's `/jobs` path. A Worker from before version 0.15 doesn't have it, so the hub waits for up to three hours until the deploy after its own upgrade has replaced the Worker. The result of an earlier build doesn't end the wait, since the old Worker worked in spite of it. This also applies to a failed deploy that is older than the run, so each queued job can wait for three hours until the outpost is deployed again.
 
 ### Alarm and locks
 

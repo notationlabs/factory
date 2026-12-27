@@ -126,12 +126,15 @@ const ship = async (job: JobContext, nodes: WorkflowNode[], requiredChecks: stri
   let missedReport = false;
 
   const build = async () => {
+    // The last round's results are already on the pull request. If this build fails, they must not be posted again.
+    results = {};
+    checks = undefined;
     const change = await job.edit(builder.agent, {
       name: builder.id, at: pull ?? base, base, secrets: builder.secrets, context: { task: TASK, findings, results: {} },
     });
     pull = await job.publish(change);
     results = { [builder.id]: { verdict: "approved", summary: change.summary, commit: pull.head } };
-    findings = checks = undefined;
+    findings = undefined;
   };
 
   /** Posts the round's results on the pull request. A locked pull request must not stop the job. */
@@ -193,7 +196,7 @@ const ship = async (job: JobContext, nodes: WorkflowNode[], requiredChecks: stri
   const land = async () => {
     for (;;) {
       const latest = await job.base();
-      if (latest.sha !== base.sha) {
+      if (latest.sha !== base.sha || latest.branch !== base.branch) {
         await update(latest);
         continue;
       }

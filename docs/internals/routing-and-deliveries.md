@@ -74,13 +74,20 @@ The queue keeps each pause under its own key, and not on the jobs, so a pause al
 | `paused/repo/*` | `factory jobs pause` |
 | `paused/repo/<job>` | An event without an issue |
 | `paused/issue/<number>/*` | `factory jobs pause --issue` |
-| `paused/issue/<number>/<job>` | An event on the issue, or an issue that had the pause label when its job was queued |
+| `paused/issue/<number>/<job>` | An event on the issue. An issue that is opened with the pause label counts as such an event |
 
-A job is paused while any of its four keys exists. The next alarm marks the job with the time of the pause. If the job hasn't started any work, the alarm also deletes its steps and attempts, which releases its locks. The queue refuses a claim from a runner whose attempt it deleted.
+A job is paused while any of its four keys exists. Only the alarm writes the jobs, so the queue also keeps a record of each queued job's pauses, at `job-pauses/<number>`. It writes this record in the same transaction as the keys, with the times when a pause began and ended. The next alarm applies the record to the job, so a crash or a quick resume can't lose a pause.
 
-The alarm reads the keys again just before each step, and before it hands a run to the container. A step that has passed this check finishes. For a paused job, the alarm only saves what runners report. If no job has anything else to do, the queue sets no alarm.
+When the alarm applies a pause:
 
-On resume, each open step gets the paused time added to its time limit. A job without work gets a new snapshot from the deployer.
+- A job that hasn't started any work loses its steps and attempts, which releases its locks. It keeps its place in line for each lock. When it's resumed, the deployer makes a new snapshot of the config for it.
+- Any other job keeps its steps. A run that no runner has claimed gets a new attempt ID, without using up a retry.
+
+The queue refuses a runner's claim while the job is paused, and for an attempt ID that the job no longer has. So a runner that waited for a container never starts its agent during a pause.
+
+The alarm checks for a pause again just before each step, and before it hands a run to the container. A step that has passed this check finishes. For a paused job, the alarm only saves what runners report. If no job has anything else to do, the queue sets no alarm.
+
+On resume, each open step gets the paused time added to its time limit.
 
 ### Replay
 

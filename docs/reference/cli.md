@@ -151,7 +151,7 @@ factory jobs pause [--repo <owner/name>] [--issue <number>] [--hub <url>]
 factory jobs resume [--repo <owner/name>] [--issue <number>] [--hub <url>]
 ```
 
-[Pause or resume](../core/jobs.md#pause-and-resume-jobs) the jobs of an issue, or of the whole repository without `--issue`. `pause` lists the queued jobs that it applies to, the agents that are still running, and the locks that each job keeps. `resume` says which jobs are still paused, because the issue or the repository is paused too.
+[Pause or resume](../core/jobs.md#pause-and-resume-jobs) the jobs of an issue, or of the whole repository without `--issue`. `pause` lists the queued jobs that it applies to, the agents that are still running, and the locks that each job keeps. `resume` says which jobs are still paused, because the issue or the repository is paused too. If the repository no longer has an outpost, pass `--hub` to resume its jobs, which ends them.
 
 Needs `jobs:pause` on the repository. The commands find the hub as [the container commands do](#factory-container-hub-discovery).
 

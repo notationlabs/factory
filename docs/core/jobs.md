@@ -162,7 +162,8 @@ Without `--issue`, the commands apply to the whole repository. They need a role 
 
 While a job is paused:
 
-- An agent or command that is already running finishes, and the hub saves its result. A merge or another step that has already begun finishes too.
+- An agent or command that is already running finishes, and the hub saves its result. One that still waits for a container doesn't start, and the hub sends it again when you resume the job.
+- A merge or another step that the hub has already begun finishes too.
 - No other step starts.
 - Time limits stop, such as the two hours for `checks`.
 - New issues with the job's label join the queue and wait.
@@ -183,7 +184,7 @@ new Job("feature", {
 });
 ```
 
-An issue that you open with both labels starts paused. To use comments, pass `issues.issueComment({ mention: "/pause", from: maintainer })`. Only the person who adds the label or writes the comment has to match `from`, and not the author of the issue.
+An issue that you open with both labels starts paused. To use comments, pass `issues.issueComment({ mention: "/pause", from: maintainer })`. Only the person who adds the label or writes the comment has to match `from`, and not the author of the issue. If an event matches both `pause` and `resume`, the job is paused.
 
 An event on an issue applies to this job on that issue. Factory ignores events on pull requests. An event without an issue, such as a message in a chat channel, applies to this job on all issues of the repository.
 

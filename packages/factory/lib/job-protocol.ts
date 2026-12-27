@@ -3,7 +3,7 @@ import type { JobIssue } from "../contracts/job.ts";
 // What the hub's job queue and the isolate that runs a workflow send each other. A running job keeps the program that it
 // started with, so a later version of the hub must still understand these messages. Only add to them.
 
-type AgentArgs = { agent: string; name: string; at: number; context?: Record<string, unknown>; secrets?: string[] };
+type AgentArgs = { agent: string; name: string; at: number; context?: Record<string, unknown>; secrets?: string[]; notes?: string };
 
 /** The arguments of each kind of step. A number refers to the step that made a value. */
 export type StepArgs = {
@@ -15,6 +15,7 @@ export type StepArgs = {
   checks: { pull: number; names: string[] };
   merge: { pull: number; approvals: number[] };
   comment: { text: string; on?: number };
+  issue: { repo: string; title: string; body: string; /** The pull request that the issue links to. */ on?: number };
   lock: { name: string; limit: number };
   unlock: { lock: number };
 };

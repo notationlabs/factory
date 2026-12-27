@@ -1,6 +1,7 @@
 import type { Selector } from "../contracts/channel.ts";
 import type { Workflow } from "../contracts/job.ts";
 import type { JobEntry } from "../contracts/outpost.ts";
+import { isRepoName } from "../lib/repos.ts";
 import { declareNodes, type PullRequestOptions, runNodes } from "../workflows/reviewed-pull-request.ts";
 import type { Container } from "./container.ts";
 import { OutpostGroup } from "./outpost.ts";
@@ -21,12 +22,17 @@ type BaseOptions = {
 export type JobOptions = BaseOptions & {
   /** Names of the outpost secrets that the workflow's steps can ask for. */
   secrets?: string[];
+  /**
+   * The repos, as `owner/name`, that the workflow can create issues in with `createIssue`. The `issueRepos` of the hub's
+   * code host must allow them too.
+   */
+  issueRepos?: string[];
   /** What the job does. The hub calls it, and performs the steps that it asks for. */
   run: Workflow;
 };
 
 /** @deprecated Pass `workflow` and `requiredChecks` to `reviewedPullRequest`, and its result to the job as `run`. */
-export type NodeJobOptions = BaseOptions & Omit<PullRequestOptions, "maxParallel">;
+export type NodeJobOptions = BaseOptions & Omit<PullRequestOptions, "maxParallel" | "followUp">;
 
 /** Runs a workflow for each labelled GitHub issue. */
 export class Job extends OutpostGroup {
@@ -47,6 +53,7 @@ export class Job extends OutpostGroup {
     if (!container.runtimes.length) throw new Error(`Job ${id} needs a container with a runtime`);
     let run: Workflow;
     let secrets: string[];
+    let issueRepos: string[] = [];
     let old: Pick<JobEntry, "nodes" | "requiredChecks"> | undefined;
     if ("workflow" in options) {
       const nodes = declareNodes(options.workflow);
@@ -62,10 +69,12 @@ export class Job extends OutpostGroup {
         requiredChecks: options.requiredChecks ?? [],
       };
     } else {
-      ({ run, secrets = [] } = options);
+      ({ run, secrets = [], issueRepos = [] } = options);
       if (typeof run !== "function") throw new Error(`Job ${id} needs a run function`);
     }
     if (secrets.some((secret) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(secret))) throw new Error(`Job ${id} has an invalid secret name`);
+    const invalid = issueRepos.find((repo) => !isRepoName(repo));
+    if (invalid !== undefined) throw new Error(`Job ${id} needs issueRepos as owner/name, and not ${invalid}`);
     const { pause, resume } = options;
     // The default of an issue selector is `opened`, which can't be meant for an issue that is paused.
     if (resume?.event === "issues" && String((resume.match as { actions?: string[] }).actions) === "opened") {
@@ -80,6 +89,7 @@ export class Job extends OutpostGroup {
           match: { ...match, labels: match.labels, from: match.from, actions: event.jobActions },
           container: container.id,
           secrets,
+          ...(issueRepos.length && { issueRepos }),
           ...(pause && {
             pause: {
               channel: pause.channel.id, event: pause.event,

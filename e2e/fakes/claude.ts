@@ -45,7 +45,7 @@ if echo "$*" | grep -q "unattended job"; then
     verdict=fix
     summary="missing detail"
   fi
-  node -e 'console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,result:JSON.stringify({verdict:process.argv[1],summary:process.argv[2]})}))' "$verdict" "$summary"
+  node -e 'console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,result:JSON.stringify({verdict:process.argv[1],summary:process.argv[2],...(process.argv[3].includes("What the docs miss") && {notes:"Ask @alice about #1."})})}))' "$verdict" "$summary" "$*"
   exit
 fi
 result="Nothing to do."

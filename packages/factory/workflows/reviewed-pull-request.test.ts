@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { JobResponse } from "../router/jobs.ts";
 import { agent, approve, JobHub, type Work } from "../router/test/job-hub.ts";
 import { reviewedPullRequest } from "./index.ts";
 
@@ -200,4 +201,73 @@ test("ambiguous or incomplete workflows are rejected", () => {
   }), /sign-off/);
   assert.throws(declare((node) => node("end", [node("root", options)], options), ["ci", "ci"]), /distinct/);
   for (const maxParallel of [0, 1.5, 11]) assert.throws(() => workflow([], maxParallel), /maxParallel/);
+});
+
+const followUp = { repo: "acme/docs", title: "Facts", notes: "What the docs don't say." };
+const withFollowUp = async (work: Work, setup?: (hub: JobHub) => void) => {
+  const hub = new JobHub(reviewedPullRequest({
+    followUp,
+    workflow: (node) => node("review", [node("build", { agent: agent("builder") })], { agent: agent("reviewer") }),
+  }));
+  hub.work = work;
+  setup?.(hub);
+  hub.enqueue();
+  await hub.settle();
+  return hub;
+};
+const noting = (...notes: (string | undefined)[]): Work => (run) =>
+  run.job!.edit ? { ...approve(run)!, notes: notes.shift() } as ReturnType<Work> : approve(run);
+
+test("the builder's notes become an issue after the merge, when the job has no locks", async () => {
+  const hub = await withFollowUp(noting("A fact."));
+  assert.deepEqual([...hub.issues.values()], [{ to: "acme/docs", text: "A fact." }]);
+  assert.equal((hub.runs[1].job!.context!.results as any).build.notes, "A fact.");
+  assert.match(hub.outcome()!, /It merged #100 at .*\. It created https:\/\/github.com\/acme\/docs\/issues\/1\.$/);
+  const kinds = hub.job().steps.map(({ kind }) => kind);
+  assert.ok(kinds.lastIndexOf("unlock") < kinds.indexOf("issue"));
+  const [action] = hub.actions.filter((action) => action.kind === "issue");
+  assert.deepEqual([action.title, action.pull], ["Facts (acme/api#100)", 100]);
+  // The notes are only for the issue.
+  assert.ok(threads(hub, 100).every((text) => !text.includes("A fact.")));
+});
+
+test("there's no issue without notes", async () => {
+  for (const notes of ["", "  ", undefined]) {
+    const hub = await withFollowUp(noting(notes));
+    assert.equal(hub.issues.size, 0);
+    assert.match(hub.outcome()!, /It merged #100 at \S+\.$/);
+  }
+});
+
+test("a repair gets the earlier notes, and replaces them only if it answers", async () => {
+  for (const [second, expected] of [[undefined, ["First."]], ["Second.", ["Second."]], ["", []]] as const) {
+    const review = once("review", { verdict: "fix", summary: "missing tests" });
+    const build = noting("First.", second);
+    const hub = await withFollowUp((run) => run.job!.edit ? build(run) : review(run));
+    const repair = hub.runs.filter(({ job }) => job!.edit)[1].job!;
+    assert.equal(repair.context!.notes, "First.");
+    assert.match(repair.notes!, /What the docs don't say\.[^]*replace them/);
+    assert.deepEqual([...hub.issues.values()].map(({ text }) => text), expected);
+  }
+});
+
+test("an issue that can't be created leaves the merge as it is, and the notes go on the job's issue", async () => {
+  for (const answer of [
+    (): JobResponse => ({ kind: "blocked", reason: "The App isn't installed." }),
+    (): JobResponse => { throw new Error("GitHub is down"); },
+  ]) {
+    const hub = new JobHub(reviewedPullRequest({
+      followUp, workflow: (node) => node("review", [node("build", { agent: agent("builder") })], { agent: agent("reviewer") }),
+    }));
+    hub.work = noting("Ask @alice.\n```\ncode\n```");
+    hub.answer = (action) => action.kind === "issue" ? answer() : undefined;
+    hub.enqueue();
+    for (let i = 0; i < 12; i++) {
+      await hub.settle();
+      hub.now += 300_000;
+    }
+    assert.equal(hub.main.length, 2);
+    assert.match(hub.outcome()!, /finished\. It merged #100 at \S+\. Factory could not create the issue in acme\/docs\. (The App isn't installed|.*GitHub is down)/);
+    assert.ok(threads(hub, 1).some((text) => text.endsWith("\n\n````markdown\nAsk @alice.\n```\ncode\n```\n````")));
+  }
 });

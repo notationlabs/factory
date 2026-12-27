@@ -1,8 +1,8 @@
-import type { JobIssue } from "../contracts/job.ts";
+import type { CreatedIssue, JobIssue } from "../contracts/job.ts";
 import type { JobEntry, OutpostConfig } from "../contracts/outpost.ts";
 import type { Program } from "../deployer/index.ts";
 import type { JobReplay, StepArgs, StepKind, StepRequest } from "../lib/job-protocol.ts";
-import { allowsRepo } from "../lib/repos.ts";
+import { allowsRepo, issueRepo } from "../lib/repos.ts";
 import type { RemoteChannel } from "./channel.ts";
 import { BUILD_POLL_MS, BUILD_WAIT_MS } from "./deliveries.ts";
 import type { RouterStore } from "./handle.ts";
@@ -11,7 +11,7 @@ import { LOST_AFTER_MS, REPLY_TTL_MS, signTicket, signTokenTicket, type Run, typ
 
 export type { JobIssue };
 export type JobFile = { path: string; mode: "100644" | "100755"; content: string | null };
-export type JobVerdict = { verdict: string; summary: string };
+export type JobVerdict = { verdict: string; summary: string; /** The text that the step's `notes` asked for. */ notes?: string };
 export type JobCommandResult = { code: number | null; stdout: string; stderr: string };
 export type Base = { branch: string; sha: string };
 export type Candidate = { head: string; pull: number; base: string };
@@ -24,12 +24,20 @@ export type JobAction =
     previous?: Candidate; files: JobFile[]; date: string;
   }
   | { kind: "merge"; base: Base; branch: string; candidate: Candidate }
+  | {
+    kind: "issue"; to: string; marker: string; title: string; /** Untrusted markdown. */ text: string;
+    /** The job's issue, and the pull request that it made. */
+    issue: number; pull?: number;
+    /** When the job asked for it, in ms since the epoch. A retry looks for an issue from after it. */
+    since: number;
+  }
   | { kind: "notice"; issue: number; pullRequest?: true; marker: string; text: string };
 
 export type JobResponse =
   | { kind: "base"; base: Base }
   | { kind: "checks"; pending: string[]; failed: string[] }
   | { kind: "published"; candidate: Candidate }
+  | { kind: "created"; issue: CreatedIssue }
   | { kind: "merged" | "notified" }
   | { kind: "blocked"; reason: string };
 
@@ -45,6 +53,8 @@ export type JobRun = {
   edit?: boolean;
   verdicts?: string[];
   context?: Record<string, unknown>;
+  /** What the agent writes in its reply's `notes`. */
+  notes?: string;
 };
 
 export type JobSignal =
@@ -120,13 +130,14 @@ type Target = { base: Base; candidate?: Candidate; branch?: string };
 /** The hub's own record of what a step made. The workflow only gets a part of it, and refers to it by the step's number. */
 type StepOutcomes = {
   base: Base;
-  edit: Target & { summary: string; paths: string[]; date: string; /** Deleted once they're published. */ files?: JobFile[] };
+  edit: Target & { summary: string; notes?: string; paths: string[]; date: string; /** Deleted once they're published. */ files?: JobFile[] };
   review: JobVerdict & { commit: string };
   exec: JobCommandResult & { commit: string };
   publish: { base: Base; candidate: Candidate; branch: string };
   checks: { commit: string; passed: string[]; failed: string[]; pending: string[] };
   merge: boolean;
   comment: null;
+  issue: CreatedIssue;
   lock: null;
   unlock: null;
 };
@@ -137,7 +148,7 @@ export type JobStep = { [K in StepKind]: {
   since: number;
   /** How long the job was paused during the step. The step's time limit doesn't count it. */
   paused?: number;
-  /** Whether the hub may have posted the comment. It's saved before the hub posts it. Version 0.15.0 didn't save it. */
+  /** Whether the hub may have posted the comment or the issue. It's saved before the hub posts it. Version 0.15.0 didn't save it. */
   begun?: boolean;
   outcome?: StepOutcomes[K];
   error?: string;
@@ -174,6 +185,8 @@ export type JobState = JobRequest & {
 /** More steps than any useful workflow takes. It stops a workflow that never ends. */
 const MAX_STEPS = 500;
 const MAX_ERRORS = 6;
+/** The longest `notes` of an agent, which fit in a GitHub issue. */
+export const MAX_NOTES = 30_000;
 /** How often a job that waits for a lock checks that it's still configured. */
 const LOCK_POLL_MS = 5 * 60_000;
 const CHECKS_WAIT_MS = 2 * 60 * 60_000;
@@ -209,7 +222,7 @@ const hasRun = ({ ran, retries }: Attempt, watch: JobWatch | undefined) => Boole
 export const hasStarted = (job: JobState, watches: Map<string, JobWatch>) =>
   Boolean(job.old || job.notices) || job.steps.some((step) => {
     if (step.kind === "base" || step.kind === "lock" || step.kind === "unlock") return false;
-    if (step.kind === "comment" && isOpen(step)) return step.begun !== false;
+    if ((step.kind === "comment" || step.kind === "issue") && isOpen(step)) return step.begun !== false;
     // The other steps without an attempt either ended, or need a change that an agent made.
     if (!step.attempt) return true;
     return hasRun(step.attempt, watches.get(step.attempt.id));
@@ -362,9 +375,9 @@ const workOf = (job: JobState, step: Extract<JobStep, { kind: "edit" | "review" 
 };
 
 /** Keeps long texts usable in later prompts and GitHub comments. */
-const shorten = (text: string) => {
-  const cut = "\n… (summary truncated)";
-  return text.length <= 16_000 ? text : text.slice(0, 16_000 - cut.length).replace(/[\uD800-\uDBFF]$/, "") + cut;
+const shorten = (text: string, limit = 16_000, what = "summary") => {
+  const cut = `\n… (${what} truncated)`;
+  return text.length <= limit ? text : text.slice(0, limit - cut.length).replace(/[\uD800-\uDBFF]$/, "") + cut;
 };
 
 const dispatch = async (
@@ -396,6 +409,7 @@ const dispatch = async (
     job: {
       name, secrets, issue, base, candidate,
       ...(step.kind === "exec" ? { command: { script: step.args.command, env: step.args.env } } : { context: step.args.context }),
+      ...(step.kind !== "exec" && step.args.notes && { notes: step.args.notes }),
       ...(step.kind === "edit" && { edit: true }),
       ...(step.kind === "review" && { verdicts: step.args.verdicts }),
     },
@@ -424,13 +438,14 @@ const accept = (job: JobState, step: Extract<JobStep, { kind: "edit" | "review" 
   if (typeof verdict?.verdict !== "string" || typeof verdict.summary !== "string" || !verdict.summary.trim()) throw invalid;
   const summary = shorten(verdict.summary);
   if (verdict.verdict === "blocked") throw new StepError(`${name} was blocked on run ${step.attempt!.id}. ${summary}`);
+  const notes = step.args.notes && typeof verdict.notes === "string" ? { notes: shorten(verdict.notes.trim(), MAX_NOTES, "notes") } : {};
   if (step.kind === "review") {
     if (!step.args.verdicts.includes(verdict.verdict)) throw invalid;
-    return { ...verdict, summary, commit: revision };
+    return { verdict: verdict.verdict, summary, ...notes, commit: revision };
   }
   if (verdict.verdict !== "approved" || !report.files?.length) throw new StepError(`${name} supplied no changes. ${summary}`);
   const paths = report.files.map(({ path }) => path);
-  return { ...target, summary, paths, files: report.files, date: new Date(now).toISOString() };
+  return { ...target, summary, ...notes, paths, files: report.files, date: new Date(now).toISOString() };
 };
 
 type Act = (action: JobAction) => Promise<JobResponse>;
@@ -608,6 +623,28 @@ const perform = async (
       await post(act, thread, `${job.branch}:${index}`, step.args.text);
       return { outcome: null };
     }
+    case "issue": {
+      if (step.begun === false) {
+        step.begun = true;
+        return now;
+      }
+      const { repo, title, body, on } = step.args;
+      if (![repo, title, body].every((text) => typeof text === "string" && text.trim())) throw new StepError("An issue needs a repo, a title and a body.");
+      // Read the current config, so that a repo which someone removed from it gets no more issues.
+      const declared = (await store.outpost(job.repo))?.jobs?.[job.name]?.issueRepos ?? [];
+      if (!declared.some((name) => name.toLowerCase() === repo.toLowerCase())) {
+        throw new StepError(`Add ${repo} to the issueRepos of job ${job.name}, so that it can create issues there.`);
+      }
+      const to = issueRepo(store.config.codeHost?.issueRepos, job.repo, repo);
+      if (!to) throw new StepError(`The hub doesn't let ${job.repo} create issues in ${repo}. Add it to the issueRepos of the hub's code host.`);
+      const pull = on === undefined ? undefined : outcomeOf(job, on, "publish").candidate.pull;
+      const result = await act({
+        kind: "issue", to, marker: `${job.branch}:${index}`, title, text: body, issue: job.issue.number, ...(pull && { pull }), since: step.since,
+      });
+      if (result.kind === "blocked") throw new StepError(result.reason);
+      if (result.kind !== "created") throw new Error("The hub couldn't create the issue.");
+      return { outcome: result.issue };
+    }
     case "lock":
       // The queue grants locks, since it knows all jobs.
       return now + LOCK_POLL_MS;
@@ -619,12 +656,13 @@ const perform = async (
 /** The part of a step's outcome that the workflow gets. */
 const valueOf = (step: JobStep, number: number): unknown => {
   switch (step.kind) {
-    case "edit": return { step: number, summary: step.outcome!.summary, files: step.outcome!.paths };
+    case "edit": return { step: number, summary: step.outcome!.summary, notes: step.outcome!.notes, files: step.outcome!.paths };
     case "publish": {
       const { candidate } = step.outcome!;
       return { step: number, number: candidate.pull, head: candidate.head, base: candidate.base };
     }
-    case "merge": return step.outcome;
+    case "merge":
+    case "issue": return step.outcome;
     case "base":
     case "review":
     case "exec":
@@ -678,7 +716,7 @@ const record = (job: JobState, requests: StepRequest[], now: number) => {
   }
   if (requests.length > MAX_STEPS) return stop(job, `The workflow asked for more than ${MAX_STEPS} steps.`);
   for (const request of requests.slice(job.steps.length)) {
-    const step = { ...request, since: now, ...(request.kind === "comment" && { begun: false }) } as JobStep;
+    const step = { ...request, since: now, ...((request.kind === "comment" || request.kind === "issue") && { begun: false }) } as JobStep;
     job.steps.push(step);
     const place = step.kind === "lock" ? job.lockPlaces?.[step.args.name] : undefined;
     if (step.kind === "lock" && place !== undefined) {

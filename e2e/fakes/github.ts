@@ -68,6 +68,11 @@ export class FakeGithub {
     });
   }
 
+  /** The App's issues in a repo. */
+  created(repo: string) {
+    return [...this.#issues].flatMap(([key, issue]) => key.startsWith(`${repo}#`) && issue.user.login === BOT.login ? [issue] : []);
+  }
+
   /** The webhook that GitHub sends when `login` comments on an issue. */
   comment(repo: string, number: number, login: string, body: string) {
     const issue = this.issue(repo, number);
@@ -130,7 +135,7 @@ export class FakeGithub {
   }
 
   #routes(repo: string, body: any, head: string | null): [string, (...groups: string[]) => Response][] {
-    if (!repo) return [["POST /app/installations/7/access_tokens", () => json({ token: `token-${JSON.stringify(body.permissions)}`, expires_at: new Date(Date.now() + 3600_000) })]];
+    if (!repo) return [["GET /app", () => json({ slug: "factory" })], ["POST /app/installations/7/access_tokens", () => json({ token: `token-${JSON.stringify(body.permissions)}`, expires_at: new Date(Date.now() + 3600_000) })]];
     const pull = (number: number, ref: string) => ({
       number, state: "open", base: { ref: "main" }, head: { ref, sha: this.git(repo, "rev-parse", ref), repo: { full_name: repo } },
     });
@@ -223,6 +228,13 @@ export class FakeGithub {
       ["POST actions/variables", () => {
         this.variables.set(`${repo} ${body.name}`, body.value);
         return json({}, 201);
+      }],
+      ["GET issues", () => json([...this.#issues].filter(([key, { user }]) => key.startsWith(`${repo}#`) && user.login === BOT.login).map(([, issue]) => issue))],
+      ["POST issues", () => {
+        const number = ++this.#ids;
+        this.openIssue(repo, number, BOT.login, body.title, body.body);
+        this.issue(repo, number).user = BOT;
+        return json({ ...this.issue(repo, number), html_url: `https://github.com/${repo}/issues/${number}` }, 201);
       }],
       ["GET issues/(\\d+)", (number = "") => json(this.issue(repo, Number(number)))],
       ["GET issues/(\\d+)/events", (number = "") => {

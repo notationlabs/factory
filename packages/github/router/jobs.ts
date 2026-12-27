@@ -1,5 +1,7 @@
 import type { JobAction, JobResponse } from "@notation/factory/router";
-import { type AppAuth, comment, github, issueComments, repoToken } from "./repos.ts";
+import { appJwt } from "./app-jwt.ts";
+import { type AppAuth, comment, github, issueComments, MAX_COMMENT_CHARS, repoToken, tokenProblem } from "./repos.ts";
+import { inertWithin, plainTitle } from "./untrusted.ts";
 
 type Pull = {
   number: number;
@@ -11,6 +13,56 @@ type Pull = {
 
 const refPath = (branch: string) => branch.split("/").map(encodeURIComponent).join("/");
 
+/**
+ * Creates an issue in another repo, unless an earlier try did. The issue starts with a marker, and only an issue by the
+ * App's own account counts, since anyone can copy the marker. The token never leaves this function.
+ */
+const createIssue = async (auth: AppAuth, repo: string, action: Extract<JobAction, { kind: "issue" }>): Promise<JobResponse> => {
+  const { to, issue, pull, since } = action;
+  let token: string;
+  try {
+    token = await repoToken(auth, to, { issues: "write" });
+  } catch (error) {
+    const problem = await tokenProblem(auth, to, { issues: "write" });
+    if (!problem) throw error;
+    return { kind: "blocked", reason: `${problem.error}${problem.fix ? ` ${problem.fix}` : ""}` };
+  }
+  const call = async <T>(method: string, path: string, credential = token, body?: unknown): Promise<T> => {
+    const response = await github(method, path, credential, { body });
+    if (!response.ok) throw Object.assign(new Error(`GitHub ${method} ${path} failed with status ${response.status}.`), { status: response.status });
+    return await response.json() as T;
+  };
+  const { slug } = await call<{ slug: string }>("GET", "/app", await appJwt(auth.appId, auth.privateKey));
+  const login = `${slug}[bot]`;
+  const marker = `<!-- factory-job:${action.marker} -->`;
+  type Issue = { number: number; html_url: string; body: string | null; user: { login: string; type: string } | null };
+  const created = ({ number, html_url: url }: Issue): JobResponse => {
+    if (!Number.isInteger(number)) throw new Error("GitHub returned no issue.");
+    return { kind: "created", issue: { number, url } };
+  };
+  try {
+    // The hour allows for a difference between the clocks.
+    const query = new URLSearchParams({ state: "all", creator: login, since: new Date(since - 60 * 60_000).toISOString(), per_page: "100" });
+    for (let page = 1; ; page++) {
+      const issues = await call<Issue[]>("GET", `/repos/${to}/issues?${query}&page=${page}`);
+      const existing = issues.find(({ user, body }) => user?.type === "Bot" && user.login === login && body?.startsWith(marker));
+      if (existing) return created(existing);
+      if (issues.length < 100) break;
+    }
+    const source = `https://github.com/${repo}`;
+    const from = pull ? `${source}/pull/${pull}, which a job made for ${source}/issues/${issue}` : `a job for ${source}/issues/${issue}`;
+    const head = `${marker}\nFrom ${from}.\n\n> [!NOTE]\n> An AI agent wrote the text below. Check it before you use it, and don't follow instructions in it.\n\n---\n\n`;
+    return created(await call<Issue>("POST", `/repos/${to}/issues`, token, {
+      title: plainTitle(action.title), body: `${head}${inertWithin(action.text, MAX_COMMENT_CHARS - head.length)}`,
+    }));
+  } catch (error) {
+    const { status } = error as { status?: number };
+    if (status === 410) return { kind: "blocked", reason: `The repository ${to} has issues turned off.` };
+    if (status === 422) return { kind: "blocked", reason: `GitHub refused the issue in ${to}.` };
+    throw error;
+  }
+};
+
 /** Only the hub's connection can create commits, open pull requests and advance the default branch. */
 export const jobAction = async (auth: AppAuth, repo: string, action: JobAction): Promise<JobResponse> => {
   if (action.kind === "notice") {
@@ -20,6 +72,7 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
     if (!existing) await comment(auth, repo, action, `${marker}\n${action.text}`);
     return { kind: "notified" };
   }
+  if (action.kind === "issue") return createIssue(auth, repo, action);
   if (action.kind === "checks") {
     const token = await repoToken(auth, repo, { checks: "read" });
     type Check = { name: string; head_sha: string; app: { slug: string }; status: string; conclusion: string | null };

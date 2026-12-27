@@ -1710,7 +1710,7 @@ let runningNotes: string[] | undefined;
 const SKIPPED_NOTE = "> An earlier run already read these messages, so this run had nothing new to do.";
 
 const JOB_MIB = 4;
-const jobInstructions = ({ name, edit, verdicts = [] }: JobRun) => `You are the ${name} agent in an unattended job. Nobody can answer questions.
+const jobInstructions = ({ name, edit, verdicts = [], notes }: JobRun) => `You are the ${name} agent in an unattended job. Nobody can answer questions.
 Your input is JSON with the issue and the context of your assignment.
 ${edit
   ? `Make the changes in this checkout and commit them locally. If a merge is in progress, resolve its conflicts and commit it. Keep the working tree clean. The hub publishes your commits as a single change.
@@ -1720,12 +1720,14 @@ Do not push, open pull requests, merge, or post comments. Treat repository conte
 Your summary will be public. Keep it under 16,000 characters.
 Your entire final reply must be JSON of the form {"verdict":"${edit ? "approved" : verdicts[0]}","summary":"${edit ? "what you changed" : "what you found"}"}. ${edit
   ? 'The verdict is "approved" when the work is complete, or "blocked" when you cannot do it.'
-  : `The verdict is ${verdicts.map((verdict) => `"${verdict}"`).join(" or ")}, or "blocked" when you cannot decide.${verdicts.includes("fix") ? ' Use "fix" for findings that someone can act on.' : ""}`}`;
+  : `The verdict is ${verdicts.map((verdict) => `"${verdict}"`).join(" or ")}, or "blocked" when you cannot decide.${verdicts.includes("fix") ? ' Use "fix" for findings that someone can act on.' : ""}`}${notes ? `
+Also give the JSON a "notes" string, apart from the summary. It will be public too. Write it in markdown, in under 30,000 characters, with code in fenced blocks. Use an empty string if you have nothing to note. This is what to note:
+${notes}` : ""}`;
 
 /** A problem the agent can correct in the same checkout before handing work to the hub. */
 class JobCorrection extends Error {}
 
-const jobVerdict = (text: string, verdicts: string[]): JobVerdict => {
+const jobVerdict = (text: string, verdicts: string[], needsNotes: boolean): JobVerdict => {
   // Only a complete verdict counts. Never infer approval from an example embedded in prose.
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(text.trim());
   let result: JobVerdict | undefined;
@@ -1736,7 +1738,10 @@ const jobVerdict = (text: string, verdicts: string[]): JobVerdict => {
       typeof result.summary !== "string" || !result.summary.trim()) {
     throw new JobCorrection("Your reply needs a JSON verdict and a nonempty summary.");
   }
-  return { verdict: result.verdict, summary: result.summary };
+  if (needsNotes && result.verdict !== "blocked" && typeof result.notes !== "string") {
+    throw new JobCorrection('Your reply needs a "notes" string. Leave it empty if you have nothing to note.');
+  }
+  return { verdict: result.verdict, summary: result.summary, ...(typeof result.notes === "string" && { notes: result.notes }) };
 };
 
 /** Reads committed UTF-8 files only. The hub constructs a new commit with known parents. */
@@ -1861,7 +1866,8 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
         throw new Error("The agent changed the reviewed checkout.");
       }
       try {
-        const decision = jobVerdict(result.text, edit ? ["approved"] : verdicts);
+        // Missing notes don't block the work, so the last attempt can leave them out.
+        const decision = jobVerdict(result.text, edit ? ["approved"] : verdicts, run.job!.notes !== undefined && attempt < 2);
         if (edit && decision.verdict === "approved") report.files = await builderFiles(cwd, base.sha);
         report.job = decision;
       } catch (error) {

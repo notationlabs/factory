@@ -142,6 +142,8 @@ Before that, `grantLocks` gives free locks to the jobs that wait. A job has a lo
 
 Before publishing a change, the queue has saved the files, parent commits, branch name and commit date. It splits large records across storage keys and saves the parts in the same transaction. The hub can recreate the same commit and find an existing pull request after an interrupted API call. The GitHub channel checks the branch before merging and uses a non-forced update to the exact approved commit. Hidden markers identify each comment. After a lost response the hub checks for an existing comment from its App before posting again.
 
+An issue in another repository also starts with a marker. Before the hub creates it, it lists the issues that the App's bot account created there since the step began, and uses the one with the marker. Another account can copy a marker, so its issues don't count. The GitHub channel mints the token for this, and it can only write that repository's issues. `packages/github/router/untrusted.ts` makes the agent's text safe to post.
+
 ## Alarm loop and build waiting
 
 `DeliveryInbox` immediately arms an alarm to run `advance(record, store)`. On its first pass, `advance` executes five steps:

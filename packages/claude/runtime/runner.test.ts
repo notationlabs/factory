@@ -40,6 +40,48 @@ test("parse leaves out the stats that the output doesn't have", () => {
   assert.deepEqual(claude.parse(lines({ type: "result", result: "done", session_id: "s1" }))?.stats, {});
 });
 
+test("parse returns the last message when a later turn has no text, and counts every turn", () => {
+  const init = { type: "system", subtype: "init", model: "claude-opus-5-5", claude_code_version: "2.1.357", session_id: "s1" };
+  const output = claude.parse(
+    lines(
+      init,
+      { type: "result", result: "Waiting for the review.", session_id: "s1", num_turns: 5, total_cost_usd: 0.5 },
+      init,
+      { type: "result", result: "Opened the pull request.", session_id: "s1", num_turns: 3, total_cost_usd: 0.7 },
+      init,
+      { type: "result", result: "", session_id: "s1", num_turns: 1, total_cost_usd: 0.8 },
+    ),
+  );
+  assert.deepEqual(output, {
+    result: "Opened the pull request.",
+    earlier: true,
+    isError: undefined,
+    sessionId: "s1",
+    stats: { version: "2.1.357", turns: 9, costUsd: 0.8 },
+  });
+});
+
+test("parse returns the last result's error, and an earlier error that no message follows", () => {
+  const done = { type: "result", result: "done", is_error: false };
+  const failed = { type: "result", result: "API Error", is_error: true };
+  assert.equal(claude.parse(lines(done, failed))?.isError, true);
+  assert.equal(claude.parse(lines(done, { type: "result", subtype: "error_during_execution", is_error: true }))?.isError, true);
+  assert.equal(claude.parse(lines(failed, { type: "result", result: "", is_error: false }))?.isError, true);
+  assert.equal(claude.parse(lines(failed, done))?.isError, false);
+  assert.equal(claude.parse(lines({ type: "result", result: "" }))?.result, "");
+});
+
+test("finished waits for background work, and for the turn that follows it", () => {
+  const init = { type: "system", subtype: "init" };
+  const tasks = (...tasks: unknown[]) => ({ type: "system", subtype: "background_tasks_changed", tasks });
+  const result = { type: "result", result: "done" };
+  const finished = claude.finished!();
+  const events = [init, tasks({ task_id: "b1" }), result, tasks(), init, { type: "assistant" }, result, { type: "keep_alive" }];
+  assert.deepEqual(events.map((e) => finished(lines(e))), [false, false, false, true, false, false, true, true]);
+  // Each run has its own state.
+  assert.equal(claude.finished!()(lines({ type: "assistant" })), false);
+});
+
 const context = { cwd: "/w", dataDir: "/data", configDir: mkdtempSync(join(tmpdir(), "claude-config-")) };
 
 test("interactive opens the CLI's interface on the session, with the agent's model, effort, settings and own system prompt", async () => {

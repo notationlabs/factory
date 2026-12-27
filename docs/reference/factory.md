@@ -63,13 +63,14 @@ new Trigger(id, {
 
 ### `Job`
 
-Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, container, secrets, pause, resume, run })`.
+Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, container, secrets, issueRepos, pause, resume, run })`.
 
 | Option | Details |
 | --- | --- |
 | `event` | GitHub issue selector with `labels` and `from`. Jobs default to `["opened", "labeled"]`. |
 | `container` | Container with the runtimes for the job's agents. |
 | `secrets` | Optional names of the outpost secrets that the job's steps can ask for. |
+| `issueRepos` | Optional repositories, as `owner/name`, that the workflow can [create issues in](../core/jobs.md#create-issues-in-another-repository). The hub must allow them too. |
 | `pause`, `resume` | Optional selectors of the events that [pause and resume](../core/jobs.md#pause-and-resume-jobs) the job, from any channel. An issue selector for `resume` needs `actions`. |
 | `run` | The `Workflow`, an async function that gets a `JobContext`. See [Steps](../core/jobs.md#steps). |
 

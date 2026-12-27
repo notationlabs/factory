@@ -180,3 +180,60 @@ test("another push after a lost merge response does not restart a merged job", a
   assert.deepEqual(await act(merge), { kind: "base", base: { branch: "main", sha: main } });
   assert.equal(writes, 1);
 });
+
+test("an issue in another repo is created once, by the App, with a token for only that repo's issues", async (t) => {
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  const issue: JobAction = { kind: "issue", to: "acme/docs", marker: "job:3", title: "Facts\n", text: "Ask @alice about #4.", issue: 1, pull: 8, since: Date.parse("2026-01-01T12:00:00Z") };
+  const marker = "<!-- factory-job:job:3 -->";
+  const issues: object[] = [
+    // Anyone can copy the marker.
+    { number: 1, html_url: "forged", body: marker, user: { login: "mallory", type: "User" } },
+    { number: 2, html_url: "other", body: `Quoted ${marker}`, user: { login: "hub[bot]", type: "Bot" } },
+  ];
+  const calls: string[] = [];
+  let status = 0;
+  globalThis.fetch = (async (input, init) => {
+    const request = new Request(input, init);
+    const { pathname, searchParams } = new URL(request.url);
+    const text = await request.text();
+    const body = text && JSON.parse(text);
+    calls.push(`${request.method} ${pathname}`);
+    switch (`${request.method} ${pathname}`) {
+      case "GET /repos/acme/docs/installation": return Response.json({ id: 1 });
+      case "POST /app/installations/1/access_tokens":
+        assert.deepEqual(body, { repositories: ["docs"], permissions: { issues: "write" } });
+        return Response.json({ token: "token" });
+      case "GET /app": return Response.json({ slug: "hub" });
+      case "GET /repos/acme/docs/issues":
+        assert.deepEqual([searchParams.get("state"), searchParams.get("creator"), searchParams.get("since")], ["all", "hub[bot]", "2026-01-01T11:00:00.000Z"]);
+        return Response.json(issues);
+      case "POST /repos/acme/docs/issues":
+        if (status) return new Response("", { status });
+        assert.deepEqual(Object.keys(body), ["title", "body"]);
+        assert.equal(body.title, "Facts");
+        assert.ok(body.body.startsWith(`${marker}\nFrom https://github.com/acme/api/pull/8, which a job made for https://github.com/acme/api/issues/1.\n`));
+        assert.ok(body.body.endsWith("\n\nAsk @&#8203;alice about #&#8203;4."));
+        issues.push({ number: 3, html_url: "created", body: body.body, user: { login: "hub[bot]", type: "Bot" } });
+        throw new Error("connection lost");
+      default: throw new Error(`${request.method} ${pathname}`);
+    }
+  }) as typeof fetch;
+  await assert.rejects(act(issue), /connection lost/);
+  assert.deepEqual(await act(issue), { kind: "created", issue: { number: 3, url: "created" } });
+  assert.equal(calls.filter((call) => call === "POST /repos/acme/docs/issues").length, 1);
+  issues.pop();
+  status = 410;
+  assert.deepEqual(await act(issue), { kind: "blocked", reason: "The repository acme/docs has issues turned off." });
+  status = 500;
+  await assert.rejects(act(issue), /status 500/);
+});
+
+test("a repo without the App gives a reason that says how to fix it", async (t) => {
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  globalThis.fetch = (async (input) => new URL(String(input)).pathname === "/app" ? Response.json({ slug: "hub", permissions: {} }) : new Response("", { status: 404 })) as typeof fetch;
+  assert.deepEqual(await act({ kind: "issue", to: "acme/docs", marker: "m", title: "t", text: "x", issue: 1, since: 0 }), {
+    kind: "blocked", reason: "The GitHub App hub isn't installed on acme/docs. https://github.com/apps/hub/installations/new",
+  });
+});

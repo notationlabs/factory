@@ -432,3 +432,62 @@ test("random crashes, lost runners and errors never repeat an effect or merge an
     }
   }
 });
+
+const report: Workflow = async ({ edit, publish, createIssue }) => {
+  const change = await edit(builder, { notes: "What the docs don't say." });
+  const pull = await publish(change);
+  const { number, url } = await createIssue({ repo: "Acme/docs", title: "Facts", body: change.notes!, pull });
+  return `Issue ${number} is at ${url}.`;
+};
+const withNotes = (hub: JobHub, notes: unknown = "A fact.") => {
+  hub.work = (run) => ({ ...approve(run)!, notes }) as ReturnType<typeof approve>;
+};
+
+test("the hub creates an issue in another repo from an agent's notes, and the agent gets no token for it", async () => {
+  const hub = await run(report, withNotes);
+  assert.equal(hub.runs[0].job!.notes, "What the docs don't say.");
+  assert.deepEqual(hub.runs[0].tokens, []);
+  const [action] = hub.actions.filter((action) => action.kind === "issue");
+  const { branch, steps } = hub.job();
+  // The hub uses its own name of the repo.
+  assert.deepEqual(action, {
+    kind: "issue", to: "acme/docs", marker: `${branch}:3`, title: "Facts", text: "A fact.", issue: 1, pull: 100, since: steps[3].since,
+  });
+  assert.equal(hub.outcome(), "Job **change** finished. Issue 1 is at https://github.com/acme/docs/issues/1.");
+});
+
+test("only a repo that both the job and the hub name gets an issue", async () => {
+  const refused = async (setup: (hub: JobHub) => void) => {
+    const hub = await run(report, (hub) => { withNotes(hub); setup(hub); });
+    assert.equal(hub.actions.some(({ kind }) => kind === "issue"), false);
+    return hub.outcome()!;
+  };
+  assert.match(await refused((hub) => { delete hub.outpost.jobs!.change.issueRepos; }), /Add Acme\/docs to the issueRepos of job change/);
+  assert.match(await refused((hub) => { delete hub.store.config.codeHost!.issueRepos; }), /The hub doesn't let acme\/api create issues in Acme\/docs/);
+  assert.match(await refused((hub) => { hub.store.config.codeHost!.issueRepos![0].from = [{ owner: "acme", repo: "web" }]; }), /The hub doesn't let/);
+});
+
+test("notes that no step asked for are dropped, and long notes are cut", async () => {
+  const unasked: Workflow = async ({ edit, review }) => String([(await edit(builder)).notes, (await review(reviewer)).notes]);
+  assert.match((await run(unasked, withNotes)).outcome()!, /finished\. ,$/);
+  const asked: Workflow = async ({ review }) => String((await review(reviewer, { notes: "Facts." })).notes?.length);
+  assert.match((await run(asked, (hub) => withNotes(hub, "a".repeat(50_000)))).outcome()!, /finished\. 30000$/);
+  assert.match((await run(asked, (hub) => withNotes(hub, 5))).outcome()!, /finished\. undefined$/);
+});
+
+test("a hub that crashes after it created an issue doesn't create another", async () => {
+  const hub = new JobHub(report);
+  withNotes(hub);
+  hub.enqueue();
+  let crashes = 0;
+  for (let i = 0; i < 60; i++) {
+    await hub.tick(() => hub.issues.size > 0 && crashes < 3 && ++crashes > 0);
+    for (const run of hub.runs) if (!hub.watches.get(run.id)?.end) hub.finish(run, hub.work(run));
+  }
+  assert.equal(crashes, 3);
+  assert.equal(hub.issues.size, 1);
+  const markers = hub.actions.flatMap((action) => action.kind === "issue" ? [action.marker] : []);
+  assert.ok(markers.length > 3);
+  assert.equal(new Set(markers).size, 1);
+  assert.match(hub.outcome()!, /finished/);
+});

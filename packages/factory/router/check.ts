@@ -1,11 +1,13 @@
 import type { OutpostConfig } from "../contracts/outpost.ts";
+import type { IssueRepo } from "../contracts/router.ts";
+import { issueRepo } from "../lib/repos.ts";
 import type { RemoteChannel, TokenProblem } from "./channel.ts";
 import type { RemoteTokenProvider } from "./token-provider.ts";
 
 /** The hub's side of the check: its connections' keys, such as `github/gh`, and its code host. */
 export type CheckHub = {
   connections: string[];
-  codeHost: { provider: string; connection?: string; channel: Pick<RemoteChannel, "checkToken"> };
+  codeHost: { provider: string; connection?: string; issueRepos?: IssueRepo[]; channel: Pick<RemoteChannel, "checkToken"> };
   /** The hub's token provider by its name. Throws if the hub doesn't have it, or it doesn't allow the repo. */
   tokenProvider(name: string): Pick<RemoteTokenProvider, "checkToken">;
 };
@@ -22,6 +24,8 @@ export type OutpostCheck = { problem?: TokenProblem; warnings: string[] };
  * 2. Has the code host or a token provider check that it can mint a token
  *    for each policy that a container lists. The first one that it can't is
  *    the problem.
+ * 3. Warns about each of a job's `issueRepos` that the hub doesn't allow, or that its App can't create issues in. The
+ *    jobs still work without them.
  * Throws if the code host or the token provider doesn't answer.
  */
 export const checkOutpost = async (repo: string, outpost: OutpostConfig, hub: CheckHub): Promise<OutpostCheck> => {
@@ -52,6 +56,15 @@ export const checkOutpost = async (repo: string, outpost: OutpostConfig, hub: Ch
   if (Object.keys(outpost.jobs ?? {}).length) {
     const problem = await hub.codeHost.channel.checkToken(repo, { contents: "write", pull_requests: "write", issues: "write", checks: "read" });
     if (problem) return { warnings, problem };
+  }
+  for (const [id, { issueRepos = [] }] of Object.entries(outpost.jobs ?? {})) {
+    for (const target of issueRepos) {
+      const to = issueRepo(hub.codeHost.issueRepos, repo, target);
+      const problem = to
+        ? await hub.codeHost.channel.checkToken(to, { issues: "write" })
+        : { error: `Add it to the issueRepos of the hub's code host, from ${repo}.` };
+      if (problem) warnings.push(`The job ${id} can't create issues in ${target}. ${problem.error}${problem.fix ? ` ${problem.fix}` : ""}`);
+    }
   }
   const listed = new Set(Object.values(outpost.containers ?? {}).flatMap((container) => container.policies));
   for (const id of listed) {

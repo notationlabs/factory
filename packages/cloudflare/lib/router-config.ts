@@ -18,6 +18,7 @@ const codeHostEntry = v.object({
   provider: v.string(),
   connection: v.string(),
   allow: repoPatterns,
+  issueRepos: v.optional(v.array(v.object({ repo: v.string(), from: repoPatterns }))),
 });
 
 // The fields other than `provider` are the provider's own, such as GitHub's users.

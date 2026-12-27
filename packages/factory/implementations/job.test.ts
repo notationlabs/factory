@@ -40,6 +40,13 @@ test("a job needs an issue selector with labels, a runtime and a run function", 
   assert.deepEqual(jobs!.resource.match.actions, ["labeled"]);
 });
 
+test("a job names the repos that it can create issues in", async () => {
+  assert.deepEqual((await collect(() => ({ run, issueRepos: ["acme/docs"] }))).jobs!.resource.issueRepos, ["acme/docs"]);
+  for (const repo of ["docs", "acme/..", "acme/docs/issues", "https://github.com/acme/docs"]) {
+    await assert.rejects(collect(() => ({ run, issueRepos: [repo] })), /owner\/name/);
+  }
+});
+
 test("a job contributes the events that pause and resume it, from any channel", async () => {
   const from = github.collaborators();
   const declare = (events: (channel: github.Channel) => object) => collectOutpost(async () => {

@@ -8,11 +8,19 @@ export type JobIssue = { number: number; title: string; body: string | null };
  */
 type StepValue = { readonly step: number };
 
+type Notes = {
+  /**
+   * What the agent wrote for the step's `notes`, up to 30,000 characters. It's empty if the agent had nothing to write,
+   * and `undefined` if it gave no answer.
+   */
+  readonly notes?: string;
+};
+
 /** A commit of the default branch. */
 export type BaseCommit = StepValue & { readonly branch: string; readonly sha: string };
 
 /** Changes that an agent committed. The hub keeps the files' contents until the workflow publishes them. */
-export type Change = StepValue & { readonly summary: string; /** The paths that differ from the base. */ readonly files: string[] };
+export type Change = StepValue & Notes & { readonly summary: string; /** The paths that differ from the base. */ readonly files: string[] };
 
 /** A pull request at an exact commit. Publishing another change to it returns a new value. */
 export type PullRequest = StepValue & {
@@ -24,7 +32,7 @@ export type PullRequest = StepValue & {
 };
 
 /** An agent's verdict on an exact commit. */
-export type Review<Verdict extends string = DefaultVerdict> = StepValue & {
+export type Review<Verdict extends string = DefaultVerdict> = StepValue & Notes & {
   readonly commit: string;
   readonly verdict: Verdict;
   readonly summary: string;
@@ -51,6 +59,9 @@ export type CheckResults = StepValue & {
   readonly pending: string[];
 };
 
+/** An issue that `createIssue` created. */
+export type CreatedIssue = { readonly number: number; readonly url: string };
+
 type StepOptions = {
   /** The step's name in messages. An agent's step defaults to the agent's ID. */
   name?: string;
@@ -61,6 +72,8 @@ type StepOptions = {
 type AgentOptions = StepOptions & {
   /** JSON that the agent gets as its input, next to the issue. */
   context?: Record<string, unknown>;
+  /** Asks the agent for a text apart from its summary, such as "What the docs don't say about the API". The result has it as `notes`. */
+  notes?: string;
 };
 
 export type EditOptions = AgentOptions & {
@@ -112,6 +125,12 @@ export type JobContext = {
   merge(pull: PullRequest, approvals: (Review<string> | CommandResult | CheckResults)[]): Promise<boolean>;
   /** Comments on the issue, or on a pull request of the job. */
   comment(text: string, options?: { on?: PullRequest }): Promise<void>;
+  /**
+   * Creates an issue in another repo, as the hub's App. The job's `issueRepos` and the hub must both allow the repo.
+   * `body` is markdown, which can come from an agent. The hub removes its mentions, HTML and references to issues, and
+   * adds a link to the job's issue, and to `pull` if it's set.
+   */
+  createIssue(issue: { repo: string; title: string; body: string; pull?: PullRequest }): Promise<CreatedIssue>;
   /**
    * Runs `task` while the job has the lock `name`, which all jobs of the repo share. Jobs get it in the order that they
    * ask for it. `limit` is how many jobs can have it at the same time, and defaults to 1. If jobs ask for

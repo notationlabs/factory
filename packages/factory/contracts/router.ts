@@ -25,11 +25,16 @@ export type ConnectionEntry = {
 /** Repos a code host serves: all of `owner`'s, or just `owner/repo`. */
 export type RepoPattern = { owner: string; repo?: string };
 
+/** A repo, as `owner/name`, that the jobs of the repos in `from` can create issues in. */
+export type IssueRepo = { repo: string; from: RepoPattern[] };
+
 /** In the router's config: which repos get outposts, and the connection their tokens are minted through. */
 export type CodeHostEntry = {
   provider: string;
   connection: string;
   allow: RepoPattern[];
+  /** Where jobs can create issues with `createIssue`. Without it, they can't. */
+  issueRepos?: IssueRepo[];
 };
 
 /** In the router's config: the name the router reaches a token provider by, and the repos whose outposts can get its tokens. */

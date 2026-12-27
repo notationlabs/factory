@@ -4,8 +4,15 @@ import type { CodeHost as CodeHostContract, RepoPattern } from "@notation/factor
 import * as v from "valibot";
 import type { Connection } from "./connection.ts";
 
+const repoPatterns = v.array(v.object({ owner: v.string(), repo: v.optional(v.string()) }));
+
 const codeHostConfig = v.object({
-  allow: v.array(v.object({ owner: v.string(), repo: v.optional(v.string()) })),
+  allow: repoPatterns,
+  /**
+   * The repos that jobs can create issues in, as the App. Each `repo` is an `owner/name`, and `from` are the repos whose
+   * jobs can do it. A `repo` needs the App, but no outpost.
+   */
+  issueRepos: v.optional(v.array(v.object({ repo: v.pipe(v.string(), v.regex(/^[\w-]+\/(?!\.{1,2}$)[\w.-]+$/, "Use owner/name")), from: repoPatterns }))),
 });
 export type CodeHostConfig = v.InferInput<typeof codeHostConfig>;
 
@@ -27,7 +34,7 @@ export class CodeHost
   readonly allow: RepoPattern[];
 
   constructor(id: string, { connection, ...config }: CodeHostOptions) {
-    const { allow } = v.parse(codeHostConfig, config);
+    const { allow, issueRepos } = v.parse(codeHostConfig, config);
     super("github/CodeHost", id, config);
     this.connection = connection;
     this.allow = allow;
@@ -39,6 +46,7 @@ export class CodeHost
         provider: "github",
         connection: this.connection.name,
         allow,
+        ...(issueRepos && { issueRepos }),
       },
     });
   }

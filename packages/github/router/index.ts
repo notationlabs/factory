@@ -504,7 +504,9 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
           // The person who opens an issue gives it the labels that it opens with. Anyone can have added a later one.
           if (data.action === "opened") return checkAuthor(s.from, data.author, teams);
           const app = await auth();
-          const { user, at } = await labelledBy(app, delivery.repo, (delivery.payload as Payload).issue!.number, s.labels!, delivery.at!);
+          const { user, at } = await labelledBy(app, delivery.repo, (delivery.payload as Payload).issue!.number, s.labels!, {
+            label: data.label!, login: data.actor!.login, at: delivery.at!,
+          });
           const person = authorOf({ user });
           await resolveRoles(metadataToken(app, delivery.repo), delivery.repo, [person]);
           return { ...(await checkAuthor(s.from, person, teams)), at };

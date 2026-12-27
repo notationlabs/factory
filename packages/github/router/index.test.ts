@@ -694,6 +694,26 @@ test("another label on a new issue pauses its job only if an allowed person adde
   // Someone else removed the label and added it again before the first webhook arrived.
   const later = [...by("bob"), event("unlabeled", "paused", "eve", 3), event("labeled", "paused", "eve", 4)];
   await withGithub({ roles, events: later }, async () => assert.deepEqual(await asks(2), { result: "allowed", at: time(1) }));
+  // All of it can happen in one second.
+  const once = later.map((change) => ({ ...change, created_at: later[0]!.created_at }));
+  await withGithub({ roles, events: once }, async () => assert.deepEqual(await asks(1), { result: "allowed", at: time(1) }));
+  // The labels that an issue opens with can be listed after the one that the webhook is about.
+  await withGithub({ roles, events: [event("labeled", "build", "bob", 1), event("labeled", "paused", "bob", 1)] }, async () =>
+    assert.deepEqual(await asks(1), { result: "allowed", at: time(1) }));
+  const both = selector({ actions: ["labeled"], labels: ["paused", "build"], mention: undefined, from: collaborators });
+  for (const last of ["bob", "eve"]) {
+    const first = last === "bob" ? "eve" : "bob";
+    const events = [event("labeled", "build", first, 1), event("labeled", "paused", last, 1), event("labeled", "docs", "bob", 1)];
+    const docs = labelled(1, "docs");
+    await withGithub({ roles, events }, async () => assert.deepEqual(
+      await keyed.match(both, await accepted("issues", { ...docs, issue: { ...docs.issue, labels: ["build", "paused", "docs"].map((name) => ({ name })) } }), [], "pause"),
+      { result: last === "bob" ? "allowed" : "denied", at: time(1) }, "the person who added the last of the labels counts"));
+  }
+  const removed = [event("labeled", "paused", "bob", 1), event("unlabeled", "paused", "bob", 2), event("labeled", "build", "bob", 4)];
+  await withGithub({ roles, events: removed }, async () => {
+    setTimeout(() => removed.splice(2, 0, event("labeled", "paused", "bob", 3)), 100);
+    assert.deepEqual(await asks(4), { result: "allowed", at: time(3) }, "GitHub lists the second addition late");
+  });
   const events: object[] = [];
   await withGithub({ roles, events }, async () => {
     setTimeout(() => events.push(...by("bob")), 100);

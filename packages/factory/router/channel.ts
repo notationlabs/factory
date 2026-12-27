@@ -131,13 +131,14 @@ interface ChannelBase<E> {
    * With `command`, the event doesn't start anything, and tells a job to
    * pause or resume. Its text isn't given to an agent, so only the person
    * who acted needs to match `from`, and not the author of the post that
-   * they acted on. A new post counts as adding the labels that it has.
+   * they acted on. With `pause`, a new post counts as adding the labels
+   * that it has.
    */
   match(
     selector: unknown,
     delivery: Delivery<E>,
     selectors: unknown[],
-    command?: boolean,
+    command?: "pause" | "resume",
   ): AuthorCheck | undefined | Promise<AuthorCheck | undefined>;
   /** Publishes and merges a job candidate or reads its checks. */
   job?(repo: string, action: JobAction): Promise<JobResponse>;

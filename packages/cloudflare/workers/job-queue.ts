@@ -18,6 +18,9 @@ const issueKey = (request: JobRequest) => `issue/${request.issue.number}/${reque
 const pauseKey = (issue?: number, job = "*") => `paused/${issue === undefined ? "repo" : `issue/${issue}`}/${job}`;
 /** The key of a queued job's `JobPauses`, from the key of the job. */
 const pausesKey = (job: string) => job.replace("pending/", "job-pauses/");
+/** When the last pause or resume of a key happened. */
+type PauseEvent = { at: number; paused: boolean };
+
 const programKey = (hash: string) => `program/${hash}`;
 /** A key for each job that uses a program, so that the last one deletes it. */
 const programUse = (hash: string, job = "") => `program-use/${hash}/${job}`;
@@ -134,9 +137,14 @@ export class JobQueue extends DurableObject<RouterEnv> {
         await tx.put(seen, true);
       }
       if (at !== undefined) {
-        const last = `pause-event/${key}`;
-        if ((await tx.get(last) as number ?? 0) > at) return undefined;
-        await tx.put(last, at);
+        const [last, cleared] = await Promise.all([key, pauseKey(issue)].map((each) => tx.get(`pause-event/${each}`))) as (PauseEvent | undefined)[];
+        // GitHub's times are in seconds. If a pause and a resume have the same time, the pause wins, since it can be undone.
+        if (last && (at < last.at || (at === last.at && last.paused && !paused))) return undefined;
+        if (cleared && at < cleared.at) return undefined;
+        await tx.put(`pause-event/${key}`, { at, paused } satisfies PauseEvent);
+      } else if (!paused && !name) {
+        // An event from before this resume must not pause the jobs again.
+        await tx.put(`pause-event/${key}`, { at: Math.floor(Date.now() / 1000) * 1000, paused } satisfies PauseEvent);
       }
       if (paused) await tx.put(key, true);
       else if (name) await tx.delete(key);
@@ -226,7 +234,8 @@ export class JobQueue extends DurableObject<RouterEnv> {
     const now = Date.now();
     grantLocks(queue.map(({ job }) => job), now);
     const due = queue.filter((queued) => !failed.has(queued) && isDue(queued.job, watches, now));
-    let wake = Math.min(...queue.filter((queued) => !due.includes(queued)).map(({ job }) => job.wake ?? Infinity));
+    // A failed job may be due already, and must wait for the next try.
+    let wake = Math.min(...queue.filter((queued) => !due.includes(queued) && !failed.has(queued)).map(({ job }) => job.wake ?? Infinity));
     const steps = due.slice(0, MAX_ADVANCED).map((queued) => this.advance(queued, watches, store, now));
     if (due.length > steps.length) wake = now;
     if (failed.size || queue.length < records.size) wake = Math.min(wake, fallback);

@@ -320,13 +320,13 @@ const switchJobs = async (
   const { issue } = (delivery.payload ?? {}) as { issue?: { number: number; pull_request?: unknown } };
   // An event on a pull request isn't for an issue, and must not pause the job for all issues.
   if (provider === "github" && (!issue || issue.pull_request)) return names;
-  const commanded = async (selector: EventEntry | undefined) =>
+  const commanded = async (command: "pause" | "resume", selector: EventEntry | undefined) =>
     selector !== undefined && listens(outpost, selector, provider, name, delivery) &&
-    (await channel.match(selector.match, delivery, [], true))?.result === "allowed";
+    (await channel.match(selector.match, delivery, [], command))?.result === "allowed";
   for (const [id, job] of Object.entries(outpost.jobs ?? {})) {
-    const paused = await commanded(job.pause);
+    const paused = await commanded("pause", job.pause);
     // If an event asks for both, the job is only paused. A resume before it could let a step start.
-    if (!paused && !(await commanded(job.resume))) continue;
+    if (!paused && !(await commanded("resume", job.resume))) continue;
     if (!store.jobs) throw new Error("The hub has no job queue.");
     const jobs = await store.jobs.pause(delivery.repo, {
       paused, job: id, delivery: delivery.id, ...(delivery.at !== undefined && { at: delivery.at }), ...(provider === "github" && { issue: issue!.number }),

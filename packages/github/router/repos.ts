@@ -389,6 +389,16 @@ export const issuePost = async (auth: AppAuth, repo: string, issue: number) => {
   return (await (await ok(await github("GET", path, token), `GET ${path}`)).json()) as Omit<IssueComment, "id">;
 };
 
+/** Who added the last of `labels` to a new issue. An issue that isn't new can have more events than this reads. */
+export const labelledBy = async (auth: AppAuth, repo: string, issue: number, labels: string[]) => {
+  const token = await repoToken(auth, repo, { issues: "read" });
+  const path = `/repos/${repo}/issues/${issue}/events?per_page=100`;
+  type LabelEvent = { event: string; label?: { name: string }; actor?: IssueComment["user"] };
+  const events = (await (await ok(await github("GET", path, token), `GET ${path}`)).json()) as LabelEvent[];
+  const names = labels.map((label) => label.toLowerCase());
+  return events.filter(({ event, label }) => event === "labeled" && names.includes(label?.name.toLowerCase() ?? "")).at(-1)?.actor;
+};
+
 // GitHub uses /issues for both kinds of comment but checks pull_requests
 // permission when the number belongs to a pull request.
 type CommentTarget = { issue: number; pullRequest?: boolean };

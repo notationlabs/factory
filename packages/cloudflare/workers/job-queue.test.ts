@@ -453,6 +453,24 @@ test("a job without work takes the current config, whenever its runner tries to 
   });
 });
 
+test("a job that is due and whose pause can't be saved is tried again once a minute", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { queue, last, wait } = start(t, ship);
+  await queue.enqueue(1);
+  await queue.settle();
+  await queue.signal(last(), { kind: "claim" });
+  await queue.settle();
+  await queue.pause();
+  const { get } = queue.storage;
+  queue.storage.get = function (key) {
+    if (key.startsWith("job-pauses/")) throw new Error("offline");
+    return get.call(this, key);
+  };
+  wait(HOUR);
+  await queue.settle();
+  assert.equal(queue.alarm, Date.now() + MINUTE);
+});
+
 test("a job that is paused and resumed while its run is prepared doesn't send the run with the old config", async (t) => {
   const { queue, hub, last } = start(t, ship);
   const outpost = structuredClone(hub.outpost);
@@ -480,13 +498,13 @@ test("a job whose pause can't be saved keeps its lock", async (t) => {
   await queue.signal(last(), { kind: "claim" });
   await queue.pause({ issue: 1 });
   const { get } = queue.storage;
-  let failures = 1;
   queue.storage.get = function (key) {
-    if (key.startsWith("job-pauses/") && failures-- > 0) throw new Error("offline");
+    if (key.startsWith("job-pauses/")) throw new Error("offline");
     return get.call(this, key);
   };
   await queue.settle();
-  assert.equal(failures < 1, true);
+  assert.equal(queue.alarm, Date.now() + MINUTE, "it tries again in a minute");
+  queue.storage.get = get;
   assert.equal(hub.runs.length, 1);
   await queue.report(last());
   await queue.resume({ issue: 1 });
@@ -494,12 +512,34 @@ test("a job whose pause can't be saved keeps its lock", async (t) => {
   assert.deepEqual(hub.runs.map(({ job }) => job!.issue.number), [1, 1, 2, 2]);
 });
 
-test("an event that is older than the last one is ignored", async (t) => {
-  const { queue } = start(t, ship);
-  const event = { issue: 1, job: "change" };
-  assert.ok(await queue.resume({ ...event, delivery: "d2", at: 2000 }));
-  assert.equal(await queue.pause({ ...event, delivery: "d1", at: 1000 }), undefined);
-  assert.ok(await queue.pause({ ...event, delivery: "d3", at: 2000 }));
+test("events that arrive in the wrong order can't let a paused job merge", async (t) => {
+  for (const [pausedAt, resumedAt] of [[2000, 1000], [2000, 2000]] as const) for (const pauseFirst of [true, false]) {
+    await t.test(`paused at ${pausedAt} and resumed at ${resumedAt}, ${pauseFirst ? "pause" : "resume"} first`, async (t) => {
+      const { queue, hub, last, kinds } = start(t, ship);
+      await queue.enqueue(1);
+      await queue.settle();
+      while (!kinds().includes("publish")) {
+        await queue.finish(last());
+        await queue.settle();
+      }
+      assert.ok(await queue.signal(last(), { kind: "claim" }));
+      const pause = () => queue.pause({ issue: 1, job: "change", delivery: "d1", at: pausedAt });
+      const resume = () => queue.resume({ issue: 1, job: "change", delivery: "d2", at: resumedAt });
+      for (const send of pauseFirst ? [pause, resume] : [resume, pause]) await send();
+      await queue.report(last());
+      await queue.settle();
+      assert.deepEqual(hub.main, ["base-0"]);
+      assert.ok(await queue.resume({ issue: 1, job: "change", delivery: "d3", at: 3000 }));
+    });
+  }
+  await t.test("a pause from before a resume by the CLI", async (t) => {
+    const { queue, wait } = start(t, ship);
+    const at = Date.now();
+    wait(5000);
+    await queue.resume({ issue: 1 });
+    assert.equal(await queue.pause({ issue: 1, job: "change", delivery: "d1", at }), undefined);
+    assert.ok(await queue.pause({ issue: 1, job: "change", delivery: "d2", at: at + 5000 }));
+  });
 });
 
 test("a runner that claimed its run isn't stopped by the limit of the wait for its image", async (t) => {

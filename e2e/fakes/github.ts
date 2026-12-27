@@ -225,6 +225,10 @@ export class FakeGithub {
         return json({}, 201);
       }],
       ["GET issues/(\\d+)", (number = "") => json(this.issue(repo, Number(number)))],
+      ["GET issues/(\\d+)/events", (number = "") => {
+        const { labels, user } = this.issue(repo, Number(number));
+        return json(labels.map((label) => ({ event: "labeled", label, actor: user })));
+      }],
       ["GET issues/(\\d+)/comments", (number = "") => json(this.issue(repo, Number(number)).comments)],
       ["POST issues/(\\d+)/comments", (number = "") => {
         const comment: Comment = { id: ++this.#ids, body: body.body, user: BOT, performed_via_github_app: { id: Number(APP_ID) }, reactions: new Map() };

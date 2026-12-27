@@ -221,12 +221,14 @@ const withGithub = async (
     roles = {},
     issue = {},
     comments = [],
+    events = [],
     deleted = [],
     teams = {},
   }: {
     roles?: Record<string, string>;
     issue?: object;
     comments?: object[];
+    events?: object[];
     deleted?: number[];
     /** Each team's members, as `org/team`, and their membership's state. */
     teams?: Record<string, Record<string, string>>;
@@ -276,6 +278,7 @@ const withGithub = async (
       return Response.json({ id: 500 + posted.length });
     }
     if (url.pathname.endsWith("/comments")) return Response.json(comments);
+    if (url.pathname.endsWith("/events")) return Response.json(events);
     if (/\/issues\/\d+$/.test(url.pathname)) return Response.json(issue);
     return new Response("Not Found", { status: 404 });
   }) as typeof fetch;
@@ -622,7 +625,7 @@ const labelEvent = (action: string, label: string, labels: string[], sender = "c
 test("adding and removing a label tells a job to pause and resume, if the person who did it is allowed", async () => {
   const pause = selector({ actions: ["labeled"], labels: ["paused"], mention: undefined, from: collaborators });
   const resume = selector({ actions: ["unlabeled"], labels: ["paused"], mention: undefined, from: collaborators });
-  const asks = async (s: unknown, payload: object) => channel.match(s, await accepted("issues", payload), [], true);
+  const asks = async (s: unknown, payload: object) => channel.match(s, await accepted("issues", payload), [], s === resume ? "resume" : "pause");
   await withGithub({ roles: { carol: "write" } }, async () => {
     assert.deepEqual(await asks(pause, labelEvent("labeled", "Paused", ["build", "paused"])), { result: "allowed" });
     assert.deepEqual(await asks(resume, labelEvent("unlabeled", "paused", ["build"])), { result: "allowed" });
@@ -643,7 +646,7 @@ test("a comment pauses a job only if it has the mention, and its author wrote it
   const pause = selector({ actions: ["created", "edited"], mention: "/pause", from: collaborators });
   const { comment, issue } = commentPayload;
   const asks = async (over: object, body = "/pause") =>
-    channel.match(pause, await accepted("issue_comment", { ...commentPayload, sender: { login: "carol" }, comment: { ...comment, body, user: { login: "carol" } }, ...over }), [], true);
+    channel.match(pause, await accepted("issue_comment", { ...commentPayload, sender: { login: "carol" }, comment: { ...comment, body, user: { login: "carol" } }, ...over }), [], "pause");
   await withGithub({ roles: { carol: "write", dave: "write" } }, async () => {
     assert.deepEqual(await asks({}), { result: "allowed" });
     assert.equal(await asks({}, "Please /paused"), undefined);
@@ -659,24 +662,43 @@ test("an issue opened with the pause label counts as pausing it, by the person w
   const asks = async (labels: string[], login: string, s: unknown = pause) => {
     const payload = labelEvent("opened", "", labels, login);
     const issue = { ...payload.issue, user: { login } };
-    return channel.match(s, await accepted("issues", { ...payload, issue, label: undefined }), [], true);
+    return channel.match(s, await accepted("issues", { ...payload, issue, label: undefined }), [], "pause");
   };
   await withGithub({ roles: { bob: "write" } }, async () => {
     assert.deepEqual(await asks(["build", "paused"], "bob"), { result: "allowed" });
     assert.deepEqual(await asks(["build", "paused"], "eve"), { result: "denied" });
     assert.equal(await asks(["build"], "bob"), undefined);
     assert.equal(await asks(["paused"], "bob", selector({ actions: ["unlabeled"], labels: ["paused"], mention: undefined, from: collaborators })), undefined);
-    // GitHub can deliver the event of another first label before the one of the new issue.
-    const first = (login: string, updated_at: string) => {
-      const payload = labelEvent("labeled", "build", ["build", "paused"], login);
-      return { ...payload, issue: { ...payload.issue, user: { login: "bob" }, created_at: "2026-01-01T00:00:00Z", updated_at } };
-    };
-    const early = await accepted("issues", first("bob", "2026-01-01T00:00:01Z"));
-    assert.equal(early.at, Date.parse("2026-01-01T00:00:01Z"));
-    assert.deepEqual(await channel.match(pause, early, [], true), { result: "allowed" });
-    assert.equal(await channel.match(pause, await accepted("issues", first("bob", "2026-01-01T00:01:00Z")), [], true), undefined);
-    assert.equal(await channel.match(pause, await accepted("issues", first("eve", "2026-01-01T00:00:01Z")), [], true), undefined);
-    // Someone else can have added the pause label, so another label by an allowed person doesn't pause the job.
-    assert.equal(await channel.match(pause, await accepted("issues", labelEvent("labeled", "build", ["paused", "build"], "bob")), [], true), undefined);
+  });
+});
+
+test("another label on a new issue pauses its job only if an allowed person added the pause label", async () => {
+  const pause = selector({ actions: ["labeled"], labels: ["paused"], mention: undefined, from: collaborators });
+  const labelled = (seconds: number, label = "build") => {
+    const payload = labelEvent("labeled", label, ["build", "paused"], "bob");
+    const dates = { created_at: "2026-01-01T00:00:00Z", updated_at: new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString() };
+    return { ...payload, issue: { ...payload.issue, user: { login: "bob" }, ...dates } };
+  };
+  const asks = async (seconds: number, command: "pause" | "resume" = "pause") => keyed.match(pause, await accepted("issues", labelled(seconds)), [], command);
+  const by = (login: string) => [
+    { event: "labeled", label: { name: "Paused" }, actor: { login } },
+    { event: "labeled", label: { name: "build" }, actor: { login: "bob" } },
+  ];
+  const roles = { bob: "write", eve: "triage" };
+  await withGithub({ roles, events: by("bob") }, async () => {
+    assert.deepEqual(await asks(1), { result: "allowed" });
+    assert.equal(await asks(1, "resume"), undefined);
+    assert.equal(await asks(60), undefined, "the event of the pause label has arrived by now");
+  });
+  await withGithub({ roles, events: by("eve") }, async () => assert.deepEqual(await asks(1), { result: "denied" }));
+  await withGithub({ roles, events: [] }, async () => assert.equal(await asks(1), undefined));
+});
+
+test("a comment happened when it was written or edited, and not when its issue last changed", async () => {
+  const issue = { ...commentPayload.issue, updated_at: "2026-01-01T00:10:00Z" };
+  const comment = { ...commentPayload.comment, updated_at: "2026-01-01T00:00:05Z" };
+  await withGithub({}, async () => {
+    assert.equal((await accepted("issue_comment", { ...commentPayload, issue, comment })).at, Date.UTC(2026, 0, 1, 0, 0, 5));
+    assert.equal((await accepted("issues", { ...labelEvent("labeled", "x", ["x"]), issue })).at, Date.UTC(2026, 0, 1, 0, 10));
   });
 });

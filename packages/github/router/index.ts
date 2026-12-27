@@ -27,6 +27,7 @@ import {
   installationRepos,
   issueComments,
   issuePost,
+  labelledBy,
   PUSH_ROLES,
   reactEyes,
   readDir,
@@ -83,7 +84,7 @@ export type GithubEvent = {
   labels: string[];
   /** The label that the event added or removed. */
   label?: string;
-  /** Whether the event is a part of opening the issue: the issue opened, or its author gave it a first label. */
+  /** Whether the event is the opening of the issue, or a label that was added so soon after it that the event of an earlier label can still be on its way. */
   opening?: boolean;
 };
 
@@ -103,12 +104,11 @@ const authorOf = (post: Post): Author => ({
 });
 
 /**
- * Whether the event is a part of opening the issue. GitHub sends an event for the new issue and one for each label that
- * it was opened with, and they can arrive in any order. Nobody else has had the time to add a label then.
+ * Whether the labels that the issue has can be news. GitHub sends an event for the new issue and one for each label that
+ * it was opened with, in any order. It dates those labels up to about three seconds after the issue.
  */
-const isOpening = ({ action, issue, sender }: any) =>
-  action === "opened" || (action === "labeled" && sender?.login === issue?.user?.login &&
-    Date.parse(issue?.updated_at) - Date.parse(issue?.created_at) <= 2000);
+const isOpening = ({ action, issue }: any) =>
+  action === "opened" || (action === "labeled" && Date.parse(issue?.updated_at) - Date.parse(issue?.created_at) <= 10_000);
 
 /** Whether an issue or comment event with `action` posted a message. Other events, such as adding a label, start a run with what happened. */
 const postsMessage = (action: string) => action === "opened" || action === "created" || action === "edited";
@@ -318,15 +318,18 @@ const selects = (selector: Selector, event: GithubEvent, selectors: Selector[]) 
 
 /** Whether the event tells a job to pause or resume. A comment has to mention the selector's `mention` each time. */
 const commands = (selector: Selector, event: GithubEvent) => {
-  const { actions, labels, mention } = selector;
-  // The person who opens an issue adds its first labels, and a job can start before the event of its pause label arrives.
-  if (event.opening && actions.includes("labeled") && labels?.length && !mention) {
-    return labels.every((l) => hasLabel(event.labels, l));
-  }
+  const { labels } = selector;
   // Another label on an issue that has the selector's labels isn't a new command.
   if (event.action === "labeled" && labels?.length && !hasLabel(labels, event.label ?? "")) return false;
   return selects({ ...selector, listen: false }, event, []);
 };
+
+/**
+ * Whether a new issue has the labels that pause its job, although the event is about something else. Without this, the
+ * job can start before the event of its pause label arrives.
+ */
+const opensPaused = ({ actions, labels, mention }: Selector, event: GithubEvent) =>
+  Boolean(event.opening && actions.includes("labeled") && labels?.length && !mention && labels.every((l) => hasLabel(event.labels, l)));
 
 /** Whether a user author set names the person, by account id or by login. Logins match without case. */
 const isUser = (set: AuthorSet, person: { login: string; id?: number }) =>
@@ -473,6 +476,7 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       // The App's own replies would otherwise start runs.
       const post = event === "issue_comment" ? payload.comment : payload.issue;
       if (String(post?.performed_via_github_app?.id ?? "") === appId) return onlyEnded("posted by this App");
+      const happened = Date.parse((payload.comment ?? payload.issue)?.updated_at);
       await resolveRoles(metadataToken(await auth(), repo), repo, [data.author, ...(data.actor ? [data.actor] : [])]);
       return {
         status: "accepted",
@@ -483,7 +487,7 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
           event,
           data,
           payload: eventPayload(payload),
-          ...(Date.parse(payload.issue?.updated_at) && { at: Date.parse(payload.issue.updated_at) }),
+          ...(happened && { at: happened }),
           ...(typeof post?.html_url === "string" && { url: post.html_url }),
           ...(ended && { ended }),
         },
@@ -494,11 +498,22 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       const s = selector as Selector;
       if (command) {
         const { data } = delivery;
-        if (!commands(s, data)) return undefined;
+        const teams = teamCheck(auth);
+        if (!commands(s, data)) {
+          if (command !== "pause" || !opensPaused(s, data)) return undefined;
+          // The person who opens an issue gives it the labels that it opens with. Anyone can have added a later one.
+          if (data.action === "opened") return checkAuthor(s.from, data.author, teams);
+          const app = await auth();
+          const user = await labelledBy(app, delivery.repo, (delivery.payload as Payload).issue!.number, s.labels!);
+          if (!user) return undefined;
+          const person = authorOf({ user });
+          await resolveRoles(metadataToken(app, delivery.repo), delivery.repo, [person]);
+          return checkAuthor(s.from, person, teams);
+        }
         // Someone else can edit a post, and the event has only the role of its author.
         const { sender } = delivery.payload as Payload;
         if (data.action === "edited" && sender.login !== data.author.login) return { result: "denied" };
-        return checkAuthor(s.from, data.actor ?? data.author, teamCheck(auth));
+        return checkAuthor(s.from, data.actor ?? data.author, teams);
       }
       return selects(s, delivery.data, selectors as Selector[])
         ? checkEvent(s.from, delivery.data, teamCheck(auth))

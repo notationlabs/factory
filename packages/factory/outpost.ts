@@ -11,4 +11,4 @@ export { Outpost, OutpostGroup } from "./implementations/outpost.ts";
 export { Policy, type PolicyOptions } from "./implementations/policy.ts";
 export { Trigger, type TriggerOptions } from "./implementations/trigger.ts";
 export { OutpostConfig } from "./resources/outpost-config.ts";
-export { Job, type JobOptions } from "./implementations/job.ts";
+export { Job, type JobOptions, type NodeJobOptions } from "./implementations/job.ts";

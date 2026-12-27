@@ -1,10 +1,12 @@
 # Unattended jobs
 
-Use a `Job` to take a labelled GitHub issue through implementation, review, testing and sign-off. The hub opens the pull request, merges the approved commit and posts the outcome on the issue. If the job stops, the comment explains why.
+A `Job` runs a workflow for a labelled GitHub issue, without a person in the loop. The workflow is a function in `.factory/infra.ts`. In it, you mix agents with ordinary code and commands, and decide what happens next from their results.
 
-## Declare a job
+Factory runs each step of the function and saves its result. It doesn't decide the order of the steps, how many reviews a change needs, or when to give up. If you don't want to write that yourself, use the [workflow that Factory includes](#use-the-included-workflow).
 
-Use the GitHub connection that the hub uses as its code host. Give each agent a prompt in the default branch's `.factory/` directory. In this example, the repository runs a GitHub Actions check called `integration-tests` on pull requests.
+## Write a workflow
+
+This job builds an issue, tests and reviews the result, sends problems back to the builder, and merges the pull request:
 
 ```ts [.factory/infra.ts]
 import { Container, Job } from "@notation/factory";
@@ -19,59 +21,204 @@ const agent = (id: string) => new claude.Agent(id, {
 });
 const builder = agent("builder");
 const reviewer = agent("reviewer");
-const tester = agent("tester");
-const lead = agent("lead");
 
 new Job("feature", {
   event: issues.issue({ labels: ["build"], from: github.collaborators() }),
   container: dev,
-  requiredChecks: ["integration-tests"],
-  workflow: (node) => {
-    const implement = node("implement", { agent: builder });
-    const review = node("review", [implement], { agent: reviewer });
-    const test = node("test", [implement], {
-      agent: tester,
-      check: 'node "$FACTORY_BASE_DIR/.factory/check.mjs"',
-      secrets: ["TEST_API_TOKEN"],
+  run: async ({ base, edit, exec, review, publish, lock, merge }) => {
+    let pull = await publish(await edit(builder));
+
+    return lock("merge", async () => {
+      for (let round = 1; round <= 5; round++) {
+        const main = await base();
+        if (main.sha !== pull.base) {
+          pull = await publish(await edit(builder, { at: pull, base: main }));
+        }
+
+        const tests = await exec("npm test", { at: pull });
+        const opinion = await review(reviewer, { at: pull, context: { tests } });
+        if (tests.code === 0 && opinion.verdict === "approved") {
+          if (await merge(pull, [tests, opinion])) return `It merged #${pull.number}.`;
+        } else {
+          const findings = opinion.summary;
+          pull = await publish(await edit(builder, { at: pull, context: { findings, tests } }));
+        }
+      }
+      throw new Error("The change was not ready after five rounds.");
     });
-    return node("sign-off", [review, test], { agent: lead });
   },
 });
 ```
 
-Open an issue with the `build` label or add it later. Factory checks the issue author against `from`. When someone adds a label, they must also match `from`. With multiple labels, the issue must have all of them and the added label must be among them. To listen only for added labels, set `actions: ["labeled"]`.
+1. `edit` runs the builder in a checkout of the default branch. The builder commits its work there, and `publish` opens a pull request with it.
+2. `lock` makes the jobs of this repository take turns for the rest of the workflow. The builds before it run at the same time.
+3. If another job has merged in the meantime, the builder merges the new default branch into the pull request and resolves the conflicts.
+4. `exec` runs the tests, and `review` asks the reviewer for a verdict. Both get the pull request's exact commit.
+5. `merge` merges that commit, or the builder gets the findings and the next round starts.
 
-Declare another job with a different name and label for another workflow. The hub processes jobs in order for each repository. Ordinary triggers still run independently.
+The text that the workflow returns is posted on the issue. If the workflow throws, the job stops and the error is posted on the issue.
 
-If a job stops, fix the cause and reapply the label. For jobs that listen for `labeled`, this starts a fresh job with the current issue text and workflow. If the previous job opened a pull request, Factory leaves it as it is and uses a separate branch for the new job. Replaying a webhook cannot start another job. The hub also ignores labels while the same job is queued or running on the issue, and after it merges.
+## Steps
 
-The hub saves the workflow, agent settings and startup file mappings when it queues a job. Edits apply to new jobs. The runner reads the files themselves from the base commit for the current round. Removing the job, its container or access to required secrets stops the job.
+The function's argument has the issue as `issue`, the repository's name as `repo`, and these steps:
 
-## Review and repair
+| Step | What it does |
+| :--- | :--- |
+| `base()` | Reads the latest commit of the default branch. |
+| `edit(agent, { at, base, context })` | Runs an agent that changes the code. Returns the change with its `summary` and the paths of its `files`. |
+| `review(agent, { at, verdicts, context })` | Runs an agent that evaluates a commit. Returns its `verdict` and `summary`. |
+| `exec(command, { at, env })` | Runs a shell command. Returns its exit `code`, `stdout` and `stderr`. |
+| `publish(change, { title, body })` | Opens a pull request with the change. If the change started at a pull request, updates that pull request. |
+| `checks(pull, names)` | Waits up to two hours for GitHub Actions checks. Returns the names that `passed` and `failed`. If the default branch moves, it stops waiting and returns the rest as `pending`. |
+| `merge(pull, approvals)` | Merges the pull request's exact commit. Returns `false` if the default branch has moved. |
+| `comment(text, { on })` | Comments on the issue, or on a pull request of the job. |
+| `lock(name, { limit }, task)` | Runs `task` when no more than `limit` jobs have the lock. The limit defaults to 1, and you can leave it out. |
 
-Declare dependencies before the nodes that need them. Start with a builder and return the final sign-off node. Every node must contribute to sign-off, directly or through its dependants.
+`at` is a commit from `base()` or a pull request. The default is the default branch as it is now.
 
-The builder commits locally. The hub publishes those files on a branch and opens a pull request. Review and test agents can now run in parallel. Each gets a fresh checkout of the same commit, the issue as it arrived, and completed results. Agents get their instructions and startup files from the base commit. They get no container policy tokens and cannot use the hub's GitHub credentials to push.
+`edit`, `review` and `exec` each run in a new container with a fresh checkout. They also accept a `name` for messages, and the `secrets` that they need. A step that fails throws an error, which the workflow can catch. For example, `edit` and `review` throw when the agent replies that it's blocked.
 
-Factory asks agents for a JSON reply such as `{"verdict":"fix","summary":"The parser drops empty lines."}`. Give each agent the criteria for its decision in its prompt. The hub keeps up to 16,000 characters of each summary and marks any cut.
+Steps that don't depend on each other can run at the same time:
 
-The hub includes the builder's summary in the pull request description. At the end of each round it posts the commit, verdicts, summaries, test names and results, and any GitHub Actions results it checked. Keep credentials and private data out of summaries and test names.
+```ts
+const [tests, opinion] = await Promise.all([
+  exec("npm test", { at: pull }),
+  review(reviewer, { at: pull }),
+]);
+```
 
-| Verdict | What the hub does |
-| --- | --- |
-| `approved` | Starts dependants once all their dependencies approve. |
-| `fix` | Collects findings from the running agents and asks the builder to repair the existing pull request. |
-| `blocked` | Stops and reports the reason on the issue. |
+### Tell agents what to do
 
-If the agent omits a verdict or the builder leaves uncommitted changes or exceeds the size limit, the runner asks the agent to correct the problem in the same checkout. It allows two corrections within the original time limit. It runs the check only once for that attempt.
+An agent's `systemPrompt` is a file in `.factory/` on the default branch. The agent's input is JSON with the `issue`, the `base` commit, the pull request as `candidate`, and everything in `context`.
 
-After a repair, the hub requires fresh reviews, checks and sign-off on the new commit. It allows up to three rounds of repairs. If a container disappears, the hub retries the interrupted node up to three times. Completed siblings keep their results for that commit. Make external operations safe to repeat if a container stops before reporting success.
+A reviewer chooses between `approved` and `fix`. Set `verdicts` to ask another question, and use the answer in your code:
 
-## Require evidence from tests
+```ts
+const { verdict } = await review(planner, { verdicts: ["small", "large"] });
+if (verdict === "large") return "This issue needs a plan from a person.";
+```
 
-Set `check` on a node after the builder. Before starting that agent, the runner executes the command with `sh -c` in a separate checkout of the candidate commit. The agent gets a clean checkout even if the check generates files. `FACTORY_BASE_SHA` is the base commit and `FACTORY_BASE_DIR` is a separate checkout of it. Use the latter for the script that decides which tests to run.
+Agents' summaries are posted in public places such as the pull request. The hub keeps up to 16,000 characters of each summary.
 
-Print a nonempty JSON array on standard output. Send other output to standard error. Include the name of each test and its status, including skipped tests.
+### Run commands
+
+A command can use `FACTORY_BASE_SHA`, the default branch's commit that the checkout includes, and `FACTORY_BASE_DIR`, a separate checkout of that commit. Use a script from `FACTORY_BASE_DIR` to decide which tests to run, because an agent can change the one in its own checkout.
+
+Don't put text from an issue into a command, since the shell would run it. Pass it in `env`:
+
+```ts
+await exec('node "$FACTORY_BASE_DIR/.factory/check-title.mjs" "$TITLE"', { at: pull, env: { TITLE: issue.title } });
+```
+
+### Use secrets
+
+List the names of the [outpost secrets](./secrets.md#outpost-secrets) that the workflow uses in the job's `secrets`. Then name them on each step that needs them:
+
+```ts
+new Job("feature", {
+  // …
+  secrets: ["TEST_API_TOKEN"],
+  run: async ({ exec }) => {
+    await exec("npm test", { secrets: ["TEST_API_TOKEN"] });
+  },
+});
+```
+
+Other steps don't get the secret. Code in the checkout can read it, so grant only the access that the step needs. A missing or empty secret prevents the step from starting.
+
+## Rules for workflow code
+
+The hub doesn't keep the function in memory while an agent works for an hour. Each time a step finishes, it runs the function again from the start, and gives it the saved results of the steps that already finished. **Your code runs many times, but each step runs once.** This is how a job survives a restart of the hub.
+
+So the function must make the same decisions every time it runs:
+
+- Decide only from the issue and from the results of steps.
+- Wait only for steps. The function has no network access, so use `exec` to call other programs.
+- Don't keep state outside the function. A variable outside it starts from its first value every time.
+
+`Date` and `Math.random()` are safe, since they give the same values every time. If the function asks for different steps than before, the job stops and says so. A job also stops after 500 steps.
+
+## Start a job
+
+Open an issue with the job's label, or add the label later. Factory checks the issue's author against `from`. When someone adds a label, they must also match `from`. With multiple labels, the issue must have all of them and the added label must be among them. To listen only for added labels, set `actions: ["labeled"]`.
+
+If a job stops, fix the cause and apply the label again. This starts a new job with the issue's current text, and a new branch. The job's earlier pull request stays as it is. Factory ignores the label while the job is queued or running on the issue, and after it merged a pull request for it.
+
+A job keeps the config that it was queued with. The hub saves the workflow, the files that it imports, the agents' settings and the version of Factory's SDK, so a deploy doesn't change a running job. Two things come from elsewhere:
+
+- The agents' prompts and startup files come from the commit that the step's checkout is based on.
+- If you remove the job, its container or a secret that it uses, its running jobs stop.
+
+## Take turns
+
+Jobs of a repository run at the same time. Use `lock` where they must not. Jobs get the lock in the order that they ask for it, and lose it when the task ends or the job stops. All jobs of the repository share the locks, so two jobs with different workflows take turns if they use the same name.
+
+This job has at most three builders at work in the repository:
+
+```ts
+const change = await lock("build", { limit: 3 }, () => edit(builder));
+```
+
+If jobs ask for different limits, the lowest one applies. If a job needs two locks at the same time, take them in the same order in every workflow. Otherwise two jobs can wait for each other forever.
+
+Every running agent or command needs an instance of the job's container, and waits if [`maxInstances`](./containers.md) are in use.
+
+## What Factory guarantees
+
+Your workflow decides what a change has to pass. The hub makes sure that the steps mean what they say, whatever the workflow does:
+
+- Agents and commands can't write to GitHub. They get a read-only clone, no policy tokens, and only the secrets that the step names. Only the hub publishes and merges, and the workflow can only ask for it.
+- `merge` needs at least one approval, and every approval must be a positive result for the exact commit. An `approved` verdict, a command that exited with 0, and checks that all passed are positive. An approval of an earlier commit doesn't count, so a change after the review can't be merged by mistake.
+- `merge` fast-forwards the default branch to the approved commit, without a force push. The commit must include the latest default branch, or `merge` returns `false`.
+- The pull request must still be open, ready for review, and on the commit that the hub published. If someone else changed it, the step fails.
+- Changes to `.factory/` and `.github/workflows/` are refused.
+
+`merge` only checks the approvals that you pass to it. If a reviewer asked for a fix, your code has to act on it.
+
+The GitHub App must be able to fast-forward the default branch. GitHub calls this an [indirect merge](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/about-pull-request-merges#indirect-merges). An App with bypass permissions can update the branch without satisfying pull request rules, so pass the checks that you need to `merge`.
+
+A change can have up to 4 MiB of regular UTF-8 files. The limit includes the full JSON-encoded contents of each changed file, its path and mode. If the agent leaves uncommitted changes, exceeds the limit or omits the verdict, the runner asks it to correct this in the same checkout, up to two times.
+
+If a container disappears, the hub runs the step again in a new one, up to three times. Make a command safe to repeat if it changes something outside its container.
+
+## Use the included workflow
+
+`reviewedPullRequest` returns a workflow for a graph of agents. It's written with the steps on this page, in [one file](https://github.com/notationlabs/factory/blob/main/packages/factory/workflows/reviewed-pull-request.ts) that you can copy and change.
+
+```ts [.factory/infra.ts]
+import { reviewedPullRequest } from "@notation/factory/workflows";
+
+new Job("feature", {
+  event: issues.issue({ labels: ["build"], from: github.collaborators() }),
+  container: dev,
+  secrets: ["TEST_API_TOKEN"],
+  run: reviewedPullRequest({
+    requiredChecks: ["integration-tests"],
+    workflow: (node) => {
+      const implement = node("implement", { agent: builder });
+      const check = node("review", [implement], { agent: reviewer });
+      const test = node("test", [implement], {
+        agent: tester,
+        check: 'node "$FACTORY_BASE_DIR/.factory/check.mjs"',
+        secrets: ["TEST_API_TOKEN"],
+      });
+      return node("sign-off", [check, test], { agent: lead });
+    },
+  }),
+});
+```
+
+Declare the builder first, and return the node that signs off the work. Every other node must lead to the sign-off. The workflow does this:
+
+1. The builder implements the issue, and the hub opens a pull request.
+2. The other agents run once the agents that they depend on have approved. They get the results so far as `results`.
+3. Before and after the sign-off, the `requiredChecks` of GitHub Actions must pass.
+4. If an agent replies `fix`, or a check fails, the builder gets the findings and all reviews start again. It allows three repairs.
+5. The hub merges the commit that was signed off. If the default branch has moved, the builder integrates it and the reviews start again. It allows ten of these updates.
+
+The results of each round are posted on the pull request. Jobs with this workflow run one at a time in a repository.
+
+`check` is a command that runs before the node's agent. It prints a JSON array with the name and the status of each test, and nothing else on standard output:
 
 ```json
 [
@@ -80,16 +227,24 @@ Print a nonempty JSON array on standard output. Send other output to standard er
 ]
 ```
 
-A skipped or failed test requests a repair even if the agent approves. The same applies if the command times out, exits unsuccessfully, or returns invalid or empty evidence. The runner accepts up to 64,000 characters of JSON. The sign-off agent sees the named test results and the passing GitHub Actions checks.
+The agent gets the results as `tests`. A failed or skipped test requests a repair even if the agent approves. So does a command that fails, times out or prints something else.
 
-Use `secrets` to request [outpost secrets](./secrets.md#outpost-secrets) by environment variable name. A missing or empty required secret prevents the run from starting. The check and its agent can read the requested credentials. Grant only the access they need. Code in the checkout can use these credentials too.
+## Move from `workflow` to `run`
 
-## Merge requirements
+Before version 0.15, a job had this graph as its own options, `workflow` and `requiredChecks`. These options still work, and a later version will remove them. To move a job, pass them to `reviewedPullRequest`, and list the secrets of all nodes on the job:
 
-If you set `requiredChecks`, the hub waits up to two hours for the named GitHub Actions checks on the candidate commit. A failed, skipped or cancelled check requires repairs. The hub checks again after sign-off.
+```diff
+ new Job("feature", {
+   event: issues.issue({ labels: ["build"], from: github.collaborators() }),
+   container: dev,
+-  requiredChecks: ["integration-tests"],
+-  workflow: (node) => { /* … */ },
++  secrets: ["TEST_API_TOKEN"],
++  run: reviewedPullRequest({
++    requiredChecks: ["integration-tests"],
++    workflow: (node) => { /* … */ },
++  }),
+ });
+```
 
-The pull request must still be open, ready for review and on the expected branch and commit. If the default branch advances, the builder integrates the new base and the agents check the result again. The hub allows ten such updates per job, separate from the three repairs. If someone changes the pull request head outside Factory, the job stops.
-
-The GitHub App must be able to fast-forward the default branch. Factory advances it directly to the approved SHA without a force push. GitHub calls this an [indirect merge](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/about-pull-request-merges#indirect-merges). Review your repository rules before enabling jobs. Configure the checks you need explicitly. An App with bypass permissions can update the branch without satisfying pull request rules.
-
-Jobs can publish up to 4 MiB of changes to regular UTF-8 files. The limit includes the full JSON-encoded contents of each changed file, its path and mode. Jobs cannot change `.factory/` or `.github/workflows/`.
+Upgrade the hub first, since an older hub can't evaluate `run`.

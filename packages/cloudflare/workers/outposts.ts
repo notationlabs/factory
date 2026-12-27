@@ -116,9 +116,9 @@ export const outpostAccess = async (env: OutpostsEnv, repo: string, container: s
 /**
  * Posts `run` to the outpost Worker of its repo's container, signed with
  * the Worker's key. Resolves to "building" while the Worker is a
- * placeholder or its config lacks the requested runtime. Throws for
- * any other failure, which the router doesn't retry, since the Worker may
- * already have queued the run.
+ * placeholder, its config lacks the requested runtime, or it can't run
+ * jobs yet. Throws for any other failure, which the router doesn't retry,
+ * since the Worker may already have queued the run.
  */
 export const postRun = async (env: OutpostsEnv, run: Run): Promise<RunResult> => {
   const settings = await settingsOf(env);
@@ -126,7 +126,7 @@ export const postRun = async (env: OutpostsEnv, run: Run): Promise<RunResult> =>
   const body = JSON.stringify(run);
   const timestamp = String(Date.now());
   const signature = await signed(await runKey(await env.FACTORY_ROOT_KEY.get(), worker), timestamp, body);
-  const url = `https://${worker}.${await subdomain(env, settings)}.workers.dev/runs`;
+  const url = `https://${worker}.${await subdomain(env, settings)}.workers.dev/${run.job ? "jobs" : "runs"}`;
   let response: Response;
   let text: string;
   try {
@@ -141,6 +141,9 @@ export const postRun = async (env: OutpostsEnv, run: Run): Promise<RunResult> =>
     throw new Error(`The container \`${run.container}\`'s Worker ${worker} didn't answer: ${reason}`);
   }
   if (response.status === 503 && text === "building") return "building";
+  // A Worker from before 0.15 doesn't have the path, and its runner doesn't understand the run. The deploy that follows
+  // the hub's own replaces it.
+  if (run.job && response.status === 404) return "building";
   if (!response.ok) {
     throw new Error(`The container \`${run.container}\`'s Worker ${worker} refused the run with status ${response.status}: ${text.slice(0, 500)}`);
   }

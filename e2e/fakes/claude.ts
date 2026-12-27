@@ -8,7 +8,8 @@
 export const fakeClaude = (calls: string) => `#!/bin/sh
 set -e
 n=1
-while [ -e "${calls}.$n.args" ]; do n=$((n + 1)); done
+# Agents can start at the same time, and only one of them can create the directory.
+while ! mkdir "${calls}.$n.lock" 2>/dev/null; do n=$((n + 1)); done
 printf '%s' "$*" > "${calls}.$n.args"
 cat > "${calls}.$n.prompt"
 session="session-$(basename "$PWD")"
@@ -20,7 +21,7 @@ if echo "$*" | grep -q "unattended job"; then
     node -e 'console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,result:JSON.stringify({verdict:"blocked",summary:"missing permission"})}))'
     exit
   fi
-  if echo "$*" | grep -q "You are the build agent"; then
+  if echo "$*" | grep -q "You are the build"; then
     if grep -q "missing detail" "${calls}.$n.prompt"; then echo detail >> README.md
     else echo built >> README.md
     fi
@@ -40,7 +41,7 @@ if echo "$*" | grep -q "unattended job"; then
   fi
   verdict=approved
   summary=ok
-  if echo "$*" | grep -q "You are the review agent" && ! grep -q detail README.md; then
+  if echo "$*" | grep -q "You are the review" && ! grep -q detail README.md; then
     verdict=fix
     summary="missing detail"
   fi

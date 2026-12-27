@@ -2,49 +2,53 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as github from "@notation/factory-github";
 import * as claude from "@notation/factory-claude";
+import * as codex from "@notation/factory-codex";
 import { collectOutpost } from "../deployer/collect.ts";
 import { Container } from "./container.ts";
-import { Job, type JobOptions } from "./job.ts";
+import { Job, type JobOptions, type NodeJobOptions } from "./job.ts";
 
-const collect = (workflow: (node: Parameters<JobOptions["workflow"]>[0], agent: claude.Agent) => ReturnType<JobOptions["workflow"]>, labels = ["resource"], actions?: ("opened" | "labeled" | "edited")[]) =>
+type Options = Partial<JobOptions> | Pick<NodeJobOptions, "workflow" | "requiredChecks">;
+
+const collect = (options: (coder: claude.Agent, other: codex.Agent) => Options, event: { labels?: string[]; actions?: ("opened" | "labeled" | "edited")[] } = {}) =>
   collectOutpost(async () => {
     const channel = github.Connection.get("gh").channel({ id: "issues" });
-    const agent = new claude.Agent("coder", { model: "claude-opus-5-5" });
+    const coder = new claude.Agent("coder", { model: "claude-opus-5-5" });
     new Job("resource", {
-      event: channel.issue({ labels, actions, from: github.collaborators() }),
+      event: channel.issue({ labels: ["resource"], from: github.collaborators(), ...event }),
       container: new Container("dev", { runtimes: [claude.runtime] }),
-      workflow: (node) => workflow(node, agent),
-    });
+      ...options(coder, new codex.Agent("other", {})),
+    } as JobOptions);
   });
+const run = async () => {};
 
-test("a job contributes its graph, including parallel checks and the sign-off", async () => {
-  const { jobs } = await collect((node, agent) => {
-    const build = node("build", { agent, secrets: ["TOKEN"] });
-    const review = node("review", [build], { agent });
-    const test = node("test", [build], { agent, check: "test.sh" });
-    return node("sign", [review, test], { agent });
+test("a job contributes what starts it and the secrets that it can use, and keeps its workflow out of the config", async () => {
+  const { jobs } = await collect(() => ({ run, secrets: ["TOKEN"] }));
+  const { from, ...match } = jobs!.resource.match;
+  assert.ok(from);
+  assert.deepEqual({ ...jobs!.resource, match }, {
+    channel: "issues", event: "issues", container: "dev", secrets: ["TOKEN"], match: { labels: ["resource"], actions: ["opened", "labeled"] },
   });
-  assert.deepEqual(jobs?.resource.nodes.map(({ id, needs }) => [id, needs]), [
-    ["build", []], ["review", ["build"]], ["test", ["build"]], ["sign", ["review", "test"]],
-  ]);
-  assert.deepEqual(jobs?.resource.match.actions, ["opened", "labeled"]);
-  assert.deepEqual(jobs?.resource.nodes[0].secrets, ["TOKEN"]);
 });
 
-test("a job rejects ambiguous or incomplete workflows", async () => {
-  await assert.rejects(collect((node, agent) => node("root", { agent }), []), /labels/);
-  await assert.rejects(collect((node, agent) => node("root", { agent })), /sign-off/);
-  await assert.rejects(collect((node, agent) => node("root", [{ id: "root" }], { agent })), /earlier/);
-  await assert.rejects(collect((node, agent) => node("root", [node("root", { agent })], { agent })), /repeated/);
-  await assert.rejects(collect((node, agent) => {
-    const root = node("root", { agent });
-    node("ignored", [root], { agent });
-    return node("end", [root], { agent });
-  }), /sign-off/);
+test("a job needs an issue selector with labels, a runtime and a run function", async () => {
+  await assert.rejects(collect(() => ({ run }), { labels: [] }), /labels/);
+  await assert.rejects(collect(() => ({ run }), { actions: ["edited"] }), /only opened and labeled/);
+  await assert.rejects(collect(() => ({ run, container: new Container("empty", {}) })), /a container with a runtime/);
+  await assert.rejects(collect(() => ({})), /needs a run function/);
+  await assert.rejects(collect(() => ({ run, secrets: ["not a name"] })), /invalid secret/);
+  const { jobs } = await collect(() => ({ run }), { actions: ["labeled"] });
+  assert.deepEqual(jobs!.resource.match.actions, ["labeled"]);
 });
 
-test("a job respects an explicit label action and rejects edits", async () => {
-  const { jobs } = await collect((node, agent) => node("sign", [node("build", { agent })], { agent }), ["resource"], ["labeled"]);
-  assert.deepEqual(jobs?.resource.match.actions, ["labeled"]);
-  await assert.rejects(collect((node, agent) => node("build", { agent }), ["resource"], ["edited"]), /only opened and labeled/);
+test("a job declared with nodes, as before 0.15, has its nodes' secrets and still checks their runtimes", async () => {
+  const { jobs } = await collect((agent) => ({
+    requiredChecks: ["ci"],
+    workflow: (node) => {
+      const build = node("build", { agent, secrets: ["TOKEN"] });
+      return node("review", [build], { agent, check: "test.sh", secrets: ["TOKEN", "OTHER"] });
+    },
+  }));
+  assert.deepEqual(jobs!.resource.secrets, ["TOKEN", "OTHER"]);
+  await assert.rejects(collect((_, agent) => ({ workflow: (node) => node("review", [node("build", { agent })], { agent }) })), /needs runtime codex/);
+  await assert.rejects(collect((agent) => ({ workflow: (node) => node("root", { agent }) })), /sign-off/);
 });

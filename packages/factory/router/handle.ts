@@ -1,3 +1,5 @@
+import type { JobSnapshot, Program } from "../deployer/index.ts";
+import type { JobProgress, JobReplay } from "../lib/job-protocol.ts";
 import type { JobIssue, JobQueue } from "./jobs.ts";
 import type { Instance, ReleaseRequest, ShellAccess, ShellRefusal, ShellRequest } from "../contracts/hub.ts";
 import type { OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
@@ -141,6 +143,10 @@ export type RemoteDeployer = {
   remove(repo: string): Promise<void>;
   /** Calls the worktree function of the repo's trigger with `payload`, in the isolate that evaluates configs. */
   worktree(repo: string, trigger: string, payload: unknown): Promise<string | undefined>;
+  /** The program of the repo's workflows, and the outpost config that it belongs to. */
+  jobSnapshot?(repo: string): Promise<JobSnapshot>;
+  /** Runs a job's workflow in the isolate until it waits for a step that hasn't ended. */
+  replay?(program: Program, input: JobReplay): Promise<JobProgress>;
   /** Hands `run` to its container, which queues it. Throws if the container refuses it or doesn't answer. */
   run(run: Run): Promise<RunResult>;
   /** The container's instances that have taken a run. */
@@ -249,19 +255,29 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
       issue?: JobIssue & { pull_request?: unknown }; action: string; label?: { name: string }; sender?: { login: string };
     };
     if (issue && !issue.pull_request && Number.isSafeInteger(issue.number) && sender?.login) {
-      for (const [nameOfJob, workflow] of Object.entries(outpost.jobs)) {
-        if (!listens(outpost, workflow, entry.provider, name, delivery)) continue;
-        if (action === "labeled" && !workflow.match.labels.some((l) => l.toLowerCase() === label?.name?.toLowerCase())) continue;
-        if ((await channel.match(workflow.match, delivery, selectors))?.result !== "allowed") continue;
-        if (!store.jobs) return json(503, { error: "The hub has no job queue." });
+      for (const [nameOfJob, job] of Object.entries(outpost.jobs)) {
+        if (!listens(outpost, job, entry.provider, name, delivery)) continue;
+        if (action === "labeled" && !job.match.labels.some((l) => l.toLowerCase() === label?.name?.toLowerCase())) continue;
+        if ((await channel.match(job.match, delivery, selectors))?.result !== "allowed") continue;
+        if (!store.jobs || !store.deployer?.jobSnapshot) return json(503, { error: "The hub has no job queue." });
         if (!delivery.id) return json(400, { error: "The job needs a GitHub delivery ID." });
-        const { files, runTimeoutMs } = outpost.containers[workflow.container];
+        // The agents and the container must come from the same files as the workflow.
+        let snapshot: JobSnapshot;
+        try {
+          snapshot = await store.deployer.jobSnapshot(delivery.repo);
+        } catch (error) {
+          console.error(JSON.stringify({ ...summary, job: nameOfJob, error: message(error) }));
+          return json(502, { error: `The hub couldn't read the workflow of job ${nameOfJob}. ${message(error)}` });
+        }
+        const { containers, agents, jobs: declared } = snapshot.outpost;
+        const saved = declared?.[nameOfJob];
+        if (!saved) return json(503, { error: `The outpost that declares job ${nameOfJob} is still being deployed.` });
+        const { files, runTimeoutMs, runtimes } = containers[saved.container];
         const accepted = await store.jobs.enqueue({
-          delivery: id, action, container: { files, runTimeoutMs },
-          agents: Object.fromEntries(workflow.nodes.map(({ agent }) => [agent, outpost.agents[agent]])),
-          connection: key, origin, repo: delivery.repo, name: nameOfJob, workflow,
+          delivery: id, action, connection: key, origin, repo: delivery.repo, name: nameOfJob,
+          agents, secrets: saved.secrets, container: { id: saved.container, files, runTimeoutMs, runtimes },
           issue: { number: issue.number, title: issue.title, body: issue.body },
-        });
+        }, snapshot.program);
         if (accepted) jobs.push(nameOfJob);
       }
     }

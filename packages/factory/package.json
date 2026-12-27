@@ -14,6 +14,7 @@
       "factory-outpost": "./outpost.ts",
       "default": "./index.ts"
     },
+    "./workflows": "./workflows/index.ts",
     "./router": "./router/index.ts",
     "./deployer": "./deployer/index.ts",
     "./runner": "./runner/index.ts"
@@ -28,6 +29,10 @@
         "factory-outpost": "./dist/outpost.js",
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
+      },
+      "./workflows": {
+        "types": "./dist/workflows/index.d.ts",
+        "default": "./dist/workflows/index.js"
       },
       "./router": {
         "types": "./dist/router/index.d.ts",

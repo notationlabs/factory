@@ -1,4 +1,4 @@
-import type { JobFile, JobRun, JobVerdict } from "./jobs.ts";
+import type { JobCommandResult, JobFile, JobRun, JobVerdict } from "./jobs.ts";
 import type { AgentEntry, ContainerEntry } from "../contracts/outpost.ts";
 import type { RunStats } from "../contracts/runner.ts";
 import type { ThreadMessage } from "./channel.ts";
@@ -58,6 +58,7 @@ export type Relay = {
  */
 export type RunReport = {
   job?: JobVerdict;
+  command?: JobCommandResult;
   files?: JobFile[];
   runtime?: string;
   sessionId?: string;

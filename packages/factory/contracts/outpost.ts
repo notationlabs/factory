@@ -60,18 +60,13 @@ export type TriggerEntry = {
   worktree?: { base?: string };
 };
 
-export type JobNode = {
-  id: string;
-  agent: string;
-  needs: string[];
-  secrets: string[];
-  check?: string;
-};
-
+/**
+ * In an outpost's config: a job. Its workflow isn't data, so the hub runs the config in an isolate to call it.
+ * `secrets` are the outpost secrets that its steps can ask for.
+ */
 export type JobEntry = Pick<TriggerEntry, "channel" | "event" | "container"> & {
   match: { labels: string[]; from: unknown; actions: string[] };
-  nodes: JobNode[];
-  requiredChecks: string[];
+  secrets: string[];
 };
 
 /** An outpost's config, keyed by each resource's id. */

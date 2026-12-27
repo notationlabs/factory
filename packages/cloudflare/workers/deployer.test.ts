@@ -96,6 +96,66 @@ test("a trigger the config doesn't declare is an error", async () => {
   assert.match(error!, /no trigger missing/);
 });
 
+const JOB = `
+import { Container, Job } from "@notation/factory";
+import { reviewedPullRequest } from "@notation/factory/workflows";
+import * as claude from "@notation/factory-claude";
+import * as github from "@notation/factory-github";
+import { reviewers } from "./lib/reviewers.ts";
+
+const event = github.Connection.get("gh").channel({ id: "issues" }).issue({ labels: ["build"], from: github.collaborators() });
+const container = new Container("dev", { runtimes: [claude.runtime] });
+const builder = new claude.Agent("builder", { model: "claude-opus-5-5" });
+
+new Job("own", {
+  event, container,
+  run: async ({ issue, edit, exec, publish, merge, base }) => {
+    if (issue.title === "network") await fetch("https://example.com");
+    if (issue.title === "clock") return String(Date.now()) + " " + String(Math.random());
+    const pull = await publish(await edit(builder, { at: await base() }));
+    const tests = await exec("pnpm test", { at: pull });
+    return await merge(pull, [tests]) ? "Merged." : "Moved.";
+  },
+});
+new Job("shared", { event, container, run: reviewedPullRequest({ workflow: (node) => node("review", [node("build", { agent: builder })], { agent: reviewers[0] }) }) });
+`;
+
+test("a job's workflow replays in a loaded Worker, with its imports, a fixed clock and no network", async () => {
+  const files = {
+    "infra.ts": JOB,
+    "lib/reviewers.ts": `import * as claude from "@notation/factory-claude";\nexport const reviewers = [new claude.Agent("reviewer", { model: "claude-opus-5-5" })];`,
+  };
+  const replay = async (results: unknown[] = [], title = "Add it", job = "own") => {
+    const response = await worker.fetch("http://deployer/", {
+      method: "POST",
+      body: JSON.stringify({ repo: REPO, files, replay: { job, repo: REPO, issue: { number: 1, title, body: null }, started: 1_000, results } }),
+    });
+    const { error, progress, outpost } = (await response.json()) as any;
+    assert.equal(error, undefined);
+    assert.deepEqual(Object.keys(outpost.jobs), ["own", "shared"]);
+    return progress as { steps: { kind: string; args: any }[]; end?: { text?: string; error?: string } };
+  };
+  const values = [
+    { step: 0, branch: "main", sha: "a" }, { step: 1, summary: "Done", files: ["a.ts"] }, { step: 2, number: 7, head: "b", base: "a" },
+    { step: 3, commit: "b", code: 0, stdout: "", stderr: "" }, true,
+  ];
+  const results = values.map((value, step) => ({ step, at: 2_000 + step, value }));
+  for (let done = 0; done < values.length; done++) {
+    const { steps, end } = await replay(results.slice(0, done));
+    assert.deepEqual(steps.map(({ kind }) => kind), ["base", "edit", "publish", "exec", "merge"].slice(0, done + 1));
+    assert.equal(end, undefined);
+  }
+  assert.deepEqual((await replay(results)).end, { text: "Merged." });
+  assert.deepEqual((await replay(results)).steps.at(-1), { kind: "merge", args: { pull: 2, approvals: [3] } });
+  const failed = await replay([results[0], { step: 1, at: 2_001, error: "builder was blocked" }]);
+  assert.deepEqual(failed.end, { error: "builder was blocked" });
+  assert.deepEqual((await replay([], "", "shared")).steps, [{ kind: "lock", args: { name: "jobs", limit: 1 } }]);
+  assert.ok((await replay([], "network")).end!.error);
+  const clock = (await replay([], "clock")).end!.text!;
+  assert.match(clock, /^1000 0\./);
+  assert.equal((await replay([], "clock")).end!.text, clock);
+});
+
 test("the queue retries a stopped job only for a fresh label delivery", async () => {
   const url = `http://deployer/jobs/${crypto.randomUUID()}`;
   const enqueue = async (number: number, delivery = `label-${number}`, action = "labeled") => {
@@ -140,7 +200,7 @@ test("the queue persists a large job across alarms and removes all its parts", a
   while (Date.now() < deadline) {
     const saved = await (await worker.fetch(url + "?storage")).json() as string[];
     if (!saved.some((key) => key.startsWith("pending/"))) {
-      assert.equal(saved.some((key) => key.startsWith("part/")), false);
+      assert.deepEqual(saved.filter((key) => /^(part|program|program-use|watch)\//.test(key)), []);
       assert.deepEqual(await (await worker.fetch(url)).json(), [3]);
       return;
     }

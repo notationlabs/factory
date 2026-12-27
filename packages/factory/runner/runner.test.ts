@@ -621,28 +621,24 @@ const toolLogs = (runId: string) =>
 const lastCall = () => readFileSync(calls, "utf8").trim().split("\n").slice(-3);
 const lastPrompt = () => readFileSync(`${calls}.prompt`, "utf8");
 
-const jobRun = async (scenario: string, check?: string) => {
+const jobRun = async (scenario: string, step: Partial<NonNullable<Run["job"]>>, files: Run["files"] = {}) => {
   const sha = sh(join(root, "work"), "rev-parse", "HEAD");
   const body = run({ id: `job-${scenario}` }, {
-    worktree: undefined,
-    job: {
-      issue: { number: 12, title: `job fixture ${scenario}`, body: null },
-      base: { branch: "main", sha },
-      node: { id: scenario, agent: "coder", needs: check ? ["build"] : [], secrets: [], check },
-      results: {},
-    },
+    worktree: undefined, files,
+    job: { name: scenario, secrets: [], issue: { number: 12, title: `job fixture ${scenario}`, body: null }, base: { branch: "main", sha }, ...step },
   });
   body.reply.heartbeat = `${serverUrl()}/heartbeat`;
   body.reply.ticket.run = body.id;
   body.reply.ticket.job = body.repo;
   assert.equal((await post(body)).status, 202);
-  const reply = await nextReply();
-  assert.ok(reply.report?.job, reply.text);
-  return { report: reply.report, job: reply.report.job, key: `jobs/${body.id}` };
+  const { report, text } = await nextReply();
+  assert.ok(report?.job ?? report?.command, text);
+  assert.equal(report!.commit, sha);
+  return { report: report!, job: report!.job!, key: `jobs/${body.id}` };
 };
 
 test("the builder corrects a missing verdict and commits its original work in the same session", async () => {
-  const { report, job, key } = await jobRun("build");
+  const { report, job, key } = await jobRun("build", { edit: true });
   assert.equal(job.verdict, "approved");
   assert.equal(report.files?.[0].path, "resource.txt");
   assert.equal(report.files?.[0].content?.length, 620000);
@@ -654,7 +650,7 @@ test("the builder corrects a missing verdict and commits its original work in th
 });
 
 test("oversized changes block publication after two corrections and keep a bundle of the local commits", async () => {
-  const { report, job, key } = await jobRun("large");
+  const { report, job, key } = await jobRun("large", { edit: true });
   assert.equal(job.verdict, "blocked");
   assert.match(job.summary, /two corrections.*exceed 4 MiB/);
   assert.match(lastPrompt(), /exceed 4 MiB/);
@@ -668,17 +664,25 @@ test("oversized changes block publication after two corrections and keep a bundl
   assert.equal(sh(cwd, "ls-tree", "FETCH_HEAD", "scratch.txt"), "");
 });
 
-test("a tester sees a clean checkout and corrects its verdict without repeating the check", async () => {
-  const log = join(root, "job-tests");
-  const { job } = await jobRun("test", `
-    echo run >> '${log}'
-    echo generated > README.md
-    echo scratch > scratch.txt
-    echo '[{"name":"integration","status":"passed"}]'
-  `);
-  assert.deepEqual(job, { verdict: "approved", summary: "ready", tests: [{ name: "integration", status: "passed" }] });
-  assert.match(lastPrompt(), /needs a JSON verdict/);
-  assert.equal(readFileSync(log, "utf8"), "run\n");
+test("a reviewer chooses from the job's verdicts, corrects its reply, and gets the job's context", async () => {
+  const { job } = await jobRun("test", { verdicts: ["approved", "rejected"], context: { findings: "Look closely.", issue: "not this" } });
+  assert.deepEqual(job, { verdict: "approved", summary: "ready" });
+  assert.match(lastCall()[2], /You are the test agent.*"approved" or "rejected", or "blocked"/);
+  const prompt = JSON.parse(lastPrompt());
+  assert.match(prompt.correction, /needs a JSON verdict/);
+  assert.equal(prompt.findings, "Look closely.");
+  assert.equal(prompt.issue.number, 12);
+});
+
+test("a job's command runs in a clean checkout with its own variables, and its output is reported", async () => {
+  const sha = sh(join(root, "work"), "rev-parse", "HEAD");
+  const { report } = await jobRun("command", {
+    command: { script: 'echo "$TITLE $FACTORY_BASE_SHA $(cat ~/job-file)"; test -f README.md; ls "$FACTORY_BASE_DIR"; echo problem >&2; exit 3', env: { TITLE: "$(id)", FACTORY_BASE_SHA: "no" } },
+  }, { "~/job-file": { ready: true } });
+  assert.equal(report.command!.code, 3);
+  assert.match(report.command!.stdout, new RegExp(`^\\$\\(id\\) ${sha} \\{\\s+"ready": true\\s+\\}\\n[^]*README.md`));
+  assert.equal(report.command!.stderr, "problem\n");
+  assert.equal(report.job, undefined);
 });
 
 test("the system prompt names the conversation's channel, then its context, then the agent's own prompt", async () => {

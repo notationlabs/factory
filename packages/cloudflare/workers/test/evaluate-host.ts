@@ -1,10 +1,10 @@
 import type { JobAction, JobRequest } from "@notation/factory/router";
 import { JobQueue } from "../job-queue.ts";
-import { evaluateOutpost, worktree } from "@notation/factory/deployer";
+import { evaluateOutpost, jobSnapshot, replayJob, worktree } from "@notation/factory/deployer";
 import { loaderContext } from "../loader.ts";
 import type { DurableObjectNamespace, WorkerLoader } from "../types.ts";
 
-// Serves the deployer's evaluate and worktree over fetch, for deployer.test.ts.
+// Serves the deployer's evaluate, worktree and replay over fetch, for deployer.test.ts.
 export default {
   async fetch(request: Request, env: { LOADER: WorkerLoader; JOBS: DurableObjectNamespace<TestJobs> }) {
     const path = new URL(request.url).pathname;
@@ -12,16 +12,21 @@ export default {
       const queue = env.JOBS.get(env.JOBS.idFromName(path));
       if (new URL(request.url).searchParams.has("storage")) return Response.json(await queue.keys());
       if (request.method === "GET") return Response.json(await queue.notices());
-      return Response.json(await queue.enqueue(await request.json() as JobRequest));
+      return Response.json(await queue.enqueue(await request.json() as JobRequest, { main: "main.js", modules: {} }));
     }
-    const { repo, files, trigger, payload } = (await request.json()) as {
+    const { repo, files, trigger, payload, replay } = (await request.json()) as {
       repo: string;
       files: Record<string, string>;
       trigger?: string;
       payload?: unknown;
+      replay?: Parameters<typeof replayJob>[1];
     };
     const context = { ...loaderContext(env.LOADER), getFiles: async () => files };
     try {
+      if (replay) {
+        const { program, outpost } = await jobSnapshot(repo, context);
+        return Response.json({ outpost, progress: await replayJob(program, replay, context) });
+      }
       if (trigger) return Response.json({ branch: (await worktree(repo, trigger, payload, context)) ?? null });
       return Response.json({ outpost: await evaluateOutpost(repo, files, context) });
     } catch (error) {

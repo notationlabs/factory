@@ -8,6 +8,7 @@ Notation Factory's core package provides the outpost authoring classes, contract
 | :--- | :--- |
 | `@notation/factory` | Hub resources, outpost classes, helpers, and TypeScript contracts |
 | `factory-outpost` | Condition on `@notation/factory` exposing the outpost-safe subset for `.factory/infra.ts` |
+| `@notation/factory/workflows` | Workflows for jobs, such as `reviewedPullRequest`. Outposts can import it |
 | `@notation/factory/router` | Portable HTTP router, delivery helpers, signing helpers, and store contracts |
 | `@notation/factory/deployer` | Outpost program compiler and evaluator helpers |
 | `@notation/factory/runner` | Container PID 1 HTTP server entrypoint |
@@ -62,16 +63,16 @@ new Trigger(id, {
 
 ### `Job`
 
-Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, container, workflow, requiredChecks })`.
+Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, container, secrets, run })`.
 
 | Option | Details |
 | --- | --- |
 | `event` | GitHub issue selector with `labels` and `from`. Jobs default to `["opened", "labeled"]`. |
 | `container` | Container with the runtimes for the job's agents. |
-| `workflow` | Callback that declares nodes and returns the sign-off node. |
-| `requiredChecks` | Optional list of GitHub Actions check names. |
+| `secrets` | Optional names of the outpost secrets that the job's steps can ask for. |
+| `run` | The `Workflow`, an async function that gets a `JobContext`. See [Steps](../core/jobs.md#steps). |
 
-Use `node(id, { agent, secrets? })` for the builder. Declare subsequent agents with `node(id, dependencies, { agent, secrets?, check? })`. The dependencies are references returned by earlier calls to `node`. The optional `check` command prints a JSON array of test results. The optional `secrets` array lists required environment variable names.
+The options `workflow` and `requiredChecks` are deprecated. [Pass them to `reviewedPullRequest`](../core/jobs.md#move-from-workflow-to-run).
 
 ### `Policy` and `OutpostGroup`
 
@@ -85,7 +86,7 @@ Exports marked hub-only below are omitted when `@notation/factory` resolves unde
 
 | Symbol | Role |
 | :--- | :--- |
-| `OutpostSecret` | Hub-only credential resource binding a secret as env var `name` for `allowedRepos`. Set `jobsOnly` to restrict it to job nodes that request it |
+| `OutpostSecret` | Hub-only credential resource binding a secret as env var `name` for `allowedRepos`. Set `jobsOnly` to restrict it to job steps that ask for it |
 | `TokenProvider` | Hub-only resource whose `module` mints the tokens of policies that name it, for `allowedRepos` |
 | `RandomKey` | Hub-only credential resource generating `Bytes` random hex bytes, minimum `16`, rotatable |
 | `RecordedKey` | Hub-only computed-output resource generating `Bytes` random hex bytes, minimum `16`, stored in state |
@@ -140,6 +141,8 @@ Exports marked hub-only below are omitted when `@notation/factory` resolves unde
 | `deploy(repo, sourceFiles, context)` | Evaluates `.factory/` files and stores the repository outpost config |
 | `evaluateOutpost(repo, files, context)` | Compiles and evaluates `.factory/infra.ts` into an `OutpostConfig` |
 | `worktree(repo, trigger, payload, context)` | Evaluates a trigger's `worktree` callback against its deployed config |
+| `jobSnapshot(repo, context)` | Returns the program of the repository's workflows, and the outpost config that belongs to it |
+| `replayJob(program, input, context)` | Runs a job's workflow until it waits for a step that hasn't ended |
 | `outpostProgram(files)` | Builds the isolate `Program` that collects an outpost configuration |
 | `worktreeProgram(files, trigger, payload)` | Builds the isolate `Program` that computes a trigger branch name |
 | `Program` | ES module bundle type executed by `DeployerContext.evaluate` |

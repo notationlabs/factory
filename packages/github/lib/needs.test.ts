@@ -58,7 +58,7 @@ test("jobs require issue events and pull request writes even without any trigger
   const jobs = {
     resource: {
       channel: "issues", event: "issues", match: { from: { kind: "team" }, labels: ["new"], actions: ["opened"] },
-      container: "dev", nodes: [], requiredChecks: [],
+      container: "dev", secrets: [],
     },
   };
   const config = { ...outpost, jobs, triggers: {}, policies: {} };

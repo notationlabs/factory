@@ -308,6 +308,34 @@ test("a new label retries a stopped issue with its updated instructions", async 
   assert.equal((await deliver(label())).jobs, undefined);
 });
 
+test("the workflow in the docs builds, tests, repairs and merges an issue", async () => {
+  git("pull", "--ff-only", "origin", "main");
+  const [, infra] = readFileSync(new URL("../docs/core/jobs.md", import.meta.url), "utf8").match(/```ts \[\.factory\/infra\.ts\]\n([^]*?)```/)!;
+  mkdirSync(join(work, ".factory/prompts"), { recursive: true });
+  for (const name of ["builder", "reviewer"]) writeFileSync(join(work, `.factory/prompts/${name}.md`), "Do your work.");
+  writeFileSync(join(work, "package.json"), JSON.stringify({ scripts: { test: "grep -q detail README.md" } }));
+  writeFileSync(join(work, "README.md"), "# api\n");
+  await pushOutpost(infra);
+  const base = github.git(REPO, "rev-parse", "main");
+  await until("job deployment", () => status().ref === base);
+  assert.equal(status().state, "deployed", status().error);
+
+  github.openIssue(REPO, 60, "alice", "Describe the API", "Update README");
+  const issue = github.issue(REPO, 60);
+  issue.labels = [{ name: "build" }];
+  const { jobs } = await deliver(github.webhook("issues", {
+    action: "opened", issue, sender: issue.user, repository: { full_name: REPO, default_branch: "main" },
+  }));
+  assert.deepEqual(jobs, ["feature"]);
+  const notice = await until("job completion", () => replies(60)[0]);
+  const pull = [...github.pulls.keys()].at(-1)!;
+  assert.equal(notice, `Job **feature** finished. It merged #${pull}.`);
+  assert.equal(github.git(REPO, "show", "main:README.md"), "# api\nbuilt\ndetail");
+  const repair = readdirSync(root).filter((file) => file.endsWith(".prompt")).map((file) => readFileSync(join(root, file), "utf8"))
+    .find((prompt) => prompt.includes('"findings":"missing detail"'))!;
+  assert.equal(JSON.parse(repair).tests.code, 1);
+});
+
 test("Factory's own README job rejects an extra file before sign-off and merges the repair", async () => {
   git("pull", "--ff-only", "origin", "main");
   cpSync(new URL("../.factory/", import.meta.url), join(work, ".factory"), { recursive: true });

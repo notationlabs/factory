@@ -84,10 +84,7 @@ const outpostConfigSchema = outpostConfig.defineSchema({
       event: v.string(),
       match: v.object({ labels: v.array(v.string()), from: v.unknown(), actions: v.array(v.string()) }),
       container: v.string(),
-      requiredChecks: v.array(v.string()),
-      nodes: v.array(v.object({
-        id: v.string(), agent: v.string(), needs: v.array(v.string()), secrets: v.array(v.string()), check: v.optional(v.string()),
-      })),
+      secrets: v.array(v.string()),
     })),
     collect: mergeContributions,
   },

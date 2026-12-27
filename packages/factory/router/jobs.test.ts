@@ -1,208 +1,157 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { JobEntry, JobNode } from "../contracts/outpost.ts";
-import type { RouterStore } from "./handle.ts";
-import { advanceJob, signalJob, startJob, type JobAction, type JobResponse, type JobWatch } from "./jobs.ts";
-import { LOST_AFTER_MS, type Run, type RunReport } from "./run.ts";
+import type { Workflow } from "../contracts/job.ts";
+import type { JobWatch } from "./jobs.ts";
+import { signalJob } from "./jobs.ts";
+import { LOST_AFTER_MS } from "./run.ts";
+import { agent, approve, JobHub } from "./test/job-hub.ts";
 
-const node = (id: string, needs: string[] = []): JobNode => ({ id, needs, agent: id, secrets: [] });
-const nodes = [node("build"), node("review", ["build"]), { ...node("test", ["build"]), check: "run" }, node("sign", ["review", "test"])];
-const workflow: JobEntry = {
-  channel: "issues", event: "issues", match: { labels: ["new"], from: {}, actions: ["opened"] },
-  nodes, container: "dev", requiredChecks: ["integration-tests"],
-};
-const approved = { verdict: "approved", summary: "ok" } as const;
-const built = { commit: "base", job: approved, files: [{ path: "README", mode: "100644", content: "first" }] } satisfies RunReport;
-const passed = { commit: "head", job: { ...approved, tests: [{ name: "live", status: "passed" }] } } satisfies RunReport;
+const builder = agent("builder");
+const reviewer = agent("reviewer");
 
-const fixture = () => {
-  const request = {
-    repo: "acme/api", connection: "github/gh", origin: "https://router", issue: { number: 1, title: "test", body: "" },
-    name: "resource", workflow: structuredClone(workflow), delivery: "event", action: "opened",
-    agents: Object.fromEntries(nodes.map(({ agent }) => [agent, { runtime: "a" }])),
-    container: { files: {} },
-  };
-  const job = startJob(request);
-  const watches = new Map<string, JobWatch>();
-  const calls: Run[] = [];
-  const actions: JobAction[] = [];
-  const answers: Partial<Record<JobAction["kind"], JobResponse>> = {
-    base: { kind: "base", base: { branch: "main", sha: "base" } },
-    publish: { kind: "published", candidate: { head: "head", pull: 2, base: "base" } },
-    checks: { kind: "checks", pending: [], failed: [] },
-    merge: { kind: "merged" },
-    notice: { kind: "notified" },
-  };
-  const store = {
-    config: {
-      connections: { "github/gh": { channel: "gh" } },
-      codeHost: { provider: "github", connection: "gh", allow: [{ owner: "acme" }] },
-    },
-    channel: () => ({
-      token: async (_repo: string, permissions: unknown) => {
-        assert.deepEqual(permissions, { contents: "read" });
-        return "clone";
-      },
-      job: async (_repo: string, action: JobAction) => {
-        actions.push(action);
-        return answers[action.kind];
-      },
-    }),
-    rootKey: async () => "root",
-    outpost: async () => ({
-      jobs: { resource: workflow },
-      containers: { dev: { policies: ["write"], runtimes: ["a", "b"], files: {} } },
-      agents: Object.fromEntries(nodes.map(({ agent }) => [agent, { runtime: "a" }])),
-    }),
-    deployer: {
-      run: async (run: Run) => {
-        calls.push(structuredClone(run));
-        return "queued";
-      },
-    },
-  } as unknown as RouterStore;
-  const tick = async (now = 100) => {
-    const wake = await advanceJob(job, watches, store, now);
-    for (const attempt of Object.values(job.attempts)) {
-      if (!watches.has(attempt.id)) watches.set(attempt.id, { at: now });
-    }
-    return wake;
-  };
-  const finish = (name: string, report: RunReport) => {
-    const watch = watches.get(job.attempts[name].id)!;
-    assert.ok(signalJob(watch, { kind: "claim" }, 100));
-    assert.ok(signalJob(watch, { kind: "finish", text: "", report: structuredClone(report) }, 100));
-  };
-  const review = async () => {
-    await tick();
-    await tick();
-    await tick();
-    finish("build", built);
-    await tick();
-    await tick();
-    await tick();
-    await tick();
-  };
-  return { job, store, tick, review, finish, answers, actions, calls, watches };
+const ship: Workflow = async ({ edit, exec, review, publish, merge }) => {
+  const pull = await publish(await edit(builder));
+  const [tests, verdict] = await Promise.all([exec("pnpm test", { at: pull, secrets: ["TOKEN"] }), review(reviewer, { at: pull })]);
+  if (tests.code !== 0 || verdict.verdict !== "approved") throw new Error("The change was rejected.");
+  return await merge(pull, [tests, verdict]) ? `It merged #${pull.number}.` : "The default branch moved.";
 };
 
-test("the hub checkpoints attempts before dispatch and runs independent checks together", async () => {
-  const { job, tick, review, finish, calls, actions } = fixture();
-  await review();
-  assert.deepEqual(calls.map((r) => r.job?.node.id), ["build", "review", "test"]);
-  assert.deepEqual(calls[1].runtimes, ["a"]);
-  assert.deepEqual(calls[1].tokens, []);
-  assert.equal(calls[1].job?.candidate?.head, "head");
-  finish("review", { commit: "head", job: approved });
-  await tick();
-  assert.deepEqual(Object.keys(job.attempts), ["test"]);
-  finish("test", passed);
-  await tick();
-  assert.equal(calls.length, 3);
-  const id = job.attempts.sign.id;
-  await tick();
-  assert.equal(calls[3].id, id);
-  assert.deepEqual(calls[3].job?.passedChecks, ["integration-tests"]);
-  assert.deepEqual(calls[3].job?.results.test.tests, passed.job.tests);
-  finish("sign", { commit: "head", job: approved });
-  await tick();
-  assert.equal(await tick(), "done");
-  assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "checks", "checks", "merge", "notice", "notice"]);
-  const notices = actions.filter((a) => a.kind === "notice");
-  assert.deepEqual(notices.map((a) => [a.issue, a.pullRequest]), [[2, true], [1, undefined]]);
+const run = async (workflow: Workflow, setup?: (hub: JobHub) => void) => {
+  const hub = new JobHub(workflow);
+  setup?.(hub);
+  hub.enqueue();
+  await hub.settle();
+  return hub;
+};
+
+test("a workflow mixes agents, commands and the hub's steps, and merges the commit that they approved", async () => {
+  const hub = await run(ship);
+  assert.deepEqual(hub.names(), ["builder", "exec", "reviewer"]);
+  const [build, tests, review] = hub.runs;
+  assert.deepEqual([build.job!.edit, build.job!.base.sha, build.job!.candidate], [true, "base-0", undefined]);
+  const head = hub.main.at(-1);
+  assert.equal(tests.job!.candidate!.head, head);
+  assert.deepEqual([tests.job!.command!.script, tests.job!.secrets, tests.runtimes], ["pnpm test", ["TOKEN"], []]);
+  assert.deepEqual([review.job!.candidate!.head, review.job!.verdicts, review.job!.secrets], [head, ["approved", "fix"], []]);
+  for (const { tokens } of hub.runs) assert.deepEqual(tokens, []);
+  assert.equal(hub.outcome(), "Job **change** finished. It merged #100.");
+  assert.deepEqual(hub.actions.map(({ kind }) => kind), ["base", "publish", "merge", "notice"]);
 });
 
-test("failed or skipped tests veto approval and the builder receives the findings on the existing PR", async () => {
-  for (const status of ["skipped", "failed"] as const) {
-    const { job, tick, review, finish, calls } = fixture();
-    await review();
-    finish("test", { commit: "head", job: { ...approved, tests: [{ name: "live", status }] } });
-    await tick();
-    assert.deepEqual(Object.keys(job.attempts), ["review"]);
-    finish("review", { commit: "head", job: { verdict: "fix", summary: "missing docs" } });
-    await tick();
-    await tick();
-    await tick();
-    const repair = calls.at(-1)!.job!;
-    assert.equal(repair.node.id, "build");
-    assert.equal(repair.candidate?.pull, 2);
-    assert.match(repair.findings!, /missing docs/);
-    assert.ok(repair.findings!.includes(`live ${status}`));
-    assert.deepEqual(repair.results, {});
+test("the hub saves each attempt before it dispatches it, and forgets the files that it published", async () => {
+  const hub = new JobHub(ship);
+  hub.enqueue();
+  await hub.tick();
+  await hub.tick();
+  await hub.tick();
+  const [step] = hub.job().steps.filter(({ kind }) => kind === "edit");
+  assert.ok(step.attempt);
+  assert.equal(hub.runs.length, 0);
+  await hub.tick();
+  assert.equal(hub.runs[0].id, step.attempt.id);
+  await hub.settle();
+  assert.doesNotMatch(hub.saved[0], /"content"/);
+});
+
+test("a workflow chooses its next step from an agent's own verdicts and a change's paths", async () => {
+  const triage: Workflow = async ({ review, edit }) => {
+    const { verdict } = await review(reviewer, { verdicts: ["small", "large"], context: { task: "Estimate the work." } });
+    if (verdict === "large") return "A person has to plan this.";
+    const { files } = await edit(builder);
+    return `It changed ${files.join()}.`;
+  };
+  for (const [verdict, outcome] of [["large", /A person has to plan this/], ["small", /It changed README.md/]] as const) {
+    const hub = await run(triage, (hub) => {
+      hub.work = (run) => run.job!.verdicts ? { verdict } : approve(run);
+    });
+    assert.deepEqual(hub.runs[0].job!.context, { task: "Estimate the work." });
+    assert.match(hub.outcome()!, outcome);
   }
 });
 
-test("missing CI times out, and a failed check requests repairs before sign-off", async () => {
-  for (const pending of [true, false]) {
-    const { job, tick, review, finish, answers } = fixture();
-    await review();
-    answers.checks = { kind: "checks", pending: pending ? ["ci"] : [], failed: pending ? [] : ["ci"] };
-    finish("review", { commit: "head", job: approved });
-    finish("test", passed);
-    await tick();
-    assert.equal(job.attempts.sign, undefined);
-    if (pending) {
-      await tick(100 + 7200_000);
-      assert.match(job.outcome!, /Timed out waiting for ci/);
-    } else {
-      assert.match(job.findings!, /Fix ci/);
+test("a merge needs an approval of exactly the commit that it merges", async () => {
+  const none = await run(async ({ publish, edit, merge }) => { await merge(await publish(await edit(builder)), []); });
+  assert.match(none.outcome()!, /stopped on #100.*needs approvals/);
+  for (const old of ["review", "exec", "checks"] as const) {
+    const hub = await run(async (job) => {
+      const at = await job.publish(await job.edit(builder));
+      const approval = old === "review" ? await job.review(reviewer, { at }) : old === "exec" ? await job.exec("test", { at }) : await job.checks(at, ["ci"]);
+      const pull = await job.publish(await job.edit(builder, { at }));
+      // The commit in the value is only a copy. The hub reads its own record.
+      await job.merge(pull, [{ ...approval, commit: pull.head }]);
+    });
+    assert.match(hub.outcome()!, /needs approvals/);
+    assert.equal(hub.main.length, 1);
+  }
+});
+
+test("a rejection, a failed command or unfinished checks can't approve a merge", async () => {
+  const with_ = (approval: "review" | "exec" | "checks"): Workflow => async (job) => {
+    const at = await job.publish(await job.edit(builder));
+    const result = approval === "review" ? await job.review(reviewer, { at }) : approval === "exec" ? await job.exec("test", { at }) : await job.checks(at, ["ci"]);
+    await job.merge(at, [result]);
+  };
+  const rejected = await run(with_("review"), (hub) => { hub.work = (run) => run.job!.edit ? approve(run) : { verdict: "fix" }; });
+  const failed = await run(with_("exec"), (hub) => {
+    hub.work = (run) => run.job!.edit ? approve(run) : { command: { code: 1, stdout: "", stderr: "" } };
+  });
+  const red = await run(with_("checks"), (hub) => {
+    hub.answer = ({ kind }) => kind === "checks" ? { kind, pending: [], failed: ["ci"] } : undefined;
+  });
+  for (const hub of [rejected, failed, red]) {
+    assert.match(hub.outcome()!, /needs approvals/);
+    assert.equal(hub.main.length, 1);
+  }
+});
+
+test("a merge after the default branch moved resolves to false, and merges nothing", async () => {
+  const hub = await run(ship, (hub) => {
+    const { work } = hub;
+    hub.work = (run) => {
+      if (!run.job!.edit && hub.main.length === 1) hub.main.push("other");
+      return work(run);
+    };
+  });
+  assert.match(hub.outcome()!, /The default branch moved/);
+  assert.deepEqual(hub.main, ["base-0", "other"]);
+});
+
+test("a step's failure stops the job, unless the workflow catches it", async () => {
+  const blocked = (hub: JobHub) => { hub.work = () => ({ verdict: "blocked", summary: "No permission." }); };
+  const stopped = await run(ship, blocked);
+  assert.match(stopped.outcome()!, /^Job \*\*change\*\* stopped\. builder was blocked on run .+\. No permission\.$/);
+  const caught = await run(async ({ edit }) => {
+    try {
+      await edit(builder);
+    } catch (error) {
+      return `Handled: ${(error as Error).message}`;
     }
+  }, blocked);
+  assert.match(caught.outcome()!, /finished\. Handled: builder was blocked/);
+});
+
+test("reports for another commit, unknown verdicts and builds without files are refused", async () => {
+  for (const report of [{ verdict: "approved", commit: "old" }, { verdict: "maybe" }, { verdict: "approved", files: [] }, { command: { code: 0, stdout: "", stderr: "" } }]) {
+    const hub = await run(ship, (hub) => { hub.work = () => report; });
+    assert.match(hub.outcome()!, /stopped\. builder (returned an invalid result|supplied no changes)/);
+    assert.equal(hub.heads.size, 0);
   }
 });
 
-test("a moved base invalidates every approval and requires the builder to integrate it", async () => {
-  const { tick, review, finish, answers, job, calls } = fixture();
-  await review();
-  finish("review", { commit: "head", job: approved });
-  finish("test", passed);
-  await tick();
-  await tick();
-  answers.merge = { kind: "base", base: { branch: "main", sha: "new" } };
-  finish("sign", { commit: "head", job: approved });
-  await tick();
-  assert.deepEqual(job.results, {});
-  await tick();
-  await tick();
-  assert.equal(calls.at(-1)?.job?.base.sha, "new");
-  assert.equal(calls.at(-1)?.job?.node.id, "build");
-});
-
-test("stale revisions, blocked reviews and missing evidence stop on the issue", async () => {
-  for (const report of [
-    { commit: "old", job: approved }, { commit: "head", job: { verdict: "blocked", summary: "missing permission" } },
-    { commit: "head", job: approved },
-  ] satisfies RunReport[]) {
-    const { job, tick, review, finish, actions } = fixture();
-    await review();
-    finish("test", report);
-    await tick();
-    assert.match(job.outcome!, /stopped/);
-    assert.equal(await tick(), "done");
-    assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "notice", "notice"]);
+test("a lost attempt is replaced without repeating the steps next to it", async () => {
+  const hub = await run(ship, (hub) => { hub.work = (run) => run.job!.command ? undefined : approve(run); });
+  assert.deepEqual(hub.names(), ["builder", "exec", "reviewer"]);
+  for (let i = 0; i < 4; i++) {
+    hub.now += LOST_AFTER_MS;
+    await hub.settle();
   }
-});
-
-test("a lost attempt is replaced without replaying successful siblings", async () => {
-  const { job, tick, review, finish, calls } = fixture();
-  await review();
-  const previous = job.attempts.test.id;
-  finish("review", { commit: "head", job: approved });
-  await tick(100 + LOST_AFTER_MS);
-  assert.notEqual(job.attempts.test.id, previous);
-  await tick(101 + LOST_AFTER_MS);
-  assert.deepEqual(calls.map((r) => r.job?.node.id), ["build", "review", "test", "test"]);
-  for (let i = 2; i <= 4; i++) {
-    const timeout = job.attempts.test.since + LOST_AFTER_MS;
-    await tick(timeout);
-    if (!job.outcome) await tick(timeout + 1);
-  }
-  assert.equal(calls.filter((run) => run.job?.node.id === "test").length, 4);
-  assert.match(job.outcome!, /exhausted/);
+  assert.deepEqual(hub.names(), ["builder", "exec", "reviewer", "exec", "exec", "exec"]);
+  assert.match(hub.outcome()!, /exec exhausted its retries.*The runner stopped responding/);
 });
 
 test("duplicate handoffs and late failures cannot replace a runner's result", () => {
   const watch: JobWatch = { at: 0 };
-  const finished = { kind: "finish", report: passed, text: "" } as const;
+  const finished = { kind: "finish", report: { commit: "head", job: { verdict: "approved", summary: "ok" } }, text: "" } as const;
   assert.equal(signalJob(watch, finished, 1), false);
   assert.ok(signalJob(watch, { kind: "claim" }, 1));
   assert.equal(signalJob(watch, { kind: "claim" }, 2), false);
@@ -213,123 +162,235 @@ test("duplicate handoffs and late failures cannot replace a runner's result", ()
   assert.equal(watch.end, finished);
 });
 
-test("a build longer than the heartbeat deadline keeps the same pending attempt", async () => {
-  const { job, store, tick, calls } = fixture();
-  await tick();
-  await tick();
-  const id = job.attempts.build.id;
-  const send = store.deployer!.run;
-  store.deployer!.run = async () => "building";
-  await tick();
-  const ready = 100 + 10 * LOST_AFTER_MS;
-  store.deployer!.run = send;
-  assert.equal(await tick(ready), ready + LOST_AFTER_MS);
-  assert.equal(calls[0].id, id);
-  await tick(ready + 1);
-  assert.equal(job.attempts.build.id, id);
-  assert.equal(calls.length, 1);
+test("an image build longer than the heartbeat deadline keeps the same attempt", async () => {
+  const hub = await run(ship, (hub) => { hub.result = "building"; });
+  const { attempt } = hub.job().steps.at(-1)!;
+  hub.now += 10 * LOST_AFTER_MS;
+  hub.result = "queued";
+  await hub.settle();
+  assert.equal(hub.runs[0].id, attempt!.id);
+  assert.match(hub.outcome()!, /merged/);
 });
 
-test("long summaries remain useful for review, repair and sign-off", async () => {
-  const { review, finish, tick, job } = fixture();
-  await review();
-  const summary = "Detailed finding. ".repeat(300);
-  finish("review", { commit: "head", job: { ...approved, summary } });
-  finish("test", { ...passed, job: { ...passed.job, summary: summary.repeat(4) } });
-  await tick();
-  assert.equal(job.results.review.summary, summary);
-  assert.equal(job.results.test.summary.length, 16_000);
-  assert.match(job.results.test.summary, /truncated/);
-  assert.ok(job.attempts.sign);
+test("a hub step that fails is tried again, then becomes the workflow's error", async () => {
+  let failures = 2;
+  const hub = await run(ship, (hub) => {
+    hub.answer = ({ kind }) => {
+      if (kind === "publish" && failures-- > 0) throw new Error("offline");
+      return undefined;
+    };
+  });
+  for (let i = 0; i < 2; i++) {
+    hub.now += 60_000;
+    await hub.settle();
+  }
+  assert.match(hub.outcome()!, /merged/);
+  failures = Infinity;
+  hub.enqueue();
+  for (let i = 0; i < 8; i++) {
+    await hub.settle();
+    hub.now += 300_000;
+  }
+  assert.match(hub.outcome(1)!, /The step publish failed after repeated errors\. Error: offline/);
 });
 
-test("a queued job keeps the original graph and agent settings across redeploys", async () => {
-  const { store, job, review, calls } = fixture();
-  const deployed = (await store.outpost(job.repo))!;
-  deployed.jobs = { resource: { ...workflow, nodes: nodes.slice(0, 2), requiredChecks: [] } };
-  deployed.agents = {};
-  store.outpost = async () => deployed;
-  await review();
-  assert.deepEqual(calls.map((run) => run.job?.node.id), ["build", "review", "test"]);
-  assert.equal(calls[1].agent.runtime, "a");
-  assert.equal(job.outcome, undefined);
+test("checks that never start stop the wait when the default branch moves, and time out if it doesn't", async () => {
+  const wait: Workflow = async ({ publish, edit, checks }) => {
+    const { pending } = await checks(await publish(await edit(builder)), ["ci"]);
+    return `Still waiting for ${pending.join()}.`;
+  };
+  const pending = (hub: JobHub) => { hub.answer = ({ kind }) => kind === "checks" ? { kind, pending: ["ci"], failed: [] } : undefined; };
+  const moved = await run(wait, pending);
+  assert.equal(moved.outcome(), undefined);
+  moved.main.push("other");
+  moved.now += 30_000;
+  await moved.settle();
+  assert.match(moved.outcome()!, /Still waiting for ci/);
+  const late = await run(wait, pending);
+  late.now += 2 * 60 * 60_000;
+  await late.settle();
+  assert.match(late.outcome()!, /Timed out waiting for ci/);
 });
 
-test("removing a job or revoking its secrets stops further dispatch", async () => {
+test("removing a job or a secret stops it before it starts more work", async () => {
   for (const removed of [true, false]) {
-    const { store, job, tick, calls } = fixture();
-    const deployed = (await store.outpost(job.repo))!;
-    if (removed) delete deployed.jobs;
-    else job.workflow.nodes[0].secrets = ["REVOKED"];
-    store.outpost = async () => deployed;
-    await tick();
-    assert.match(job.outcome!, /no longer/);
-    assert.equal(calls.length, 0);
+    const hub = await run(async ({ exec }) => { await exec("test", { secrets: ["TOKEN"] }); }, (hub) => {
+      if (removed) hub.outpost.jobs = {};
+      else hub.outpost.jobs!.change.secrets = [];
+    });
+    assert.match(hub.outcome()!, /no longer (configured|grants)/);
+    assert.equal(hub.runs.length, 0);
   }
 });
 
-test("base updates have their own budget, including when conflicts prevent CI", async () => {
-  const { job, review, finish, tick, answers } = fixture();
-  await review();
-  answers.checks = { kind: "checks", pending: ["ci"], failed: [] };
-  for (let i = 1; i <= 11; i++) {
-    const head = job.candidate!.head;
-    finish("review", { commit: head, job: approved });
-    finish("test", { ...passed, commit: head });
-    answers.base = { kind: "base", base: { branch: "main", sha: `base-${i}` } };
-    await tick();
-    assert.equal(job.repairs, 0);
-    if (i > 10) break;
-    assert.equal(job.outcome, undefined);
-    assert.deepEqual(job.results, {});
-    assert.equal(job.base?.sha, `base-${i}`);
-    await tick();
-    await tick();
-    finish("build", { ...built, commit: head });
-    answers.publish = { kind: "published", candidate: { head: `head-${i}`, pull: 2, base: `base-${i}` } };
-    await tick();
-    await tick();
-    await tick();
-    await tick();
+test("a step can only ask for the secrets and agents that the job was queued with", async () => {
+  const secret = await run(async ({ exec }) => { await exec("test", { secrets: ["OTHER"] }); });
+  assert.match(secret.outcome()!, /Add OTHER to the secrets of job change/);
+  const unknown = await run(async ({ edit }) => { await edit(agent("stranger")); });
+  assert.match(unknown.outcome()!, /The outpost has no agent stranger/);
+});
+
+test("a running job keeps its agents when the outpost changes them", async () => {
+  const hub = await run(ship, (hub) => { hub.outpost.agents = {}; });
+  assert.match(hub.outcome()!, /merged/);
+});
+
+test("a workflow that makes other decisions when it runs again stops, instead of repeating work", async () => {
+  let calls = 0;
+  const hub = await run(async ({ edit, comment }) => {
+    if (calls++) await comment("Again");
+    await edit(builder);
+  });
+  assert.match(hub.outcome()!, /asked for different steps when it ran again/);
+});
+
+test("time and random numbers are the same in every replay", async () => {
+  const seen: unknown[] = [];
+  const hub = await run(async ({ base, comment }) => {
+    await base();
+    seen.push([Date.now(), new Date().getTime(), Math.random()]);
+    await comment("One");
+    await comment("Two");
+  });
+  assert.match(hub.outcome()!, /finished/);
+  assert.ok(seen.length >= 3);
+  for (const values of seen) assert.deepEqual(values, seen[0]);
+});
+
+test("a workflow that waits for something else, or never ends, stops with a reason", async () => {
+  const other = await run(async () => { await new Promise(() => {}); });
+  assert.match(other.outcome()!, /waits for something that isn't a step/);
+  const endless = await run(async ({ base }) => { await Promise.all(Array.from({ length: 501 }, () => base())); });
+  assert.match(endless.outcome()!, /more than 500 steps/);
+  const broken = await run(async () => { (undefined as any).missing; });
+  assert.match(broken.outcome()!, /stopped\. TypeError/);
+});
+
+test("jobs take turns only while they have the same lock, in the order that they asked", async () => {
+  const hub = new JobHub(async ({ lock, exec, issue }) => {
+    await exec("free");
+    await lock("merge", async () => {
+      await exec(`locked ${issue.number}`);
+      if (issue.number === 2) throw new Error("Failed with the lock.");
+    });
+  });
+  const active = () => hub.runs.filter(({ id }) => !hub.watches.get(id)?.end && hub.watches.has(id)).map(({ job }) => job!.command!.script);
+  let holding = true;
+  hub.work = (run) => holding ? undefined : approve(run);
+  for (let i = 0; i < 3; i++) hub.enqueue();
+  await hub.settle();
+  assert.deepEqual(active(), ["free", "free", "free"]);
+  const release = async (script: string) => {
+    const run = hub.runs.find(({ id, job }) => job!.command!.script === script && !hub.watches.get(id)?.end)!;
+    hub.finish(run, approve(run));
+    await hub.settle();
+  };
+  for (let i = 0; i < 3; i++) await release("free");
+  for (const number of [1, 2, 3]) {
+    assert.deepEqual(active(), [`locked ${number}`]);
+    await release(`locked ${number}`);
   }
-  assert.match(job.outcome!, /default branch kept moving/);
+  assert.match(hub.outcome(1)!, /Failed with the lock/);
+  assert.match(hub.outcome(2)!, /finished/);
+  holding = false;
 });
 
-test("a lost review comment can be retried without replaying the round", async () => {
-  const { job, review, finish, tick, answers, actions } = fixture();
-  await review();
-  finish("review", { commit: "head", job: { verdict: "fix", summary: "Missing docs" } });
-  finish("test", passed);
-  await tick();
-  answers.notice = { kind: "blocked", reason: "offline" };
-  await assert.rejects(tick(), /could not post/);
-  const notice = actions.at(-1)!;
-  assert.ok(notice.kind === "notice");
-  assert.equal(notice.issue, 2);
-  assert.equal(notice.pullRequest, true);
-  assert.match(notice.text, /Missing docs/);
-  assert.match(notice.text, /passed — live/);
-  answers.notice = { kind: "notified" };
-  await tick();
-  assert.deepEqual(actions.at(-1), notice);
-  assert.equal(job.repairs, 1);
-  assert.ok(job.attempts.build);
+test("a lock has several owners up to the lowest limit, and a later job never overtakes", async () => {
+  const limits = [3, 3, 1, 3];
+  const hub = new JobHub(({ lock, exec, issue }) =>
+    lock("build", { limit: limits[issue.number - 1] }, async () => { await exec(`build ${issue.number}`); }));
+  hub.work = () => undefined;
+  for (const _ of limits) hub.enqueue();
+  await hub.settle();
+  const started = () => hub.runs.map(({ job }) => job!.issue.number);
+  assert.deepEqual(started(), [1, 2]);
+  for (const [finished, expected] of [[1, [1, 2]], [2, [1, 2, 3]], [3, [1, 2, 3, 4]]] as const) {
+    const run = hub.runs.find(({ job }) => job!.issue.number === finished)!;
+    hub.finish(run, approve(run));
+    await hub.settle();
+    assert.deepEqual(started(), expected);
+  }
 });
 
-test("a long test report spans comments and keeps the last result", async () => {
-  const { review, finish, tick, actions } = fixture();
-  await review();
-  finish("review", { commit: "head", job: approved });
-  const tests = [{ name: "🍎".repeat(30_000), status: "passed" }, { name: "last test", status: "passed" }] as const;
-  finish("test", { commit: "head", job: { ...approved, tests: [...tests] } });
-  await tick();
-  await tick();
-  finish("sign", { commit: "head", job: approved });
-  await tick();
-  await tick();
-  const comments = actions.filter((a) => a.kind === "notice").filter((a) => a.issue === 2);
-  assert.ok(comments.length > 1);
-  assert.equal(new Set(comments.map((a) => a.marker)).size, comments.length);
-  assert.ok(comments.every((a) => a.text.length <= 60_000 && Buffer.from(a.text).toString() === a.text));
-  assert.match(comments.at(-1)!.text, /last test/);
+test("a job can't wait for a lock that it already has", async () => {
+  const hub = await run(({ lock }) => lock("merge", () => lock("merge", async () => {})));
+  assert.match(hub.outcome()!, /already has or waits for the lock merge/);
+});
+
+test("a job can open several pull requests, each on its own branch", async () => {
+  const hub = await run(async ({ edit, publish }) => {
+    const pulls = await Promise.all([1, 2].map(async () => publish(await edit(builder))));
+    return pulls.map(({ number }) => number).join();
+  });
+  assert.match(hub.outcome()!, /100,101/);
+});
+
+test("a long comment spans several comments, and a retry posts only the missing ones", async () => {
+  const text = `${"🍎".repeat(40_000)}\nlast line`;
+  let failures = 1;
+  const hub = await run(async ({ comment }) => comment(text), (hub) => {
+    hub.answer = (action) => {
+      if (action.kind === "notice" && action.marker.endsWith(":1") && failures-- > 0) throw new Error("offline");
+      return undefined;
+    };
+  });
+  hub.now += 60_000;
+  await hub.settle();
+  const posted = [...hub.comments.values()].map(({ text }) => text).slice(0, -1);
+  assert.ok(posted.length > 1 && posted.every((part) => part.length <= 60_000 && Buffer.from(part).toString() === part));
+  assert.equal(posted.join(""), text);
+});
+
+test("random crashes, lost runners and errors never repeat an effect or merge an unapproved commit", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let seed = 7;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  for (let round = 0; round < 20; round++) {
+    const approved = new Set<string>();
+    const hub = new JobHub(async ({ edit, review, publish, merge, base, lock }) => {
+      let pull = await publish(await edit(builder));
+      await lock("merge", async () => {
+        for (;;) {
+          const main = await base();
+          if (main.sha !== pull.base) pull = await publish(await edit(builder, { at: pull, base: main }));
+          const verdict = await review(reviewer, { at: pull });
+          if (verdict.verdict !== "approved") pull = await publish(await edit(builder, { at: pull }));
+          else if (await merge(pull, [verdict])) return;
+        }
+      });
+    });
+    hub.answer = () => {
+      if (random() < 0.05) throw new Error("offline");
+      return undefined;
+    };
+    hub.work = (run) => {
+      if (random() < 0.4) return undefined;
+      if (run.job!.edit) return approve(run);
+      const verdict = random() < 0.7 ? "approved" : "fix";
+      if (verdict === "approved") approved.add(run.job!.candidate!.head);
+      return { verdict };
+    };
+    const count = 1 + Math.floor(random() * 4);
+    for (let i = 0; i < count; i++) hub.enqueue();
+    for (let i = 0; i < 3000 && !hub.saved.every((_, index) => hub.outcome(index)); i++) {
+      await hub.tick(() => random() < 0.15);
+      for (const run of hub.runs) {
+        if (hub.watches.get(run.id)?.end) continue;
+        const chance = random();
+        if (chance < 0.02) signalJob(hub.watches.get(run.id) ?? { at: 0 }, { kind: "lost" }, hub.now);
+        else if (chance < 0.5) hub.finish(run, hub.work(run));
+      }
+      if (random() < 0.01) hub.main.push(`push-${i}`);
+      hub.now += 20_000;
+    }
+    for (const [index] of hub.saved.entries()) assert.ok(hub.outcome(index), `job ${index} of round ${round} ended`);
+    for (const head of hub.main.slice(1)) assert.ok(head.startsWith("push-") || approved.has(head));
+    // A retry with the same date makes the same commit, so each accepted build has a single head.
+    const merged = hub.main.filter((head) => hub.heads.has(head)).map((head) => hub.heads.get(head)!.branch);
+    assert.equal(new Set(merged).size, merged.length);
+    for (let i = 1; i < hub.main.length; i++) {
+      const head = hub.heads.get(hub.main[i]);
+      if (head) assert.equal(head.base, hub.main[i - 1]);
+    }
+  }
 });

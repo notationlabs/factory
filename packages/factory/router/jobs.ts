@@ -1,20 +1,27 @@
-import type { JobEntry, JobNode, OutpostConfig } from "../contracts/outpost.ts";
+import type { JobIssue } from "../contracts/job.ts";
+import type { OutpostConfig } from "../contracts/outpost.ts";
+import type { Program } from "../deployer/index.ts";
+import type { JobReplay, StepArgs, StepKind, StepRequest } from "../lib/job-protocol.ts";
 import { allowsRepo } from "../lib/repos.ts";
+import type { RemoteChannel } from "./channel.ts";
 import { BUILD_POLL_MS, BUILD_WAIT_MS } from "./deliveries.ts";
 import type { RouterStore } from "./handle.ts";
 import { LOST_AFTER_MS, REPLY_TTL_MS, signTicket, signTokenTicket, type Run, type RunReport } from "./run.ts";
 
-export type JobIssue = { number: number; title: string; body: string | null };
+export type { JobIssue };
 export type JobFile = { path: string; mode: "100644" | "100755"; content: string | null };
-export type JobTest = { name: string; status: "passed" | "failed" | "skipped" };
-export type JobVerdict = { verdict: "approved" | "fix" | "blocked"; summary: string; tests?: JobTest[] };
-type Base = { branch: string; sha: string };
-type Candidate = { head: string; pull: number; base: string };
+export type JobVerdict = { verdict: string; summary: string };
+export type JobCommandResult = { code: number | null; stdout: string; stderr: string };
+export type Base = { branch: string; sha: string };
+export type Candidate = { head: string; pull: number; base: string };
 
 export type JobAction =
   | { kind: "base" }
   | { kind: "checks"; head: string; names: string[] }
-  | { kind: "publish"; base: Base; branch: string; issue: JobIssue; summary: string; previous?: Candidate; files: JobFile[]; date: string }
+  | {
+    kind: "publish"; base: Base; branch: string; issue: JobIssue; summary: string; title?: string; body?: string;
+    previous?: Candidate; files: JobFile[]; date: string;
+  }
   | { kind: "merge"; base: Base; branch: string; candidate: Candidate }
   | { kind: "notice"; issue: number; pullRequest?: true; marker: string; text: string };
 
@@ -25,14 +32,18 @@ export type JobResponse =
   | { kind: "merged" | "notified" }
   | { kind: "blocked"; reason: string };
 
+/** What the runner needs for a step of a job. It runs `command`, or else the run's agent. */
 export type JobRun = {
-  node: JobNode;
-  passedChecks?: string[];
+  name: string;
+  secrets: string[];
   issue: JobIssue;
   base: Base;
   candidate?: Candidate;
-  results: Record<string, JobVerdict>;
-  findings?: string;
+  command?: { script: string; env?: Record<string, string> };
+  /** Whether the agent changes the code. Otherwise it chooses one of `verdicts`. */
+  edit?: boolean;
+  verdicts?: string[];
+  context?: Record<string, unknown>;
 };
 
 export type JobSignal =
@@ -41,7 +52,7 @@ export type JobSignal =
   | { kind: "finish"; report?: RunReport; text: string };
 
 export type JobQueue = {
-  enqueue(job: JobRequest): Promise<boolean>;
+  enqueue(job: JobRequest, program: Program): Promise<boolean>;
   signal(repo: string, run: string, event: JobSignal): Promise<boolean>;
 };
 
@@ -51,44 +62,124 @@ export type JobRequest = {
   origin: string;
   issue: JobIssue;
   name: string;
-  workflow: JobEntry;
   action: string;
   delivery: string;
   agents: OutpostConfig["agents"];
-  container: Pick<OutpostConfig["containers"][string], "files" | "runTimeoutMs">;
+  container: { id: string } & Partial<Pick<OutpostConfig["containers"][string], "files" | "runTimeoutMs" | "runtimes">>;
+  /** The outpost secrets that the job's steps can ask for. */
+  secrets: string[];
 };
 
 type Attempt = { id: string; since: number; sent?: boolean; building?: boolean; retries: number };
 export type JobWatch = { at: number; claimed?: boolean; end?: Extract<JobSignal, { kind: "finish" | "lost" }> };
 
-export type JobState = JobRequest & {
-  branch: string;
-  base?: Base;
-  candidate?: Candidate;
-  attempts: Record<string, Attempt>;
-  results: Record<string, JobVerdict>;
-  publication?: { files: JobFile[]; date: string; summary: string };
-  checks?: Extract<JobResponse, { kind: "checks" }>;
-  history?: string[];
-  missedHistory?: boolean;
-  repairs: number;
-  baseUpdates: number;
-  findings?: string;
-  outcome?: string;
-  merged?: boolean;
-  errors: number;
-  checkingSince?: number;
+/** The commit that a step works on. */
+type Target = { base: Base; candidate?: Candidate; branch?: string };
+
+/** The hub's own record of what a step made. The workflow only gets a part of it, and refers to it by the step's number. */
+type StepOutcomes = {
+  base: Base;
+  edit: Target & { summary: string; paths: string[]; date: string; /** Deleted once they're published. */ files?: JobFile[] };
+  review: JobVerdict & { commit: string };
+  exec: JobCommandResult & { commit: string };
+  publish: { base: Base; candidate: Candidate; branch: string };
+  checks: { commit: string; passed: string[]; failed: string[]; pending: string[] };
+  merge: boolean;
+  comment: null;
+  lock: null;
+  unlock: null;
 };
 
-export const startJob = (request: JobRequest): JobState => ({
+export type JobStep = { [K in StepKind]: {
+  kind: K;
+  args: StepArgs[K];
+  since: number;
+  outcome?: StepOutcomes[K];
+  error?: string;
+  attempt?: Attempt;
+  /** Errors in a row, and when to try again. */
+  errors?: number;
+  wake?: number;
+} }[StepKind];
+
+export type JobState = JobRequest & {
+  /** Identifies the job in the names of its branches and in its comments. */
+  branch: string;
+  started: number;
+  steps: JobStep[];
+  /** The steps that ended, in order, and when. A replay gives them to the workflow in the same order. */
+  ended: { step: number; at: number }[];
+  /** How many of the `ended` steps the last replay had. */
+  replayed?: number;
+  outcome?: string;
+  errors: number;
+  /** When the queue advances the job again, unless something happens first. */
+  wake?: number;
+};
+
+/** More steps than any useful workflow takes. It stops a workflow that never ends. */
+const MAX_STEPS = 500;
+const MAX_ERRORS = 6;
+/** How often a job that waits for a lock checks that it's still configured. */
+const LOCK_POLL_MS = 5 * 60_000;
+const CHECKS_WAIT_MS = 2 * 60 * 60_000;
+
+export const startJob = (request: JobRequest, now = Date.now()): JobState => ({
   ...request,
   branch: `factory/job-${request.issue.number}-${crypto.randomUUID()}`,
-  attempts: {},
-  results: {},
-  repairs: 0,
-  baseUpdates: 0,
+  started: now,
+  steps: [],
+  ended: [],
   errors: 0,
 });
+
+const isOpen = (step: JobStep) => step.outcome === undefined && step.error === undefined;
+
+/** The attempts whose runners can still report to the job. */
+export const jobAttempts = (job: JobState): Attempt[] =>
+  job.outcome ? [] : job.steps.flatMap((step) => isOpen(step) && step.attempt ? [step.attempt] : []);
+
+const end = (job: JobState, step: JobStep, now: number, result: { outcome: unknown } | { error: string }) => {
+  Object.assign(step, result);
+  delete step.attempt;
+  delete step.errors;
+  delete step.wake;
+  job.ended.push({ step: job.steps.indexOf(step), at: now });
+};
+
+/**
+ * Gives free locks to the jobs that wait for them, in the order that they asked. `jobs` are all of the queue's jobs in
+ * their order. The locks that a job has follow from its saved steps, so a crash can't leave a lock without an owner.
+ */
+export const grantLocks = (jobs: JobState[], now = Date.now()) => {
+  const locks = new Map<string, { owners: number[]; waiting: { job: JobState; step: Extract<JobStep, { kind: "lock" }> }[] }>();
+  for (const job of jobs) {
+    if (job.outcome) continue;
+    const released = new Set(job.steps.flatMap((step) => step.kind === "unlock" ? [step.args.lock] : []));
+    for (const [index, step] of job.steps.entries()) {
+      if (step.kind !== "lock" || step.error !== undefined || released.has(index)) continue;
+      const lock = locks.get(step.args.name) ?? { owners: [], waiting: [] };
+      locks.set(step.args.name, lock);
+      if (isOpen(step)) lock.waiting.push({ job, step });
+      else lock.owners.push(step.args.limit);
+    }
+  }
+  for (const { owners, waiting } of locks.values()) {
+    // The sort is stable, so jobs that asked at the same time keep the queue's order.
+    for (const { job, step } of waiting.sort((a, b) => a.step.since - b.step.since)) {
+      // A job never overtakes an earlier one that can't have the lock yet.
+      if (owners.length >= Math.min(...owners, step.args.limit)) break;
+      owners.push(step.args.limit);
+      end(job, step, now, { outcome: null });
+    }
+  }
+};
+
+/** Whether the job has something to do now. */
+export const isDue = (job: JobState, watches: Map<string, JobWatch>, now: number) =>
+  (job.wake ?? 0) <= now ||
+  // After an error, a job waits for its next try, whatever else happens.
+  (!job.errors && !job.outcome && (job.replayed !== job.ended.length || jobAttempts(job).some(({ id }) => watches.get(id)?.end)));
 
 /** The runner claims the attempt before starting the agent. A second handoff can never claim it again. */
 export const signalJob = (watch: JobWatch, event: JobSignal, now: number) => {
@@ -107,295 +198,379 @@ export const signalJob = (watch: JobWatch, event: JobSignal, now: number) => {
   return true;
 };
 
-const revision = (job: JobState) => job.candidate?.head ?? job.base!.sha;
+/** A mistake in the workflow, or a refusal, which another try can't fix. The workflow gets it as the step's error. */
+class StepError extends Error {}
 
-const dispatch = async (job: JobState, node: JobNode, id: string, store: RouterStore) => {
-  const { connection, origin, repo, workflow, issue, candidate, base, results, findings } = job;
-  const { container } = job;
-  const agent = job.agents[node.agent];
-  const binding = store.config.connections?.[connection]?.channel;
-  const channel = binding ? store.channel(binding) : undefined;
-  if (!channel || !store.deployer || !container || !agent) throw new Error("The job's agent, container or hub is unavailable.");
+const outcomeOf = <K extends StepKind>(job: JobState, step: number, ...kinds: K[]): StepOutcomes[K] => {
+  const found = job.steps[step];
+  if (!found || !(kinds as string[]).includes(found.kind) || isOpen(found) || found.error !== undefined) {
+    throw new StepError(`Step ${step} isn't a finished ${kinds.join(" or ")} step.`);
+  }
+  return found.outcome as StepOutcomes[K];
+};
+
+const targetOf = (job: JobState, step: number): Target => {
+  const outcome = outcomeOf(job, step, "base", "publish");
+  return "candidate" in outcome ? outcome : { base: outcome };
+};
+
+/** What a run works on: the commit in its report must be `revision`. */
+const workOf = (job: JobState, step: Extract<JobStep, { kind: "edit" | "review" | "exec" }>) => {
+  const target = targetOf(job, step.args.at);
+  const base = step.kind === "edit" && step.args.base !== undefined ? outcomeOf(job, step.args.base, "base") : target.base;
+  if (base.branch !== target.base.branch) throw new StepError("The default branch changed.");
+  return { ...target, base, revision: target.candidate?.head ?? base.sha };
+};
+
+/** Keeps long texts usable in later prompts and GitHub comments. */
+const shorten = (text: string) => {
+  const cut = "\n… (summary truncated)";
+  return text.length <= 16_000 ? text : text.slice(0, 16_000 - cut.length).replace(/[\uD800-\uDBFF]$/, "") + cut;
+};
+
+const dispatch = async (job: JobState, step: Extract<JobStep, { kind: "edit" | "review" | "exec" }>, channel: RemoteChannel, store: RouterStore) => {
+  const { connection, origin, repo, issue, container } = job;
+  if (!store.deployer) throw new Error("The hub has no deployer.");
+  const { base, candidate } = workOf(job, step);
+  const { name, secrets = [] } = step.args;
+  const agent = step.kind === "exec" ? undefined : job.agents[step.args.agent];
+  const runtimes = container.runtimes ?? [];
+  if (step.kind !== "exec" && !agent) throw new StepError(`The outpost has no agent ${step.args.agent}.`);
+  if (agent && container.runtimes && !runtimes.includes(agent.runtime)) {
+    throw new StepError(`The container ${container.id} doesn't list the runtime ${agent.runtime}, which ${name} needs.`);
+  }
+  const { id } = step.attempt!;
   const key = await store.rootKey();
   const expires = Date.now() + REPLY_TTL_MS;
   const ticket = { connection, run: id, job: repo, thread: { repo, issue: issue.number }, expires };
-  const refresh = { repo, container: workflow.container, job: true, expires };
-  const cloneToken = await channel.token(repo, { contents: "read" });
+  const refresh = { repo, container: container.id, job: true, expires };
   const run: Run = {
-    id, repo, trigger: job.name, container: workflow.container, runtimes: [agent.runtime],
-    files: container.files, timeoutMs: container.runTimeoutMs,
-    agent: { ...agent, id: node.agent },
+    id, repo, trigger: job.name, container: container.id,
+    // A command gets only the secrets that it asks for, and no agent's account.
+    runtimes: agent ? [agent.runtime] : [],
+    files: container.files ?? {}, timeoutMs: container.runTimeoutMs,
+    // The outpost Worker waits for an image with the agent's runtime, and every image of the container has this one.
+    agent: agent && step.kind !== "exec" ? { ...agent, id: step.args.agent } : { id: name, runtime: runtimes[0] ?? "" },
     conversation: { id: `job-${id}` },
     job: {
-      node, issue, base: base!, candidate, results, findings,
-      ...(node.id === workflow.nodes.at(-1)!.id && { passedChecks: workflow.requiredChecks }),
+      name, secrets, issue, base, candidate,
+      ...(step.kind === "exec" ? { command: { script: step.args.command, env: step.args.env } } : { context: step.args.context }),
+      ...(step.kind === "edit" && { edit: true }),
+      ...(step.kind === "review" && { verdicts: step.args.verdicts }),
     },
-    cloneToken, tokens: [],
+    cloneToken: await channel.token(repo, { contents: "read" }), tokens: [],
     reply: { url: `${origin}/relay`, ticket, signature: await signTicket(key, ticket), heartbeat: `${origin}/heartbeat` },
     refresh: { url: `${origin}/tokens`, ticket: refresh, signature: await signTokenTicket(key, refresh) },
   };
   return store.deployer.run(run);
 };
 
-const stop = (job: JobState, reason: string) => {
-  job.outcome = `Job **${job.name}** stopped${job.candidate ? ` on #${job.candidate.pull}` : ""}. ${reason}`;
+/** Turns a runner's report into the step's outcome. */
+const accept = (job: JobState, step: Extract<JobStep, { kind: "edit" | "review" | "exec" }>, report: RunReport, now: number): JobStep["outcome"] => {
+  const { name } = step.args;
+  const { revision, ...target } = workOf(job, step);
+  const invalid = new StepError(`${name} returned an invalid result for ${revision}.`);
+  if (report.commit !== revision) throw invalid;
+  if (step.kind === "exec") {
+    const { command } = report;
+    if (!command || typeof command.stdout !== "string" || typeof command.stderr !== "string") throw invalid;
+    return { ...command, commit: revision };
+  }
+  const verdict = report.job;
+  if (typeof verdict?.verdict !== "string" || typeof verdict.summary !== "string" || !verdict.summary.trim()) throw invalid;
+  const summary = shorten(verdict.summary);
+  if (verdict.verdict === "blocked") throw new StepError(`${name} was blocked on run ${step.attempt!.id}. ${summary}`);
+  if (step.kind === "review") {
+    if (!step.args.verdicts.includes(verdict.verdict)) throw invalid;
+    return { ...verdict, summary, commit: revision };
+  }
+  if (verdict.verdict !== "approved" || !report.files?.length) throw new StepError(`${name} supplied no changes. ${summary}`);
+  const paths = report.files.map(({ path }) => path);
+  return { ...target, summary, paths, files: report.files, date: new Date(now).toISOString() };
 };
 
-/** Captures each round before the next build clears the verdicts. */
-const history = (job: JobState, conclusion: string) => {
-  const { candidate, checks, workflow, results } = job;
-  if (!candidate) return [];
-  const lines = [`### ${job.name} at ${candidate.head}`, conclusion];
-  for (const { id } of workflow.nodes) {
-    const result = results[id];
-    if (!result) continue;
-    lines.push(`#### ${id} (${result.verdict})`, result.summary);
-    if (result.tests?.length) {
-      lines.push(result.tests.map(({ name, status }) => `- ${status} — ${name}`).join("\n"));
-    }
-  }
-  if (checks) {
-    lines.push("#### GitHub Actions");
-    lines.push(workflow.requiredChecks.map((name) => {
-      const status = checks.failed.includes(name) ? "failed" : checks.pending.includes(name) ? "pending" : "passed";
-      return `- ${status} — ${name}`;
-    }).join("\n"));
-  }
-  // Keep the marker and every test name even when a round needs several comments.
-  const text = lines.join("\n\n");
-  const comments = [];
-  for (let start = 0; start < text.length;) {
+type Act = (action: JobAction) => Promise<JobResponse>;
+
+const readBase = async (act: Act) => {
+  const result = await act({ kind: "base" });
+  if (result.kind !== "base") throw new Error("The hub couldn't read the default branch.");
+  return result.base;
+};
+
+/** Posts a text as one or more comments. A retry finds the comments that it already posted by their markers. */
+const post = async (act: Act, thread: { issue: number; pullRequest?: true }, marker: string, text: string) => {
+  for (let start = 0, index = 0; start < text.length; index++) {
     const limit = start + 60_000;
-    let end = text.length <= limit ? text.length : text.lastIndexOf("\n", limit);
-    if (end <= start) end = limit;
-    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
-    comments.push(text.slice(start, end));
-    start = end;
+    let stop = text.length <= limit ? text.length : text.lastIndexOf("\n", limit);
+    if (stop <= start) stop = limit;
+    if (stop < text.length && /[\uD800-\uDBFF]/.test(text[stop - 1])) stop--;
+    const result = await act({ kind: "notice", ...thread, marker: index ? `${marker}:${index}` : marker, text: text.slice(start, stop) });
+    if (result.kind !== "notified") throw new Error("The job could not post its comment.");
+    start = stop;
   }
-  return comments;
 };
 
-const rebuild = (job: JobState, findings: string, conclusion: string) => {
-  job.history = history(job, conclusion);
-  delete job.checks;
-  delete job.checkingSince;
-  job.findings = findings;
-  job.results = {};
+/** Whether the step's outcome is positive for exactly the commit `head`. */
+const approves = (job: JobState, step: number, head: string) => {
+  const outcome = outcomeOf(job, step, "review", "exec", "checks");
+  if (outcome.commit !== head) return false;
+  if ("verdict" in outcome) return outcome.verdict === "approved";
+  if ("code" in outcome) return outcome.code === 0;
+  return outcome.passed.length > 0 && !outcome.failed.length && !outcome.pending.length;
 };
 
-const repair = (job: JobState, findings: string) => {
-  if (++job.repairs > 3) return stop(job, `The repair limit was reached. ${findings}`);
-  rebuild(job, findings, "The builder will repair these findings.");
-};
-
-const integrate = (job: JobState, base: Base) => {
-  if (base.branch !== job.base!.branch) return stop(job, "The default branch changed.");
-  // A busy default branch must not keep the rest of the repository's queue waiting forever.
-  if (++job.baseUpdates > 10) return stop(job, "The default branch kept moving after ten updates.");
-  job.base = base;
-  rebuild(job, "The base moved. Integrate the new base and resolve any conflicts.", `The default branch moved to ${base.sha}. Factory will repeat the review.`);
-};
-
-/** Keeps long verdicts usable in later prompts and GitHub comments. */
-const jobSummary = (text: string) => {
-  const cut = "\n… (summary truncated)";
-  return text.length <= 16_000 ? text : text.slice(0, 16_000 - cut.length).replace(/[\uD800-\uDBFF]$/, "") + cut;
-};
-
-const accept = (job: JobState, node: JobNode, report: RunReport, now: number) => {
-  const result = report.job;
-  if (report.commit !== revision(job) || !result || !["approved", "fix", "blocked"].includes(result.verdict) ||
-      typeof result.summary !== "string" || !result.summary.trim()) {
-    return stop(job, `${node.id} returned an invalid result for ${revision(job)}.`);
+/** Runs an agent or a command. Resolves to the time of the next try, or to the outcome. */
+const attempt = async (
+  job: JobState, step: Extract<JobStep, { kind: "edit" | "review" | "exec" }>, watches: Map<string, JobWatch>,
+  channel: RemoteChannel, store: RouterStore, now: number,
+): Promise<number | { outcome: unknown }> => {
+  const { name } = step.args;
+  const container = job.container.id;
+  const current = step.attempt!;
+  const watch = watches.get(current.id);
+  const expiry = Math.max(watch?.at ?? 0, current.since) + LOST_AFTER_MS;
+  const lost = (current.sent || watch?.claimed) && (now >= expiry || now >= current.since + REPLY_TTL_MS);
+  if (watch?.end?.kind === "finish" && (watch.end.report?.job || watch.end.report?.command)) {
+    return { outcome: accept(job, step, watch.end.report, now) };
   }
-  result.summary = jobSummary(result.summary);
-  const tests = result.tests;
-  if (tests !== undefined && (!node.check || !Array.isArray(tests) || tests.some((test) =>
-    typeof test?.name !== "string" || !test.name.trim() || !["passed", "failed", "skipped"].includes(test.status)))) {
-    return stop(job, `${node.id} supplied an invalid test report.`);
+  if (current.building && now - current.since >= BUILD_WAIT_MS) {
+    throw new StepError(`The image for ${container} did not finish building.`);
   }
-  if (result.verdict === "blocked") {
-    job.results[node.id] = result;
-    return stop(job, `${node.id} was blocked on run ${job.attempts[node.id].id}. ${result.summary}`);
+  if (watch?.end || lost) {
+    if (current.retries >= 3) {
+      const error = watch?.end?.kind === "finish" ? watch.end.text : "The runner stopped responding.";
+      throw new StepError(`${name} exhausted its retries on run ${current.id}. ${error.slice(0, 1000)}`);
+    }
+    // The queue saves the new ID before the next call dispatches it.
+    step.attempt = { id: crypto.randomUUID(), since: now, retries: current.retries + 1 };
+    return now;
   }
-  if (node.check) {
-    if (!tests?.length) return stop(job, `${node.id} supplied no valid test report.`);
-    const failed = tests.filter((test) => test.status !== "passed");
-    if (failed.length) {
-      result.verdict = "fix";
-      const evidence = failed.map((test) => `${test.name} ${test.status}`).join(", ");
-      result.summary = jobSummary(`${evidence}. ${result.summary}`);
+  if (current.sent || watch?.claimed) return expiry;
+  if (current.building && store.deploys) {
+    const build = await store.deploys.build(job.repo, container);
+    if (build?.state === "failure" || build?.state === "cancelled") {
+      throw new StepError(`The build for ${container} failed. ${build.url ?? ""}`);
+    }
+    if (build?.state === "queued" || build?.state === "in_progress") return now + BUILD_POLL_MS;
+  }
+  if (await dispatch(job, step, channel, store) === "building") {
+    current.building = true;
+    return now + BUILD_POLL_MS;
+  }
+  current.sent = true;
+  delete current.building;
+  current.since = now;
+  return now + LOST_AFTER_MS;
+};
+
+/** Does the hub's part of a step. Resolves to the time of the next try, or to the outcome. */
+const perform = async (
+  job: JobState, step: JobStep, act: Act, watches: Map<string, JobWatch>, channel: RemoteChannel, store: RouterStore, now: number,
+): Promise<number | { outcome: unknown }> => {
+  const index = job.steps.indexOf(step);
+  switch (step.kind) {
+    case "edit":
+    case "review":
+    case "exec":
+      return attempt(job, step, watches, channel, store, now);
+    case "base":
+      return { outcome: await readBase(act) };
+    case "publish": {
+      const { files, base, candidate: previous, date, summary, ...change } = outcomeOf(job, step.args.change, "edit");
+      if (!files) throw new StepError("The change is already published.");
+      const { title, body } = step.args;
+      const branch = change.branch ?? `${job.branch}-${index}`;
+      const result = await act({
+        kind: "publish", issue: job.issue, branch, base, previous, files, date, summary, ...(title && { title }), ...(body && { body }),
+      });
+      if (result.kind === "blocked") throw new StepError(result.reason);
+      if (result.kind !== "published") throw new Error("The hub couldn't publish the changes.");
+      delete outcomeOf(job, step.args.change, "edit").files;
+      return { outcome: { base, candidate: result.candidate, branch } };
+    }
+    case "checks": {
+      const { candidate, base } = outcomeOf(job, step.args.pull, "publish");
+      const { names } = step.args;
+      const result = await act({ kind: "checks", head: candidate.head, names });
+      if (result.kind !== "checks") throw new Error("The hub couldn't read CI results.");
+      const { pending, failed } = result;
+      if (pending.length) {
+        // A conflict with the default branch can prevent pull_request checks from starting at all.
+        const latest = await readBase(act);
+        if (latest.sha === base.sha && latest.branch === base.branch) {
+          if (now - step.since < CHECKS_WAIT_MS) return now + 30_000;
+          throw new StepError(`Timed out waiting for ${pending.join(", ")} on ${candidate.head}.`);
+        }
+      }
+      const passed = names.filter((name) => !pending.includes(name) && !failed.includes(name));
+      return { outcome: { commit: candidate.head, passed, failed, pending } };
+    }
+    case "merge": {
+      const { candidate, base, branch } = outcomeOf(job, step.args.pull, "publish");
+      const { approvals } = step.args;
+      if (!approvals.length || !approvals.every((approval) => approves(job, approval, candidate.head))) {
+        throw new StepError(`The merge of #${candidate.pull} needs approvals of ${candidate.head}.`);
+      }
+      const result = await act({ kind: "merge", branch, base, candidate });
+      if (result.kind === "blocked") throw new StepError(result.reason);
+      if (result.kind !== "merged" && result.kind !== "base") throw new Error("The hub couldn't merge the approved changes.");
+      return { outcome: result.kind === "merged" };
+    }
+    case "comment": {
+      const pull = step.args.on === undefined ? undefined : outcomeOf(job, step.args.on, "publish").candidate.pull;
+      const thread = pull === undefined ? { issue: job.issue.number } : { issue: pull, pullRequest: true as const };
+      await post(act, thread, `${job.branch}:${index}`, step.args.text);
+      return { outcome: null };
+    }
+    case "lock":
+      // The queue grants locks, since it knows all jobs.
+      return now + LOCK_POLL_MS;
+    case "unlock":
+      return { outcome: null };
+  }
+};
+
+/** The part of a step's outcome that the workflow gets. */
+const valueOf = (step: JobStep, number: number): unknown => {
+  switch (step.kind) {
+    case "edit": return { step: number, summary: step.outcome!.summary, files: step.outcome!.paths };
+    case "publish": {
+      const { candidate } = step.outcome!;
+      return { step: number, number: candidate.pull, head: candidate.head, base: candidate.base };
+    }
+    case "merge": return step.outcome;
+    case "base":
+    case "review":
+    case "exec":
+    case "checks": return { ...step.outcome!, step: number };
+    default: return undefined;
+  }
+};
+
+const replayInput = (job: JobState): JobReplay => ({
+  job: job.name, repo: job.repo, issue: job.issue, started: job.started,
+  results: job.ended.map(({ step: number, at }) => {
+    const step = job.steps[number];
+    return step.error === undefined ? { step: number, at, value: valueOf(step, number) } : { step: number, at, error: step.error };
+  }),
+});
+
+/** A new label starts another job for the issue, unless this one merged a pull request. */
+export const hasMerged = (job: JobState) => job.steps.some((step) => step.kind === "merge" && step.outcome === true);
+
+const finish = (job: JobState, text?: string) => {
+  job.outcome = `Job **${job.name}** finished.${text ? ` ${text}` : ""}`;
+};
+
+const stop = (job: JobState, reason: string) => {
+  const pull = job.steps.flatMap((step) => step.kind === "publish" && step.outcome ? [step.outcome.candidate.pull] : []).at(-1);
+  job.outcome = `Job **${job.name}** stopped${pull ? ` on #${pull}` : ""}. ${reason}`;
+};
+
+/** A new step's error if the workflow can't ask for it. */
+const problem = (job: JobState, step: JobStep) => {
+  if (step.kind === "edit" || step.kind === "review" || step.kind === "exec") {
+    const missing = step.args.secrets?.filter((secret) => !job.secrets.includes(secret));
+    if (missing?.length) return `Add ${missing.join(", ")} to the secrets of job ${job.name}, so that ${step.args.name} can use them.`;
+  }
+  if (step.kind === "lock") {
+    const { name, limit } = step.args;
+    if (!Number.isInteger(limit) || limit < 1) return `The limit of lock ${name} must be a positive integer.`;
+    const released = new Set(job.steps.flatMap((s) => s.kind === "unlock" ? [s.args.lock] : []));
+    if (job.steps.some((s, index) => s !== step && s.kind === "lock" && s.args.name === name && s.error === undefined && !released.has(index))) {
+      return `The job already has or waits for the lock ${name}.`;
     }
   }
-  if (!node.needs.length) {
-    if (result.verdict !== "approved" || !report.files?.length) return stop(job, `${node.id} supplied no changes. ${result.summary}`);
-    job.publication = { files: report.files, summary: result.summary, date: new Date(now).toISOString() };
-  }
-  job.results[node.id] = result;
 };
+
+/** Adds the steps that the workflow asked for since the last replay. */
+const record = (job: JobState, requests: StepRequest[], now: number) => {
+  const same = job.steps.every(({ kind, args }, index) =>
+    requests[index]?.kind === kind && JSON.stringify(requests[index].args) === JSON.stringify(args));
+  if (!same) {
+    return stop(job, "The workflow asked for different steps when it ran again. It must make the same decisions every time, and can only wait for steps.");
+  }
+  if (requests.length > MAX_STEPS) return stop(job, `The workflow asked for more than ${MAX_STEPS} steps.`);
+  for (const request of requests.slice(job.steps.length)) {
+    const step = { ...request, since: now } as JobStep;
+    job.steps.push(step);
+    const error = problem(job, step);
+    if (error) end(job, step, now, { error });
+    else if (step.kind === "edit" || step.kind === "review" || step.kind === "exec") {
+      step.attempt = { id: crypto.randomUUID(), since: now, retries: 0 };
+    }
+  }
+};
+
+/** How long to wait after a number of errors in a row. */
+export const retryDelay = (errors: number) => Math.min(300_000, 5000 * 2 ** errors);
 
 /**
- * Advances a saved job by a checkpoint. The queue saves new attempt IDs before dispatch
- * and the builder's changes before publication. Only the queue alarm advances the graph.
+ * Advances a saved job by a checkpoint, and returns when to advance it again. A call either replays the workflow, or
+ * performs the steps that it asked for. So the queue has saved each step, with the ID of its attempt, before the hub
+ * performs it, and has saved a step's outcome before the workflow continues.
  */
 export const advanceJob = async (
-  job: JobState, watches: Map<string, JobWatch>, store: RouterStore, now = Date.now(),
+  job: JobState, program: Program, watches: Map<string, JobWatch>, store: RouterStore, now = Date.now(),
 ): Promise<number | "done"> => {
-  const { repo, workflow, connection, issue, branch, base, candidate } = job;
+  const { repo, connection, issue } = job;
   const binding = store.config.connections?.[connection]?.channel;
   const channel = binding ? store.channel(binding) : undefined;
   if (!channel?.job) throw new Error(`Missing job channel ${connection}`);
-  const act = (action: JobAction) => channel.job!(repo, action);
-  if (candidate && job.outcome) job.history ??= history(job, job.outcome);
-  if (candidate && job.history) {
-    try {
-      for (const [index, text] of job.history.entries()) {
-        const marker = `${branch}:${candidate.head}:${job.outcome ? "end" : "review"}:${index}`;
-        const result = await act({ kind: "notice", issue: candidate.pull, pullRequest: true, marker, text });
-        if (result.kind !== "notified") throw new Error("The job could not post its review.");
-      }
-    } catch (error) {
-      // A locked pull request must not prevent the issue from receiving its outcome.
-      if (job.errors < 2) throw error;
-      job.missedHistory = true;
-    }
-    if (job.outcome) job.history = [];
-    else delete job.history;
-  }
+  const act: Act = (action) => channel.job!(repo, action);
   if (job.outcome) {
-    const text = jobSummary(job.outcome) + (job.missedHistory ? " Factory could not post the full review on the pull request." : "");
-    const result = await act({ kind: "notice", issue: issue.number, marker: branch, text });
-    if (result.kind !== "notified") throw new Error("The job could not post its result.");
+    await post(act, { issue: issue.number }, job.branch, shorten(job.outcome));
     return "done";
   }
+  // Keep the workflow that matched the issue, but honour removal of the job or its access.
   const host = store.config.codeHost;
   const outpost = await store.outpost(repo);
-  // Keep the declaration that matched the issue, but honour removal of the job or its access.
   const current = outpost?.jobs?.[job.name];
   if (!host || connection !== `${host.provider}/${host.connection}` || !allowsRepo(host.allow, repo) ||
-      !current || !outpost?.containers[workflow.container]) {
+      !current || !outpost?.containers[job.container.id]) {
     stop(job, "The repository or workflow is no longer configured.");
     return now;
   }
-  for (const node of workflow.nodes) {
-    const allowed = current.nodes.find((n) => n.id === node.id && n.agent === node.agent)?.secrets;
-    if (node.secrets.some((secret) => !allowed?.includes(secret))) {
-      stop(job, `The workflow no longer grants the required secrets to ${node.id}.`);
+  const open = job.steps.filter(isOpen);
+  for (const { args } of open) {
+    if ("secrets" in args && args.secrets?.some((secret) => !current.secrets?.includes(secret))) {
+      stop(job, `The workflow no longer grants the required secrets to ${args.name}.`);
       return now;
     }
   }
-  if (!base) {
-    const result = await act({ kind: "base" });
-    if (result.kind !== "base") throw new Error("The hub couldn't read the default branch.");
-    job.base = result.base;
+  if (job.replayed !== job.ended.length) {
+    if (!store.deployer?.replay) throw new Error("The hub's deployer can't run workflows.");
+    const replayed = job.ended.length;
+    const progress = await store.deployer.replay(program, replayInput(job));
+    record(job, progress.steps, now);
+    job.replayed = replayed;
+    if (job.outcome) return now;
+    if (progress.end?.error !== undefined) stop(job, progress.end.error);
+    else if (progress.end) finish(job, progress.end.text);
+    else if (!job.steps.some(isOpen) && job.ended.length === replayed) stop(job, "The workflow waits for something that isn't a step.");
     return now;
   }
-  if (job.publication) {
-    const result = await act({ kind: "publish", issue, branch, base, previous: candidate, ...job.publication });
-    if (result.kind === "blocked") stop(job, result.reason);
-    else if (result.kind === "published") {
-      job.candidate = result.candidate;
-      delete job.history;
-      delete job.findings;
-    } else throw new Error("The hub couldn't publish the changes.");
-    delete job.publication;
-    return now;
-  }
-  const nodes = workflow.nodes;
-  let wake = Infinity;
-  for (const node of nodes) {
-    const attempt = job.attempts[node.id];
-    if (!attempt) continue;
-    const watch = watches.get(attempt.id);
-    const expiry = Math.max(watch?.at ?? 0, attempt.since) + LOST_AFTER_MS;
-    const lost = (attempt.sent || watch?.claimed) && (now >= expiry || now >= attempt.since + REPLY_TTL_MS);
-    if (watch?.end?.kind === "finish" && watch.end.report?.job) {
-      accept(job, node, watch.end.report, now);
-      delete job.attempts[node.id];
-      if (job.outcome) return now;
-    } else if (attempt.building && now - attempt.since >= BUILD_WAIT_MS) {
-      stop(job, `The image for ${workflow.container} did not finish building.`);
-      return now;
-    } else if (watch?.end || lost) {
-      if (attempt.retries >= 3) {
-        const error = watch?.end?.kind === "finish" ? watch.end.text : "The runner stopped responding.";
-        stop(job, `${node.id} exhausted its retries on run ${attempt.id}. ${error.slice(0, 1000)}`);
+  const wakes = await Promise.all(open.map(async (step) => {
+    const ended = step.attempt && watches.get(step.attempt.id)?.end;
+    if (step.wake !== undefined && step.wake > now && (step.errors || !ended)) return step.wake;
+    try {
+      const result = await perform(job, step, act, watches, channel, store, now);
+      if (typeof result === "number") {
+        delete step.errors;
+        return (step.wake = result);
+      }
+      end(job, step, now, result);
+    } catch (error) {
+      if (error instanceof StepError) {
+        end(job, step, now, { error: error.message });
         return now;
       }
-      job.attempts[node.id] = { id: crypto.randomUUID(), since: now, retries: attempt.retries + 1 };
-      wake = now;
-    } else if (!attempt.sent && !watch?.claimed) {
-      if (attempt.building && store.deploys) {
-        const build = await store.deploys.build(repo, workflow.container);
-        if (build?.state === "failure" || build?.state === "cancelled") {
-          stop(job, `The build for ${workflow.container} failed. ${build.url ?? ""}`);
-          return now;
-        }
-        if (build?.state === "queued" || build?.state === "in_progress") {
-          wake = Math.min(wake, now + BUILD_POLL_MS);
-          continue;
-        }
-      }
-      if (await dispatch(job, node, attempt.id, store) === "building") {
-        attempt.building = true;
-        wake = Math.min(wake, now + BUILD_POLL_MS);
-      } else {
-        attempt.sent = true;
-        delete attempt.building;
-        attempt.since = now;
-        wake = Math.min(wake, now + LOST_AFTER_MS);
-      }
-    } else {
-      wake = Math.min(wake, expiry);
+      console.error(JSON.stringify({ repo, issue: issue.number, step: step.kind, error: String(error) }));
+      step.errors = (step.errors ?? 0) + 1;
+      if (step.errors < MAX_ERRORS) return (step.wake = now + retryDelay(step.errors));
+      end(job, step, now, { error: `The step ${step.kind} failed after repeated errors. ${String(error).slice(0, 1000)}` });
     }
-  }
-  if (job.publication) return now;
-  const rejected = Object.entries(job.results).filter(([, result]) => result.verdict === "fix");
-  if (rejected.length) {
-    if (Object.keys(job.attempts).length) return wake;
-    repair(job, rejected.map(([id, result]) => `${id}: ${result.summary}`).join("\n"));
     return now;
-  }
-  const sign = nodes.at(-1)!;
-  if (candidate && workflow.requiredChecks.length && !job.attempts[sign.id] &&
-      sign.needs.every((id) => job.results[id]?.verdict === "approved")) {
-    const checks = await act({ kind: "checks", head: candidate.head, names: workflow.requiredChecks });
-    if (checks.kind !== "checks") throw new Error("The hub couldn't read CI results.");
-    job.checks = checks;
-    if (checks.failed.length) {
-      repair(job, `GitHub Actions failed on ${candidate.head}. Fix ${checks.failed.join(", ")}.`);
-      return now;
-    }
-    if (checks.pending.length) {
-      // A conflict can prevent pull_request checks from starting at all.
-      const latest = await act({ kind: "base" });
-      if (latest.kind !== "base") throw new Error("The hub couldn't read the default branch.");
-      if (latest.base.sha !== base.sha || latest.base.branch !== base.branch) {
-        integrate(job, latest.base);
-        return now;
-      }
-      job.checkingSince ??= now;
-      if (now - job.checkingSince < 2 * 60 * 60 * 1000) return now + 30_000;
-      stop(job, `Timed out waiting for ${checks.pending.join(", ")} on ${candidate.head}.`);
-      return now;
-    }
-    delete job.checkingSince;
-  }
-  if (candidate && job.results[sign.id]?.verdict === "approved") {
-    const result = await act({ kind: "merge", branch, base, candidate });
-    if (result.kind === "merged") {
-      job.merged = true;
-      job.outcome = `Job **${job.name}** merged #${candidate.pull} at ${candidate.head}.`;
-    } else if (result.kind === "blocked") stop(job, result.reason);
-    else if (result.kind === "base") integrate(job, result.base);
-    else throw new Error("The hub couldn't merge the approved changes.");
-    return now;
-  }
-  for (const node of nodes) {
-    if (job.results[node.id] || job.attempts[node.id] || !node.needs.every((id) => job.results[id]?.verdict === "approved")) continue;
-    job.attempts[node.id] = { id: crypto.randomUUID(), since: now, retries: 0 };
-    wake = now;
-  }
-  if (!Number.isFinite(wake)) throw new Error("The workflow cannot make progress.");
-  return wake;
+  }));
+  return Math.min(...wakes);
 };

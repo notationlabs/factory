@@ -29,6 +29,21 @@ export type {
   Runtime,
   TriggerEntry,
 } from "./outpost.ts";
+export type {
+  BaseCommit,
+  Change,
+  CheckResults,
+  CommandResult,
+  DefaultVerdict,
+  EditOptions,
+  ExecOptions,
+  JobContext,
+  JobIssue,
+  PullRequest,
+  Review,
+  ReviewOptions,
+  Workflow,
+} from "./job.ts";
 export type { CodeHostRunner, Compaction, CompactCall, Interactive, InteractiveContext, RunContext, RunStats, RuntimeOutput, RuntimeRunner, ToolCall } from "./runner.ts";
 export {
   ACCESS_PERMISSIONS,

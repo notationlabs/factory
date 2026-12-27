@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
-  advanceJob, signalJob, startJob, type JobRequest, type JobSignal, type JobState, type JobWatch,
+  activeJobs, advanceJob, jobInTurn, MAX_PARALLEL_JOBS, signalJob, startJob,
+  type JobRequest, type JobSignal, type JobState, type JobWatch, type RouterStore,
 } from "@notation/factory/router";
 import { routerStore, type RouterEnv } from "./router-store.ts";
 
@@ -40,7 +41,10 @@ const save = async (tx: DurableObjectTransaction, key: string, value?: JobState 
   }
 };
 
-/** Serializes issues per repository. Only the alarm writes the active job. Runners write separate watches while the alarm awaits RPC. */
+/**
+ * Runs the jobs of a repository. Several jobs can build at the same time, but they are reviewed and merged one at a
+ * time. Only the alarm writes the jobs. Runners write separate watches while the alarm awaits RPC.
+ */
 export class JobQueue extends DurableObject<RouterEnv> {
   async enqueue(request: JobRequest) {
     return this.ctx.storage.transaction(async (tx: DurableObjectTransaction) => {
@@ -55,7 +59,8 @@ export class JobQueue extends DurableObject<RouterEnv> {
       await tx.put("tail", number);
       await tx.put(key, "started");
       await save(tx, pending(number), startJob(request));
-      if (await tx.getAlarm() === null) await tx.setAlarm(Date.now());
+      // Another job may be running, with its alarm set for later.
+      await tx.setAlarm(Date.now());
       return true;
     });
   }
@@ -77,22 +82,55 @@ export class JobQueue extends DurableObject<RouterEnv> {
 
   async alarm() {
     const storage = this.ctx.storage;
-    const queue = await storage.list({ prefix: "pending/", limit: 1 }) as Map<string, JobState | number>;
-    const first = queue.entries().next().value;
-    if (!first) return;
-    const [key, record] = first;
+    // Jobs that only have their outcome left to report don't count towards the limit, so leave room for them.
+    const records = await storage.list({ prefix: "pending/", limit: 2 * MAX_PARALLEL_JOBS }) as Map<string, JobState | number>;
+    if (!records.size) return;
     // A crash during a remote call must leave a wakeup even after the platform's last automatic retry.
-    await storage.setAlarm(Date.now() + 60_000);
-    const job = await load(storage, key, record);
-    const finished = Boolean(job.outcome);
+    const fallback = Date.now() + 60_000;
+    await storage.setAlarm(fallback);
+    const queue: Queued[] = [];
+    for (const [key, record] of records) queue.push({ key, job: await load(storage, key, record) });
     const watches = new Map<string, JobWatch>();
     for (const [name, watch] of await storage.list({ prefix: "watch/" })) {
       watches.set(name.slice(6), await load<JobWatch>(storage, name, watch));
     }
-    let next: number | "done";
+    const jobs = queue.map(({ job }) => job);
+    const store = await routerStore(this.env);
+    // The limit comes from the current config, so that a change also applies to jobs in the queue.
+    const config = (await store.outpost(jobs[0].repo))?.jobs;
+    const active = new Set(activeJobs(jobs, (job) => config?.[job.name]?.maxParallel ?? 1));
+    const turn = jobInTurn(jobs);
+    const now = Date.now();
+    // After an error, a job waits for its next try, whatever else happens.
+    const isDue = (job: JobState) => (job.wake ?? 0) <= now || (!job.errors && (
+      (job === turn && !job.turn) || Object.values(job.attempts).some(({ id }) => watches.get(id)?.end)
+    ));
+    let wake = Infinity;
+    const steps = [];
+    for (const { key, job } of queue) {
+      if (!active.has(job)) continue;
+      if (isDue(job)) steps.push(this.advance({ key, job }, watches, store, job === turn));
+      else wake = Math.min(wake, job.wake!);
+    }
+    for (const step of steps) wake = Math.min(wake, await this.checkpoint(await step));
+    await storage.transaction(async (tx: DurableObjectTransaction) => {
+      // A result or a new job may have set an earlier alarm in the meantime.
+      const set = await tx.getAlarm();
+      await tx.setAlarm(set === null || set === fallback ? wake : Math.min(set, wake));
+    });
+  }
+
+  /** Makes the job's remote calls. It doesn't throw, so that an error of a job doesn't hold up the others. */
+  private async advance({ key, job }: Queued, all: Map<string, JobWatch>, store: RouterStore, turn: boolean): Promise<Step> {
+    const finished = Boolean(job.outcome);
+    const watches = new Map(Object.values(job.attempts).flatMap(({ id }) => {
+      const watch = all.get(id);
+      return watch ? [[id, watch] as const] : [];
+    }));
     try {
-      next = await advanceJob(job, watches, await routerStore(this.env));
+      const next = await advanceJob(job, watches, store, Date.now(), turn);
       job.errors = 0;
+      return { key, job, watches, finished, next };
     } catch (error) {
       console.error(JSON.stringify({ repo: job.repo, issue: job.issue.number, error: String(error) }));
       job.errors++;
@@ -100,9 +138,13 @@ export class JobQueue extends DurableObject<RouterEnv> {
         job.outcome = `Job **${job.name}** stopped after repeated errors. ${String(error).slice(0, 1000)}`;
         job.errors = 0;
       }
-      next = Date.now() + Math.min(300_000, 5000 * 2 ** job.errors);
+      return { key, job, watches, finished, next: Date.now() + Math.min(300_000, 5000 * 2 ** job.errors) };
     }
-    await storage.transaction(async (tx: DurableObjectTransaction) => {
+  }
+
+  /** Saves the job after a step, and returns when the queue has to run again for it. */
+  private async checkpoint({ key, job, watches, finished, next }: Step): Promise<number> {
+    return this.ctx.storage.transaction(async (tx: DurableObjectTransaction) => {
       const active = new Map(Object.values(job.attempts).map((attempt) => [attempt.id, attempt]));
       // A claim, heartbeat or result may have arrived as an attempt was expiring.
       // Read it on the next tick before replacing that attempt.
@@ -110,8 +152,7 @@ export class JobQueue extends DurableObject<RouterEnv> {
         if (active.has(id) || observed.end) continue;
         const latest = await tx.get(`watch/${id}`) as JobWatch | number | undefined;
         if (latest && (typeof latest === "number" || latest.end || latest.at !== observed.at || latest.claimed !== observed.claimed)) {
-          await tx.setAlarm(Date.now());
-          return;
+          return Date.now();
         }
       }
       for (const id of watches.keys()) {
@@ -123,23 +164,31 @@ export class JobQueue extends DurableObject<RouterEnv> {
         // An issue that cannot receive comments must not block every later issue.
         if (next !== "done") await tx.put(`undelivered/${job.branch}`, job.outcome);
         await save(tx, key);
-        await tx.setAlarm(Date.now());
-        return;
+        return Date.now();
       }
-      let wake = next;
+      job.wake = next;
       if (!job.outcome) {
         for (const [id, attempt] of active) {
           const name = `watch/${id}`;
           const current = await tx.get(name) as JobWatch | number | undefined;
           if (!current) await tx.put(name, { at: attempt.since });
-          else if ((typeof current === "number" || current.end) && !watches.get(id)?.end) wake = Date.now();
+          else if ((typeof current === "number" || current.end) && !watches.get(id)?.end) job.wake = Date.now();
         }
       }
       await save(tx, key, job);
-      await tx.setAlarm(wake);
+      return job.wake;
     });
   }
 }
+
+type Queued = { key: string; job: JobState };
+type Step = Queued & {
+  /** The watches that the step saw. */
+  watches: Map<string, JobWatch>;
+  /** Whether the job had its outcome before the step. */
+  finished: boolean;
+  next: number | "done";
+};
 
 type DurableObjectTransaction = {
   get(key: string): Promise<unknown>;

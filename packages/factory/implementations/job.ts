@@ -1,5 +1,5 @@
 import type { Selector } from "../contracts/channel.ts";
-import type { Agent, JobNode } from "../contracts/outpost.ts";
+import { type Agent, type JobNode, MAX_PARALLEL_JOBS } from "../contracts/outpost.ts";
 import type { Container } from "./container.ts";
 import { OutpostGroup } from "./outpost.ts";
 
@@ -21,6 +21,8 @@ export type JobOptions = {
   container: Container;
   /** GitHub Actions checks that must succeed on the candidate before sign-off. */
   requiredChecks?: string[];
+  /** How many issues can be in progress at the same time, from 1 to 10. They build in parallel, but are reviewed and merged one at a time. Defaults to 1. */
+  maxParallel?: number;
   /** Returns the agent that signs off the work. The root agent implements it and fixes findings. */
   workflow: (node: DeclareNode) => NodeRef;
 };
@@ -29,7 +31,7 @@ const validId = (name: string) => /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name) && 
 
 /** Runs a graph of agents for a labelled GitHub issue. */
 export class Job extends OutpostGroup {
-  constructor(id: string, { event, container, workflow, requiredChecks = [] }: JobOptions) {
+  constructor(id: string, { event, container, workflow, requiredChecks = [], maxParallel = 1 }: JobOptions) {
     const match = event.match as { labels?: string[]; from?: unknown; actions?: string[] };
     if (!validId(id)) throw new Error(`Invalid job name ${id}`);
     if (event.event !== "issues" || !match?.labels?.length || match.labels.some((label) => !label.trim()) ||
@@ -41,6 +43,9 @@ export class Job extends OutpostGroup {
     }
     if (requiredChecks.some((name) => !name.trim()) || new Set(requiredChecks).size !== requiredChecks.length) {
       throw new Error(`Job ${id} needs distinct, nonempty check names`);
+    }
+    if (!Number.isInteger(maxParallel) || maxParallel < 1 || maxParallel > MAX_PARALLEL_JOBS) {
+      throw new Error(`Job ${id} needs a maxParallel from 1 to ${MAX_PARALLEL_JOBS}`);
     }
     const nodes: JobNode[] = [];
     const refs = new Set<NodeRef>();
@@ -77,6 +82,7 @@ export class Job extends OutpostGroup {
           container: container.id,
           nodes,
           requiredChecks,
+          ...(maxParallel > 1 && { maxParallel }),
         },
       },
     });

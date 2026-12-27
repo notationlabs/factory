@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JobEntry, JobNode } from "../contracts/outpost.ts";
 import type { RouterStore } from "./handle.ts";
-import { advanceJob, signalJob, startJob, type JobAction, type JobResponse, type JobWatch } from "./jobs.ts";
+import { activeJobs, advanceJob, jobInTurn, signalJob, startJob, type JobState, type JobAction, type JobResponse, type JobWatch } from "./jobs.ts";
 import { LOST_AFTER_MS, type Run, type RunReport } from "./run.ts";
 
 const node = (id: string, needs: string[] = []): JobNode => ({ id, needs, agent: id, secrets: [] });
@@ -61,8 +61,8 @@ const fixture = () => {
       },
     },
   } as unknown as RouterStore;
-  const tick = async (now = 100) => {
-    const wake = await advanceJob(job, watches, store, now);
+  const tick = async (now = 100, turn = true) => {
+    const wake = await advanceJob(job, watches, store, now, turn);
     for (const attempt of Object.values(job.attempts)) {
       if (!watches.has(attempt.id)) watches.set(attempt.id, { at: now });
     }
@@ -107,7 +107,7 @@ test("the hub checkpoints attempts before dispatch and runs independent checks t
   finish("sign", { commit: "head", job: approved });
   await tick();
   assert.equal(await tick(), "done");
-  assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "checks", "checks", "merge", "notice", "notice"]);
+  assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "base", "checks", "checks", "merge", "notice", "notice"]);
   const notices = actions.filter((a) => a.kind === "notice");
   assert.deepEqual(notices.map((a) => [a.issue, a.pullRequest]), [[2, true], [1, undefined]]);
 });
@@ -167,6 +167,94 @@ test("a moved base invalidates every approval and requires the builder to integr
   assert.equal(calls.at(-1)?.job?.node.id, "build");
 });
 
+test("a job waits for its turn after the build, then integrates what merged in the meantime", async () => {
+  const { tick, finish, answers, job, calls, actions } = fixture();
+  for (let i = 0; i < 3; i++) await tick(100, false);
+  finish("build", built);
+  await tick(100, false);
+  await tick(100, false);
+  assert.equal(job.candidate?.head, "head");
+  assert.equal(await tick(100, false), 100 + 5 * 60_000);
+  assert.deepEqual(job.attempts, {});
+  assert.deepEqual(actions.map((a) => a.kind), ["base", "publish"]);
+
+  answers.base = { kind: "base", base: { branch: "main", sha: "new" } };
+  for (let i = 0; i < 3; i++) await tick();
+  assert.deepEqual(calls.map((r) => r.job?.node.id), ["build", "build"]);
+  assert.equal(calls[1].job?.base.sha, "new");
+  assert.equal(calls[1].job?.candidate?.head, "head");
+  assert.match(calls[1].job!.findings!, /Integrate the new base/);
+
+  answers.publish = { kind: "published", candidate: { head: "merged", pull: 2, base: "new" } };
+  finish("build", { ...built, commit: "head" });
+  for (let i = 0; i < 4; i++) await tick();
+  assert.deepEqual(calls.slice(2).map((r) => [r.job?.node.id, r.job?.candidate?.head]), [["review", "merged"], ["test", "merged"]]);
+});
+
+test("a job whose base hasn't moved is reviewed as it was built", async () => {
+  const { review, calls, job } = fixture();
+  await review();
+  assert.deepEqual(calls.map((r) => r.job?.node.id), ["build", "review", "test"]);
+  assert.equal(job.baseUpdates, 0);
+});
+
+test("a review that was already running when the hub was upgraded continues", async () => {
+  const { review, tick, job, calls, answers } = fixture();
+  await review();
+  delete job.turn;
+  answers.base = { kind: "base", base: { branch: "main", sha: "new" } };
+  await tick();
+  assert.equal(job.turn, true);
+  assert.deepEqual(Object.keys(job.attempts), ["review", "test"]);
+  assert.equal(calls.length, 3);
+});
+
+test("findings from before the hub was upgraded still reach the builder", async () => {
+  const { review, finish, tick, job, calls, answers } = fixture();
+  await review();
+  finish("review", { commit: "head", job: { verdict: "fix", summary: "missing docs" } });
+  finish("test", passed);
+  await tick();
+  delete job.turn;
+  answers.base = { kind: "base", base: { branch: "main", sha: "new" } };
+  await tick();
+  await tick();
+  assert.equal(calls.at(-1)?.job?.node.id, "build");
+  assert.match(calls.at(-1)!.job!.findings!, /missing docs/);
+});
+
+test("jobs start in order, up to the lowest limit of those running", () => {
+  const queue = (...states: string[]) => states.map((state) => {
+    const { job } = fixture();
+    if (state !== "queued") job.base = { branch: "main", sha: "base" };
+    if (state === "stopped") job.outcome = "stopped";
+    return job;
+  });
+  const active = (jobs: JobState[], ...limits: number[]) =>
+    activeJobs(jobs, (job) => limits[jobs.indexOf(job)] ?? limits[0]).map((job) => jobs.indexOf(job));
+  assert.deepEqual(active(queue("queued", "queued", "queued"), 1), [0]);
+  assert.deepEqual(active(queue("queued", "queued", "queued"), 2), [0, 1]);
+  assert.deepEqual(active(queue("started", "queued", "queued"), 2), [0, 1]);
+  assert.deepEqual(active(queue("stopped", "started", "queued", "queued"), 2), [0, 1, 2]);
+  // The limit was lowered while the jobs ran.
+  assert.deepEqual(active(queue("started", "started", "queued"), 1), [0, 1]);
+  // A job that must run alone waits, and later jobs don't overtake it.
+  assert.deepEqual(active(queue("started", "queued", "queued"), 3, 1, 3), [0]);
+  assert.deepEqual(active(queue("started", "queued", "queued"), 1, 3, 3), [0]);
+});
+
+test("the first published job gets the turn and keeps it until it ends", () => {
+  const jobs = [1, 2, 3].map(() => fixture().job);
+  assert.equal(jobInTurn(jobs), undefined);
+  jobs[1].candidate = jobs[2].candidate = { head: "head", pull: 2, base: "base" };
+  assert.equal(jobInTurn(jobs), jobs[1]);
+  jobs[1].turn = true;
+  jobs[0].candidate = jobs[1].candidate;
+  assert.equal(jobInTurn(jobs), jobs[1]);
+  jobs[1].outcome = "merged";
+  assert.equal(jobInTurn(jobs), jobs[0]);
+});
+
 test("stale revisions, blocked reviews and missing evidence stop on the issue", async () => {
   for (const report of [
     { commit: "old", job: approved }, { commit: "head", job: { verdict: "blocked", summary: "missing permission" } },
@@ -178,7 +266,7 @@ test("stale revisions, blocked reviews and missing evidence stop on the issue", 
     await tick();
     assert.match(job.outcome!, /stopped/);
     assert.equal(await tick(), "done");
-    assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "notice", "notice"]);
+    assert.deepEqual(actions.map((a) => a.kind), ["base", "publish", "base", "notice", "notice"]);
   }
 });
 

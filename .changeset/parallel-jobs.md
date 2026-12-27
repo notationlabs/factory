@@ -1,6 +1,5 @@
 ---
 "@notation/factory": minor
-"@notation/factory-cloudflare": minor
 ---
 
-Jobs accept `maxParallel`, which lets several issues of a repository build at the same time. Reviews, tests and merges still happen one job at a time. If the default branch moves before a job's first review, Factory merges it into the job's checkout and runs the builder again to resolve any conflicts.
+`reviewedPullRequest` can build several issues at the same time with `maxParallel`. The jobs still review and merge their pull requests one at a time. A job integrates the latest default branch before its first review, so that a merge by another job doesn't repeat the reviews.

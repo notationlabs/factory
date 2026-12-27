@@ -58,15 +58,60 @@ Before responding 202, the router calls `store.inbox.receive(record)`. Because `
 
 ## Job queue
 
-For a matching [job](../core/jobs.md), the router saves the issue, graph, agent settings and container file mappings in the repository's `JobQueue` Durable Object before answering the webhook. A storage transaction records the issue and job name, assigns the queue position and schedules the alarm. The queue records each delivery ID, including deliveries it ignores while the issue is active. It accepts a fresh label event for the same issue and job only after a stop. A merge keeps that issue and job closed to new deliveries.
+A [job](../core/jobs.md) is a workflow that the outpost's config defines. The hub doesn't know the process. It knows how to replay the workflow and how to perform each kind of step.
 
-The alarm advances every active job whose next step is due. Jobs start in order, up to the current `maxParallel` of the outpost's config. Each job saves the time of its next step, and the alarm is set for the earliest. The alarm makes the remote calls of several jobs at the same time, then saves the jobs one by one. An error in a job delays only that job.
+For a matching job, the router asks the deployer for a snapshot. The snapshot has a program with the repository's `.factory/` code and the SDK, and the outpost config that the same files evaluate to. The router saves the issue, the agents' settings, the container's file mappings and the program in the repository's `JobQueue` Durable Object before answering the webhook. Jobs with the same program share its record, and the last one deletes it.
 
-After its first build is published, a job waits for the turn. The turn goes to the oldest job with a pull request, and that job keeps it until it merges or stops. Before the first review of its turn, the hub reads the default branch and sends the job back to its builder if the branch moved.
+The queue records each delivery ID, including deliveries it ignores while the issue is active. It accepts a fresh label event for the same issue and job after the job ended, unless it merged a pull request.
 
-The alarm saves each attempt ID before dispatch. The runner claims the ID through `/heartbeat` before starting the agent. The queue accepts a single claim. Heartbeats and final reports go into separate records so that an alarm waiting for a remote call cannot overwrite them. Job replies to `/relay` update the queue without posting progress to the issue.
+### Replay
 
-Before publishing the builder's changes, the queue saves the files, parent commits, branch name and commit date. It splits large reports and job records across storage keys and saves the parts in the same transaction. The hub can recreate the same commit and find an existing pull request after an interrupted API call. The GitHub channel checks the branch before merging and uses a non-forced update to the exact approved commit. The hub saves review results before clearing them for a repair or a new base. Hidden markers identify each review comment on the pull request and the final notice on the issue. After a lost response the hub checks for an existing comment from its App before posting again.
+```mermaid [A job's checkpoints]
+sequenceDiagram
+  participant Q as JobQueue alarm
+  participant I as Isolate
+  participant R as Runner or GitHub
+  Q->>I: results of the finished steps
+  I-->>Q: all steps that the workflow asked for
+  Note over Q: save the new steps and their attempt IDs
+  Q->>R: perform the open steps
+  R-->>Q: outcome
+  Note over Q: save the outcome
+  Q->>I: results, with the new one
+```
+
+`advanceJob` in `packages/factory/router/jobs.ts` does one of two things in each call, and the alarm saves the job after it:
+
+1. If steps have finished since the last replay, it runs the program in an isolate with no network access. `packages/factory/deployer/replay.ts` runs the workflow from its start and gives it the finished steps' results one at a time, in their original order. It returns every step that the workflow asked for. The hub compares them with the saved steps, and adds the new ones. The job stops if a saved step is different.
+2. Otherwise, it performs the open steps, and saves the outcome of those that finish.
+
+A step's value in the workflow has the step's number. Later steps refer to a value by that number, so the hub uses its own record of a commit, a change or a verdict, and never what the workflow passes back. The files of a change stay in the hub until they're published.
+
+A job's program doesn't change while it runs, but the hub can. The messages in `packages/factory/lib/job-protocol.ts` must stay compatible with the programs of running jobs.
+
+### Jobs from version 0.14
+
+Version 0.14 saved how far a job was in a process that the hub knew, and not a workflow. When the alarm reads such a job, `upgradeJob` in `packages/factory/router/saved-jobs.ts` turns it into a job that runs `reviewedPullRequest` with the same nodes.
+
+The workflow starts from its beginning, and the hub answers its first steps from the old record, such as the pull request that the job opened and the reviews that it got. A run that is still working at the upgrade belongs to the step that asks for the same work. The job continues with new steps where the old record ends.
+
+Cloudflare doesn't replace all of the hub's code at the same moment. For some minutes, the new router can call a `JobQueue` object that still runs version 0.14, or the reverse. So the router gives the queue the program in the job's own record, together with the nodes of a job that is declared with them, and the alarm can read each of these records. The outpost's config also keeps the nodes, because the old queue reads them.
+
+### Attempts
+
+An agent or command step has an attempt ID, which the queue saves before dispatch. The runner claims the ID through `/heartbeat` before starting. The queue accepts a single claim. Heartbeats and final reports go into separate records so that an alarm waiting for a remote call cannot overwrite them. Job replies to `/relay` update the queue without posting progress to the issue. A lost attempt gets a new ID, up to three times.
+
+The deployer posts these runs to the outpost Worker's `/jobs` path. A Worker from before version 0.15 doesn't have it, so the hub waits for up to three hours until the deploy after its own upgrade has replaced the Worker. The result of an earlier build doesn't end the wait, since the old Worker worked in spite of it. This also applies to a failed deploy that is older than the run, so each queued job can wait for three hours until the outpost is deployed again.
+
+### Alarm and locks
+
+The alarm advances up to 20 jobs that are due, in the order of the queue. It makes their remote calls at the same time, then saves each job in its own transaction. Each job saves when it's due next, and the alarm is set for the earliest. An error delays only its own step.
+
+Before that, `grantLocks` gives free locks to the jobs that wait. A job has a lock from the end of its `lock` step until it asks for the matching `unlock` step or ends. The lock isn't stored anywhere else, so a crash can't leave a lock without an owner.
+
+### GitHub writes
+
+Before publishing a change, the queue has saved the files, parent commits, branch name and commit date. It splits large records across storage keys and saves the parts in the same transaction. The hub can recreate the same commit and find an existing pull request after an interrupted API call. The GitHub channel checks the branch before merging and uses a non-forced update to the exact approved commit. Hidden markers identify each comment. After a lost response the hub checks for an existing comment from its App before posting again.
 
 ## Alarm loop and build waiting
 

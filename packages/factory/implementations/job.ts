@@ -1,39 +1,35 @@
 import type { Selector } from "../contracts/channel.ts";
-import { type Agent, type JobNode, MAX_PARALLEL_JOBS } from "../contracts/outpost.ts";
+import type { Workflow } from "../contracts/job.ts";
+import type { JobEntry } from "../contracts/outpost.ts";
+import { declareNodes, type PullRequestOptions, runNodes } from "../workflows/reviewed-pull-request.ts";
 import type { Container } from "./container.ts";
 import { OutpostGroup } from "./outpost.ts";
 
-type NodeRef = { readonly id: string };
-type NodeOptions = {
-  agent: Agent;
-  /** Names of OutpostSecrets required by this node. */
-  secrets?: string[];
-  /** Runs in a clean checkout and prints a JSON array of test names and statuses. */
-  check?: string;
-};
-type DeclareNode = {
-  (id: string, options: NodeOptions): NodeRef;
-  (id: string, dependencies: NodeRef[], options: NodeOptions): NodeRef;
-};
-
-export type JobOptions = {
+type BaseOptions = {
   event: Selector<unknown> & { jobActions: string[] };
+  /** Runs the job's agents and commands. It needs the runtime of each agent. */
   container: Container;
-  /** GitHub Actions checks that must succeed on the candidate before sign-off. */
-  requiredChecks?: string[];
-  /** How many issues can be in progress at the same time, from 1 to 10. They build in parallel, but are reviewed and merged one at a time. Defaults to 1. */
-  maxParallel?: number;
-  /** Returns the agent that signs off the work. The root agent implements it and fixes findings. */
-  workflow: (node: DeclareNode) => NodeRef;
 };
 
-const validId = (name: string) => /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name) && !Object.hasOwn(Object.prototype, name);
+export type JobOptions = BaseOptions & {
+  /** Names of the outpost secrets that the workflow's steps can ask for. */
+  secrets?: string[];
+  /** What the job does. The hub calls it, and performs the steps that it asks for. */
+  run: Workflow;
+};
 
-/** Runs a graph of agents for a labelled GitHub issue. */
+/** @deprecated Pass `workflow` and `requiredChecks` to `reviewedPullRequest`, and its result to the job as `run`. */
+export type NodeJobOptions = BaseOptions & Omit<PullRequestOptions, "maxParallel">;
+
+/** Runs a workflow for each labelled GitHub issue. */
 export class Job extends OutpostGroup {
-  constructor(id: string, { event, container, workflow, requiredChecks = [], maxParallel = 1 }: JobOptions) {
+  constructor(id: string, options: JobOptions);
+  /** @deprecated Pass `workflow` and `requiredChecks` to `reviewedPullRequest`, and its result to the job as `run`. */
+  constructor(id: string, options: NodeJobOptions);
+  constructor(id: string, options: JobOptions | NodeJobOptions) {
+    const { event, container } = options;
     const match = event.match as { labels?: string[]; from?: unknown; actions?: string[] };
-    if (!validId(id)) throw new Error(`Invalid job name ${id}`);
+    if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(id) || Object.hasOwn(Object.prototype, id)) throw new Error(`Invalid job name ${id}`);
     if (event.event !== "issues" || !match?.labels?.length || match.labels.some((label) => !label.trim()) ||
         !match.from || (Array.isArray(match.from) && !match.from.length)) {
       throw new Error(`Job ${id} needs an issue selector with labels and from`);
@@ -41,48 +37,38 @@ export class Job extends OutpostGroup {
     if (!event.jobActions.length || event.jobActions.some((action) => !["opened", "labeled"].includes(action))) {
       throw new Error(`Job ${id} supports only opened and labeled issue events`);
     }
-    if (requiredChecks.some((name) => !name.trim()) || new Set(requiredChecks).size !== requiredChecks.length) {
-      throw new Error(`Job ${id} needs distinct, nonempty check names`);
-    }
-    if (!Number.isInteger(maxParallel) || maxParallel < 1 || maxParallel > MAX_PARALLEL_JOBS) {
-      throw new Error(`Job ${id} needs a maxParallel from 1 to ${MAX_PARALLEL_JOBS}`);
-    }
-    const nodes: JobNode[] = [];
-    const refs = new Set<NodeRef>();
-    const declare = (name: string, input: NodeOptions | NodeRef[], options?: NodeOptions) => {
-      const dependencies = Array.isArray(input) ? input : [];
-      const { agent, secrets = [], check } = Array.isArray(input) ? options! : input;
-      if (!validId(name) || nodes.some((node) => node.id === name)) throw new Error(`Invalid or repeated node ${name}`);
-      if (dependencies.some((ref) => !refs.has(ref)) || new Set(dependencies).size !== dependencies.length) {
-        throw new Error(`Node ${name} must depend on distinct earlier nodes of job ${id}`);
+    if (!container.runtimes.length) throw new Error(`Job ${id} needs a container with a runtime`);
+    let run: Workflow;
+    let secrets: string[];
+    let old: Pick<JobEntry, "nodes" | "requiredChecks"> | undefined;
+    if ("workflow" in options) {
+      const nodes = declareNodes(options.workflow);
+      for (const { agent } of nodes) {
+        if (!container.runtimes.some((runtime) => runtime.id === agent.runtime.id)) {
+          throw new Error(`Job ${id} needs runtime ${agent.runtime.id} in container ${container.id}`);
+        }
       }
-      if (nodes.length && !dependencies.length) throw new Error(`Job ${id} needs a single root`);
-      if (!container.runtimes.some((runtime) => runtime.id === agent.runtime.id)) {
-        throw new Error(`Job ${id} needs runtime ${agent.runtime.id} in container ${container.id}`);
-      }
-      if (secrets.some((secret) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(secret))) throw new Error(`Invalid secret on node ${name}`);
-      if (check !== undefined && (!check.trim() || !dependencies.length)) throw new Error(`Invalid check on node ${name}`);
-      nodes.push({ id: name, agent: agent.id, needs: dependencies.map((ref) => ref.id), secrets, ...(check && { check }) });
-      const ref = Object.freeze({ id: name });
-      refs.add(ref);
-      return ref;
-    };
-    const end = workflow(declare);
-    const needed = new Set(nodes.flatMap((node) => node.needs));
-    if (!refs.has(end) || nodes.length < 2 || nodes.some((node) => node.id !== end.id && !needed.has(node.id))) {
-      throw new Error(`Job ${id} must return a sign-off that depends on every other node`);
+      run = runNodes(nodes, { requiredChecks: options.requiredChecks });
+      secrets = [...new Set(nodes.flatMap((node) => node.secrets ?? []))];
+      old = {
+        nodes: nodes.map(({ id, agent, needs, secrets = [], check }) => ({ id, agent: agent.id, needs, secrets, ...(check && { check }) })),
+        requiredChecks: options.requiredChecks ?? [],
+      };
+    } else {
+      ({ run, secrets = [] } = options);
+      if (typeof run !== "function") throw new Error(`Job ${id} needs a run function`);
     }
-    super("factory/Job", id, {});
+    if (secrets.some((secret) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(secret))) throw new Error(`Job ${id} has an invalid secret name`);
+    super("factory/Job", id, { run });
     this.outpost.store.contribute({
       jobs: {
         [id]: {
           channel: event.channel.id,
           event: event.event,
-          match: { ...match, actions: event.jobActions },
+          match: { ...match, labels: match.labels, from: match.from, actions: event.jobActions },
           container: container.id,
-          nodes,
-          requiredChecks,
-          ...(maxParallel > 1 && { maxParallel }),
+          secrets,
+          ...old,
         },
       },
     });

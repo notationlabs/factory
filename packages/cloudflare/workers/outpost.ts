@@ -15,6 +15,7 @@ import {
   isCapacityError,
   jobInstance,
   LEASE_MS,
+  mustWait,
   OUTPOST_HEADERS,
   type OutpostInstances,
   type OutpostRelease,
@@ -298,7 +299,7 @@ export class OutpostContainer extends Container<Env> {
     let started = false;
     try {
       await this.startAndWaitForPorts({
-        startOptions: { envVars: await this.env.DEPLOYER.credentials(run.runtimes, run.repo, run.job?.node.secrets) },
+        startOptions: { envVars: await this.env.DEPLOYER.credentials(run.runtimes, run.repo, run.job?.secrets) },
         cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
       });
       started = true;
@@ -511,6 +512,7 @@ const outpostRoutes: Record<string, (body: string, env: Env) => Promise<unknown>
 /**
  * Takes requests from the hub's deployer, each signed with a key derived
  * from the root key: `POST /runs` hands a run to its instance's container,
+ * and `POST /jobs` does the same for a step of a job,
  * `POST /instances` lists the instances that have taken a run, and `POST
  * /shell` and `POST /release` start and end a connection's lease.
  */
@@ -533,7 +535,7 @@ export default {
         return json(502, { error: message(error) });
       }
     }
-    if (request.method !== "POST" || pathname !== "/runs") return new Response("not found", { status: 404 });
+    if (request.method !== "POST" || !["/runs", "/jobs"].includes(pathname)) return new Response("not found", { status: 404 });
     const timestamp = request.headers.get(OUTPOST_HEADERS.timestamp) ?? "";
     const signature = request.headers.get(OUTPOST_HEADERS.signature) ?? "";
     const body = await request.text();
@@ -543,7 +545,7 @@ export default {
       return new Response("bad signature", { status: 401 });
     }
     const run = JSON.parse(body) as Run;
-    if (!env.RUNTIMES.includes(run.agent.runtime)) return new Response("building", { status: 503 });
+    if (mustWait(run, env.RUNTIMES)) return new Response("building", { status: 503 });
     await env.OUTPOSTS.get(env.OUTPOSTS.idFromName(run.job ? jobInstance(run.id) : instanceName(run))).run(run);
     return new Response(null, { status: 202 });
   },

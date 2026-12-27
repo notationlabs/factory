@@ -1,4 +1,4 @@
-import type { JobFile, JobRun, JobVerdict } from "./jobs.ts";
+import type { JobCommandResult, JobFile, JobRun, JobVerdict } from "./jobs.ts";
 import type { AgentEntry, ContainerEntry } from "../contracts/outpost.ts";
 import type { RunStats } from "../contracts/runner.ts";
 import type { ThreadMessage } from "./channel.ts";
@@ -58,6 +58,7 @@ export type Relay = {
  */
 export type RunReport = {
   job?: JobVerdict;
+  command?: JobCommandResult;
   files?: JobFile[];
   runtime?: string;
   sessionId?: string;
@@ -192,10 +193,12 @@ export type Run = {
 
 /**
  * Whether the container's outpost Worker queued the run, or can't take it
- * yet because the container's first image build hasn't finished. The
- * deployer throws any other failure.
+ * yet because the container's first image build hasn't finished. A job's
+ * run also waits while the Worker is "outdated", which means that it's from
+ * before version 0.15 and the deploy after the hub's upgrade hasn't replaced
+ * it. The deployer throws any other failure.
  */
-export type RunResult = "queued" | "building";
+export type RunResult = "queued" | "building" | "outdated";
 
 /** How long a container may reply to a run, or ask for its tokens again. A run may wait in the queue behind others before it starts. */
 export const REPLY_TTL_MS = 24 * 60 * 60 * 1000;

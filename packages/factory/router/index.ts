@@ -76,6 +76,6 @@ export {
 } from "./run.ts";
 export { instanceName, type SessionRecord, type SessionStore } from "./sessions.ts";
 export { SYNC_HEADER, signSync } from "./sync.ts";
-export { MAX_PARALLEL_JOBS } from "../contracts/outpost.ts";
-export { activeJobs, advanceJob, jobInTurn, signalJob, startJob } from "./jobs.ts";
-export type { JobAction, JobQueue, JobRequest, JobResponse, JobSignal, JobState, JobWatch } from "./jobs.ts";
+export { advanceJob, grantLocks, hasMerged, isDue, jobAttempts, retryDelay, signalJob, startJob } from "./jobs.ts";
+export { isOldJob, type OldJob, readOldJob, startOldJob } from "./saved-jobs.ts";
+export type { JobAction, JobQueue, JobRequest, NewJob, JobResponse, JobSignal, JobState, JobWatch } from "./jobs.ts";

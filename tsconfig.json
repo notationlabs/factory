@@ -36,6 +36,9 @@
       "@notation/factory-railway": [
         "./packages/railway/implementations/index.ts"
       ],
+      "@notation/factory/workflows": [
+        "./packages/factory/workflows/index.ts"
+      ],
       "@notation/factory/deployer": [
         "./packages/factory/deployer/index.ts"
       ],
@@ -56,6 +59,7 @@
     "packages/*/deployer/**/*.ts",
     "packages/*/src/**/*.ts",
     "packages/*/resources/**/*.ts",
+    "packages/*/workflows/**/*.ts",
     "packages/*/implementations/**/*.ts",
     "packages/*/lib/**/*.ts",
     "packages/*/router/**/*.ts",

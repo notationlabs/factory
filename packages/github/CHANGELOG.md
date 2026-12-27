@@ -1,5 +1,12 @@
 # @notation/factory-github
 
+## 0.17.0
+
+### Patch Changes
+
+- Updated dependencies [c3526d3]
+  - @notation/factory@0.17.0
+
 ## 0.16.0
 
 ### Minor Changes

@@ -74,7 +74,6 @@ case "$prompt" in
           git add .gitignore && git commit -qm ignore
         fi ;;
       *"job fixture unnoted"*)
-        echo x >> "${calls}.unnoted"
         node -e 'console.log(JSON.stringify({type:"result",result:JSON.stringify({verdict:"approved",summary:"ready"})}))'
         exit 0 ;;
       *"job fixture notes"*)
@@ -719,7 +718,7 @@ test("an agent is asked for notes only if its step has them, and its report has 
   // The agent is asked again for missing notes, but the work doesn't fail without them.
   const { job: unnoted } = await jobRun("unnoted", { verdicts: ["approved"], notes: "Facts." });
   assert.deepEqual(unnoted, { verdict: "approved", summary: "ready" });
-  assert.match(lastPrompt(), /needs a "notes" string/);
+  assert.match(JSON.parse(lastPrompt()).correction, /needs a "notes" string/);
   await jobRun("plain", { verdicts: ["approved"] });
   assert.doesNotMatch(lastCall()[2], /"notes"/);
 });

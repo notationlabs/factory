@@ -163,11 +163,13 @@ The issue says that an agent wrote it, and links to the job's issue and to `pull
 - Mentions don't notify anyone, and references such as `#12` don't link to an issue.
 - HTML, Markdown links, images, footnotes, tables and formulas show as text, because they can hide text from people. URLs are still links.
 - Links to GitHub go through `redirect.github.com`, so that the page that they open doesn't show a reference.
-- Code blocks stay as they are.
+- Code blocks stay as they are, but only common languages are kept. Copy code from a block and not from inline code, which can have an invisible character after an `@` or a `#`.
 
 `createIssue` can't edit an issue, or add labels or assignees. Bots never match `from`, so the new issue doesn't start a trigger or a job, even if a person adds a label to it.
 
-An agent can still read the issue's text if a person copies it into an issue of their own. If the other repository has an outpost, this also happens when a person mentions its agent in a comment on the issue. Read the text first.
+An agent can still read the issue's text if a person copies it into an issue of their own. If the other repository has an outpost, this also happens when a person mentions its agent in a comment on the issue. Read the text first, including the ends of long lines in code blocks.
+
+The issue shows the name of the job's repository. Remember this if that repository is private and the other one is public.
 
 If the hub restarts, it looks for the issue before it tries again. If it can't create the issue, the step throws. Catch the error if the issue isn't essential. When a deploy finds that a job can't create issues in one of its `issueRepos`, it goes on with a warning.
 

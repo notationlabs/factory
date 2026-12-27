@@ -1,54 +1,65 @@
 // Makes markdown that an agent wrote safe to post as the App. GitHub acts on some text in an issue: it notifies people
 // who are mentioned, and links issues, pull requests and commits that are referenced, also in other repos. GitHub looks
 // for these in the rendered page, so an escaped `&#64;name` still mentions someone. A zero-width space after the `@`
-// doesn't. Code is left as it is, because GitHub ignores mentions and references in it.
-//
-// The code blocks and code spans that GitHub sees must therefore be the same as the ones found here. So the text is
-// written again with only simple blocks and spans, and anything else that could begin or end one is escaped.
+// doesn't.
 //
 // Markdown can also hide text from people that an agent would read. Links have titles and unused definitions, tables
 // drop extra cells, and formulas can be transparent. So links, images, footnotes, tables and formulas show as text.
 // A URL is still a link.
+//
+// Only code blocks keep their text as it is, because GitHub ignores mentions and references in code. Each one is written
+// again at the margin with a fence that nothing in it can end. It isn't safe to keep code spans in the same way, because
+// GitHub can find other spans in a line than we do. They become `<code>` elements, with their text escaped.
 
 /** Control characters, and characters that a person can't see but that an agent reads. Tabs, line feeds and the end of an emoji stay. */
 const INVISIBLE =
   /(?![\t\n]|(?<=\p{Extended_Pictographic})\uFE0F)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
-const visible = (text: string) => text.replace(/\r\n?/g, "\n").replace(INVISIBLE, "");
+/** The text without invisible characters. Other spaces become plain ones, because GitHub doesn't always end a URL at them. */
+const visible = (text: string) => text.replace(/\r\n?/g, "\n").replace(INVISIBLE, "").replace(/\p{Zs}/gu, " ");
 
 const BREAK = "&#8203;";
 
-const escaped = (match: string) => {
-  if (match === "&") return "&amp;";
-  if (match === "<") return "&lt;";
-  // GitHub finds formulas in the rendered page too, so a dollar sign needs a break on both sides.
-  if (match === "$") return `${BREAK}$${BREAK}`;
-  // Backslashes and backticks change how the text after them is read. The tildes could begin a code block.
-  if (/^[\\`~[\]|]/.test(match)) return [...match].map((c) => `&#${c.charCodeAt(0)};`).join("");
-  return `${match}${BREAK}`;
-};
+const entities = (text: string) => [...text].map((c) => `&#${c.charCodeAt(0)};`).join("");
 
-/** What GitHub links to an issue or a commit, up to the character after it. It also links `owner/repo/issues/1`, which isn't a URL. */
-const REFERENCE = /(#|\/(?:issues|pulls?|discussions|commits?)\/)(\w)/gi;
+const percent = (text: string) => [...text].map((c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`).join("");
 
-const percent = (char: string) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`;
+/** A URL that GitHub makes a link from. It goes on until a space, but we end it at a backtick, which is then escaped. */
+const URLS = /(?<![a-z])((?:https?:\/\/|www\.)[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:[/?#][^\s<>`]*)?(?=[\s<>`)*"',;!]|$))/i;
 
 /** A URL that still works, and that GitHub doesn't link to an issue. The pages of redirect.github.com redirect to the same pages of github.com. */
 const safeUrl = (url: string) =>
   url
-    .replace(/(https?:\/\/)(?:www\.)?github\.com\.?(?=[/:?#]|$)/gi, "$1redirect.github.com")
-    .replace(/[@$[\]|\\]/g, percent)
-    .replace(REFERENCE, (all, before: string, char: string) => before === "#" && !/\d/.test(char) ? all : `${before}${percent(char)}`);
+    .replace(/(?:https?:\/\/)?(?:www\.)?(?<=\/\/|\/\/www\.|^www\.)github\.com(?=[/:?#]|$)/gi, "https://redirect.github.com")
+    .replace(/[@$[\]|\\]|&(?=#|\w+;)/g, percent)
+    // GitHub also links `owner/repo/issues/1`, which isn't a URL.
+    .replace(/(#|gh-)(\d)|(\/(?:issues|pulls?|discussions|commits?)\/)(\w)/gi, (_, sign = "", digit = "", path = "", char = "") =>
+      sign + path + percent(digit + char));
 
-/** Escapes text outside of code. */
-const prose = (text: string) =>
-  text
-    .split(/(https?:\/\/[^\s<>`]+)/i)
-    .map((part, i) => (i % 2 ? safeUrl(part).replace(/&|~{3,}|gh-(?=\d)/gi, escaped)
-      : part.replace(/[&<\\`@$[\]|]|~{3,}|#(?=\d)|gh-(?=\d)|\/(?:issues|pulls?|discussions|commits?)\/(?=\w)/gi, escaped)))
-    .join("");
+/** Escapes everything in a text that isn't a URL, and that GitHub would act on or could read as more than formatting. */
+const escaped = (text: string) =>
+  text.replace(
+    /&|<|\$|[\\`[\]|]|~{3,}|@|(?:#|gh-)(?=\d)|ghsa-(?=\w)|\/(?:issues|pulls?|discussions|commits?)\/(?=\w)|(?<![0-9a-z])(?=[0-9a-f]{7,40}(?![0-9a-z]))/gi,
+    (match) => {
+      if (match === "&") return "&amp;";
+      if (match === "<") return "&lt;";
+      // GitHub finds formulas in the rendered page too, so a dollar sign needs a break on both sides.
+      if (match === "$") return `${BREAK}$${BREAK}`;
+      if (/^[\\`[\]|~]/.test(match)) return entities(match);
+      return `${match}${BREAK}`;
+    },
+  );
 
-/** Escapes a line, except for its code spans. It reads the line once, because a crafted line could make a search from each backtick take minutes. */
+const mapProse = (text: string, escape: (text: string) => string) =>
+  text.split(URLS).map((part, i) => (i % 2 ? safeUrl(part) : escape(part))).join("");
+
+const prose = (text: string) => mapProse(text, escaped);
+
+/** The text of a code span, without formatting. */
+const code = (text: string) =>
+  `<code>${mapProse(text.replace(/^ (.*\S.*) $/, "$1"), (part) => escaped(part).replace(/[*_~]/g, entities))}</code>`;
+
+/** Escapes a line. It reads the line once, because a crafted line could make a search from each backtick take minutes. */
 const inline = (line: string) => {
   let result = "";
   let rest = 0;
@@ -61,33 +72,27 @@ const inline = (line: string) => {
     next[i] = seen.get(to - from);
     seen.set(to - from, i);
   }
-  // A URL or an email address goes on until a space, and a backtick is then a part of it.
-  const links = line.matchAll(/(?:[a-z]:|www\.|@)\S*/gi);
-  let link = links.next().value;
   for (let i = 0; i < ticks.length; i++) {
-    const { from } = ticks[i]!;
-    while (link && link.index + link[0].length <= from) link = links.next().value;
     const end = next[i];
-    if (end === undefined || (link && link.index < from)) continue;
-    const { to } = ticks[end]!;
+    if (end === undefined) continue;
+    result += prose(line.slice(rest, ticks[i]!.from)) + code(line.slice(ticks[i]!.to, ticks[end]!.from));
+    rest = ticks[end]!.to;
     i = end;
-    const span = line.slice(from, to);
-    result += prose(line.slice(rest, from));
-    // A table can have a single column without pipes, and a pipe would end its cell even in a code span.
-    result += span.includes("|") ? prose(span) : span;
-    rest = to;
   }
   return result + prose(line.slice(rest));
 };
 
-/** Languages that GitHub draws as a picture or a formula, and doesn't show as code. */
-const DRAWN = new Set(["mermaid", "math", "geojson", "topojson", "stl"]);
+/** The languages that a code block keeps. The page doesn't show a language, so another one could hide text. GitHub draws some, such as mermaid, as a picture. */
+const LANGUAGES = new Set(
+  ("bash c cpp cs css diff go graphql hcl html http ini java javascript js json json5 jsonc jsx kotlin markdown md php py python " +
+    "rb ruby rust rs sh shell sql swift text toml ts tsx txt typescript xml yaml yml zsh").split(" "),
+);
 
 /** `code` as a code block that nothing in it can end. */
 export const codeBlock = (code: string, language = "") => {
-  const longest = Math.max(2, ...[...code.matchAll(/`+/g)].map(([run]) => run.length));
-  const fence = "`".repeat(longest + 1);
-  return `${fence}${language}\n${code}\n${fence}`;
+  let fence = "```";
+  for (const [run] of code.matchAll(/`+/g)) if (run.length >= fence.length) fence = `${run}\``;
+  return `${fence}${LANGUAGES.has(language.toLowerCase()) ? language : ""}\n${code}\n${fence}`;
 };
 
 /** Markdown from an agent, with its formatting and code, but with no HTML, mentions or references. */
@@ -106,9 +111,8 @@ export const inert = (text: string) => {
       if (line.length >= fence.length && line === fence[0]!.repeat(line.length)) break;
       code.push(lines[i]!.startsWith(indent) ? lines[i]!.slice(indent.length) : lines[i]!);
     }
-    const language = /^\s*([\w+#.-]{1,30})/.exec(info)?.[1] ?? "";
     // The block starts at the margin after a blank line, so it's never part of a list, a quote or a paragraph.
-    parts.push("", codeBlock(code.join("\n"), DRAWN.has(language.toLowerCase()) ? "" : language), "");
+    parts.push("", codeBlock(code.join("\n"), info.trim().split(/\s/)[0]), "");
   }
   return parts.join("\n").trim();
 };
@@ -117,10 +121,17 @@ const CUT = "\n\n…(cut)";
 
 /** `inert(text)` in at most `room` characters. It cuts the text and not the result, so that a cut can't undo an escape. */
 export const inertWithin = (text: string, room: number) => {
-  let result = inert(text);
-  for (let kept = text; result.length > room;) {
-    kept = kept.slice(0, Math.min(kept.length - 1, Math.floor((kept.length * (room - CUT.length)) / result.length)));
-    result = `${inert(kept)}${CUT}`;
+  const whole = visible(text).trim();
+  // Escapes make the text longer, so more than this doesn't fit.
+  const start = whole.slice(0, room);
+  const all = inert(start);
+  if (start === whole && all.length <= room) return all;
+  let result = CUT;
+  for (let fits = 0, over = start.length + 1; over - fits > 1;) {
+    const middle = Math.floor((fits + over) / 2);
+    const cut = `${inert(start.slice(0, middle))}${CUT}`;
+    if (cut.length <= room) [fits, result] = [middle, cut];
+    else over = middle;
   }
   return result;
 };

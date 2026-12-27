@@ -3,8 +3,8 @@ import { test } from "node:test";
 import { agent, approve, JobHub, type Work } from "../router/test/job-hub.ts";
 import { reviewedPullRequest } from "./index.ts";
 
-const workflow = (requiredChecks: string[] = ["ci"]) => reviewedPullRequest({
-  requiredChecks,
+const workflow = (requiredChecks: string[] = ["ci"], maxParallel?: number) => reviewedPullRequest({
+  requiredChecks, maxParallel,
   workflow: (node) => {
     const build = node("build", { agent: agent("builder"), secrets: ["TOKEN"] });
     const review = node("review", [build], { agent: agent("reviewer") });
@@ -42,7 +42,7 @@ test("the agents run in the order of their dependencies, and the merge has every
   assert.deepEqual(sign.context!.passedChecks, ["ci"]);
   assert.deepEqual(Object.keys(sign.context!.results as object), ["build", "review", "test"]);
   assert.match(hub.outcome()!, new RegExp(`finished\\. It merged #100 at ${hub.main.at(-1)}\\.$`));
-  assert.deepEqual(hub.actions.map(({ kind }) => kind), ["base", "publish", "checks", "checks", "merge", "notice", "notice"]);
+  assert.deepEqual(hub.actions.map(({ kind }) => kind), ["base", "publish", "base", "checks", "checks", "merge", "notice", "notice"]);
   assert.match(threads(hub, 100)[0], /#### review \(approved\)[^]*- passed — live[^]*- passed — ci/);
 });
 
@@ -129,7 +129,39 @@ test("a pull request that can't get comments doesn't stop the job", async () => 
   assert.match(hub.outcome()!, /merged.*could not post every review/);
 });
 
-test("jobs run one at a time", async () => {
+test("several jobs build at the same time, and each integrates the merge before it and is reviewed once", async () => {
+  const hub = new JobHub(workflow([], 2));
+  let holding = true;
+  hub.work = (run) => holding ? undefined : approve(run);
+  for (let i = 0; i < 3; i++) hub.enqueue();
+  await hub.settle();
+  assert.deepEqual(hub.runs.map(({ job }) => [job!.name, job!.issue.number, job!.base.sha]), [["build", 1, "base-0"], ["build", 2, "base-0"]]);
+  holding = false;
+  await hub.settle();
+  assert.deepEqual(hub.names(0), ["build", "review", "test check", "test", "sign"]);
+  for (const index of [1, 2]) assert.match(hub.outcome(index)!, /merged/);
+  assert.deepEqual(hub.names(1), ["build", "build", "review", "test check", "test", "sign"]);
+  const [, update, review] = hub.runs.filter(({ job }) => job!.issue.number === 2).map(({ job }) => job!);
+  assert.equal(update.base.sha, hub.main[1]);
+  assert.match(update.context!.findings as string, /Integrate the new base/);
+  assert.equal(review.base.sha, hub.main[1]);
+  // Reviews, tests and sign-offs of different jobs never overlap.
+  const reviewed = hub.runs.filter(({ job }) => !job!.edit).map(({ job }) => job!.issue.number);
+  assert.deepEqual(reviewed, [...reviewed].sort());
+  assert.equal(threads(hub, 101).length, 1);
+});
+
+test("a build that fails lets the next job start", async () => {
+  const hub = new JobHub(workflow([], 2));
+  hub.work = (run) => run.job!.issue.number === 1 ? { verdict: "blocked", summary: "Unclear." } : run.job!.issue.number === 2 ? undefined : approve(run);
+  for (let i = 0; i < 3; i++) hub.enqueue();
+  await hub.settle();
+  assert.match(hub.outcome(0)!, /blocked/);
+  assert.equal(hub.outcome(1), undefined);
+  assert.match(hub.outcome(2)!, /merged/);
+});
+
+test("jobs run one at a time unless the workflow sets maxParallel", async () => {
   const hub = new JobHub(workflow());
   hub.enqueue();
   hub.enqueue();
@@ -152,4 +184,5 @@ test("ambiguous or incomplete workflows are rejected", () => {
     return node("end", [root], options);
   }), /sign-off/);
   assert.throws(declare((node) => node("end", [node("root", options)], options), ["ci", "ci"]), /distinct/);
+  for (const maxParallel of [0, 1.5, 11]) assert.throws(() => workflow([], maxParallel), /maxParallel/);
 });

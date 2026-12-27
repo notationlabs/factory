@@ -1,4 +1,4 @@
-import type { Change, CheckResults, JobContext, PullRequest, Review, Workflow } from "../contracts/job.ts";
+import type { BaseCommit, CheckResults, JobContext, PullRequest, Review, Workflow } from "../contracts/job.ts";
 import type { Agent } from "../contracts/outpost.ts";
 
 // This workflow uses only what `JobContext` gives to every workflow. Copy it into a repo's `.factory/` to change it.
@@ -20,6 +20,8 @@ export type PullRequestOptions = {
   workflow: (node: DeclareNode) => NodeRef;
   /** GitHub Actions checks that must succeed before and after the sign-off. */
   requiredChecks?: string[];
+  /** How many jobs build at the same time, from 1 to 10. The default is 1. Reviews and merges always take turns. */
+  maxParallel?: number;
 };
 
 export type WorkflowNode = NodeOptions & { id: string; needs: string[] };
@@ -98,125 +100,130 @@ export const report = (
 /**
  * A workflow that takes an issue to a merged pull request. An agent builds it, and other agents review and test it.
  * Rejected work goes back to the builder, up to three times. The last agent's approval merges the exact commit that
- * it saw. Jobs with this workflow run one at a time in a repo.
+ * it saw. Several jobs can build at the same time, and they are reviewed and merged one at a time.
  */
 export const reviewedPullRequest = ({ workflow, ...options }: PullRequestOptions): Workflow =>
   runNodes(declareNodes(workflow), options);
 
-export const runNodes = (nodes: WorkflowNode[], { requiredChecks = [] }: Omit<PullRequestOptions, "workflow">): Workflow => {
+export const runNodes = (nodes: WorkflowNode[], { requiredChecks = [], maxParallel = 1 }: Omit<PullRequestOptions, "workflow">): Workflow => {
   if (requiredChecks.some((name) => !name.trim()) || new Set(requiredChecks).size !== requiredChecks.length) {
     throw new Error("requiredChecks needs distinct, nonempty check names");
   }
-  return (job) => ship(job, nodes, requiredChecks);
+  if (!Number.isInteger(maxParallel) || maxParallel < 1 || maxParallel > 10) throw new Error("maxParallel must be an integer from 1 to 10");
+  return (job) => job.lock("jobs", { limit: maxParallel }, () => ship(job, nodes, requiredChecks));
 };
 
-const ship = (job: JobContext, nodes: WorkflowNode[], requiredChecks: string[]) =>
-  job.lock("jobs", async () => {
-    const builder = nodes[0];
-    const signOff = nodes.at(-1)!;
-    let base = await job.base();
-    let pull: PullRequest | undefined;
-    let change: Change | undefined;
-    let findings: string | undefined;
-    let results: Record<string, Result> = {};
-    let checks: CheckResults | undefined;
-    let repairs = 0;
-    let updates = 0;
-    let missedReport = false;
+const ship = async (job: JobContext, nodes: WorkflowNode[], requiredChecks: string[]) => {
+  const builder = nodes[0];
+  const signOff = nodes.at(-1)!;
+  let base = await job.base();
+  let pull: PullRequest | undefined;
+  let findings: string | undefined;
+  let results: Record<string, Result> = {};
+  let checks: CheckResults | undefined;
+  let repairs = 0;
+  let updates = 0;
+  let missedReport = false;
 
-    const build = async () => {
-      change ??= await job.edit(builder.agent, {
-        name: builder.id, at: pull ?? base, base, secrets: builder.secrets, context: { task: TASK, findings, results: {} },
-      });
-      pull = await job.publish(change);
-      results = { [builder.id]: { verdict: "approved", summary: change.summary, commit: pull.head } };
-      change = findings = checks = undefined;
-    };
+  const build = async () => {
+    const change = await job.edit(builder.agent, {
+      name: builder.id, at: pull ?? base, base, secrets: builder.secrets, context: { task: TASK, findings, results: {} },
+    });
+    pull = await job.publish(change);
+    results = { [builder.id]: { verdict: "approved", summary: change.summary, commit: pull.head } };
+    findings = checks = undefined;
+  };
 
-    /** Posts the round's results on the pull request. A locked pull request must not stop the job. */
-    const post = async (conclusion: string) => {
-      if (!pull) return;
-      try {
-        await job.comment(report(`### Reviews of ${pull.head}`, conclusion, nodes, results, checks), { on: pull });
-      } catch {
-        missedReport = true;
-      }
-    };
-
-    const update = async () => {
-      const latest = await job.base();
-      if (latest.branch !== base.branch) throw new Error("The default branch changed.");
-      // A busy default branch must not keep the other jobs waiting forever.
-      if (++updates > MAX_UPDATES) throw new Error("The default branch kept moving after ten updates.");
-      await post(`The default branch moved to ${latest.sha}. The agents will review the updated pull request.`);
-      base = latest;
-      findings = "The base moved. Integrate the new base and resolve any conflicts.";
-      await build();
-    };
-
-    /** Runs the nodes after the builder, each once the nodes that it needs approved. Resolves to the approvals, if all approved. */
-    const review = async (current: PullRequest) => {
-      const approvals: Review[] = [];
-      const running = new Map<string, Promise<boolean>>([[builder.id, Promise.resolve(true)]]);
-      const passCI = async () => {
-        if (requiredChecks.length) checks = await job.checks(current, requiredChecks);
-        return !checks?.failed.length && !checks?.pending.length;
-      };
-      for (const node of nodes.slice(1)) {
-        running.set(node.id, (async () => {
-          const needs = await Promise.all(node.needs.map((id) => running.get(id)!));
-          if (needs.includes(false) || (node === signOff && !await passCI())) return false;
-          const tests = node.check ? await runCheck(job, node, current) : undefined;
-          const result = await job.review(node.agent, {
-            name: node.id, at: current, secrets: node.secrets,
-            context: {
-              task: "Evaluate the commit against the issue. Request fixes for any unmet requirement.",
-              results: { ...results }, tests, ...(node === signOff && { passedChecks: requiredChecks }),
-            },
-          });
-          const failed = tests?.filter((test) => test.status !== "passed") ?? [];
-          results[node.id] = {
-            commit: result.commit, tests,
-            verdict: failed.length ? "fix" : result.verdict,
-            summary: failed.length ? `${failed.map(({ name, status }) => `${name} ${status}`).join(", ")}. ${result.summary}` : result.summary,
-          };
-          if (results[node.id].verdict !== "approved") return false;
-          approvals.push(result);
-          return true;
-        })());
-      }
-      const approved = await Promise.all(running.values());
-      return !approved.includes(false) && await passCI() ? approvals : undefined;
-    };
-
+  /** Posts the round's results on the pull request. A locked pull request must not stop the job. */
+  const post = async (conclusion: string) => {
+    if (!pull) return;
     try {
-      await build();
-      for (;;) {
-        const current = pull!;
-        const approvals = await review(current);
-        if (approvals) {
-          if (await job.merge(current, checks ? [...approvals, checks] : approvals)) break;
-          await update();
-          continue;
-        }
-        const rejected = Object.entries(results).filter(([, { verdict }]) => verdict !== "approved");
-        if (!rejected.length && !checks?.failed.length) {
-          // The checks didn't finish before the default branch moved.
-          await update();
-          continue;
-        }
-        const reasons = rejected.map(([id, { summary }]) => `${id}: ${summary}`);
-        if (!rejected.length) reasons.push(`GitHub Actions failed on ${current.head}. Fix ${checks!.failed.join(", ")}.`);
-        if (++repairs > MAX_REPAIRS) throw new Error(`The repair limit was reached. ${reasons.join("\n")}`);
-        await post("The builder will repair these findings.");
-        findings = reasons.join("\n");
-        await build();
-      }
-    } catch (error) {
-      await post(error instanceof Error ? error.message : String(error));
-      throw error;
+      await job.comment(report(`### Reviews of ${pull.head}`, conclusion, nodes, results, checks), { on: pull });
+    } catch {
+      missedReport = true;
     }
-    const outcome = `It merged #${pull!.number} at ${pull!.head}.`;
-    await post(outcome);
-    return missedReport ? `${outcome} Factory could not post every review on the pull request.` : outcome;
-  });
+  };
+
+  const update = async (latest: BaseCommit) => {
+    if (latest.branch !== base.branch) throw new Error("The default branch changed.");
+    // A busy default branch must not keep the other jobs waiting forever.
+    if (++updates > MAX_UPDATES) throw new Error("The default branch kept moving after ten updates.");
+    if (Object.keys(results).length > 1) await post(`The default branch moved to ${latest.sha}. The agents will review the updated pull request.`);
+    base = latest;
+    findings = "The base moved. Integrate the new base and resolve any conflicts.";
+    await build();
+  };
+
+  /** Runs the nodes after the builder, each once the nodes that it needs approved. Resolves to the approvals, if all approved. */
+  const review = async (current: PullRequest) => {
+    const approvals: Review[] = [];
+    const running = new Map<string, Promise<boolean>>([[builder.id, Promise.resolve(true)]]);
+    const passCI = async () => {
+      if (requiredChecks.length) checks = await job.checks(current, requiredChecks);
+      return !checks?.failed.length && !checks?.pending.length;
+    };
+    for (const node of nodes.slice(1)) {
+      running.set(node.id, (async () => {
+        const needs = await Promise.all(node.needs.map((id) => running.get(id)!));
+        if (needs.includes(false) || (node === signOff && !await passCI())) return false;
+        const tests = node.check ? await runCheck(job, node, current) : undefined;
+        const result = await job.review(node.agent, {
+          name: node.id, at: current, secrets: node.secrets,
+          context: {
+            task: "Evaluate the commit against the issue. Request fixes for any unmet requirement.",
+            results: { ...results }, tests, ...(node === signOff && { passedChecks: requiredChecks }),
+          },
+        });
+        const failed = tests?.filter((test) => test.status !== "passed") ?? [];
+        results[node.id] = {
+          commit: result.commit, tests,
+          verdict: failed.length ? "fix" : result.verdict,
+          summary: failed.length ? `${failed.map(({ name, status }) => `${name} ${status}`).join(", ")}. ${result.summary}` : result.summary,
+        };
+        if (results[node.id].verdict !== "approved") return false;
+        approvals.push(result);
+        return true;
+      })());
+    }
+    const approved = await Promise.all(running.values());
+    return !approved.includes(false) && await passCI() ? approvals : undefined;
+  };
+
+  /** Reviews and repairs the pull request until it can merge. */
+  const land = async () => {
+    for (;;) {
+      const latest = await job.base();
+      if (latest.sha !== base.sha) {
+        await update(latest);
+        continue;
+      }
+      const current = pull!;
+      const approvals = await review(current);
+      if (approvals) {
+        if (await job.merge(current, checks ? [...approvals, checks] : approvals)) return;
+        continue;
+      }
+      const rejected = Object.entries(results).filter(([, { verdict }]) => verdict !== "approved");
+      // Without a rejection, the checks didn't finish before the default branch moved.
+      if (!rejected.length && !checks?.failed.length) continue;
+      const reasons = rejected.map(([id, { summary }]) => `${id}: ${summary}`);
+      if (!rejected.length) reasons.push(`GitHub Actions failed on ${current.head}. Fix ${checks!.failed.join(", ")}.`);
+      if (++repairs > MAX_REPAIRS) throw new Error(`The repair limit was reached. ${reasons.join("\n")}`);
+      await post("The builder will repair these findings.");
+      findings = reasons.join("\n");
+      await build();
+    }
+  };
+
+  try {
+    await build();
+    // From here on, a merge by another job would make the reviews worthless.
+    await job.lock("merge", land);
+  } catch (error) {
+    await post(error instanceof Error ? error.message : String(error));
+    throw error;
+  }
+  const outcome = `It merged #${pull!.number} at ${pull!.head}.`;
+  await post(outcome);
+  return missedReport ? `${outcome} Factory could not post every review on the pull request.` : outcome;
+};

@@ -19,7 +19,7 @@ export type JobOptions = BaseOptions & {
 };
 
 /** @deprecated Pass `workflow` and `requiredChecks` to `reviewedPullRequest`, and its result to the job as `run`. */
-export type NodeJobOptions = BaseOptions & PullRequestOptions;
+export type NodeJobOptions = BaseOptions & Omit<PullRequestOptions, "maxParallel">;
 
 /** Runs a workflow for each labelled GitHub issue. */
 export class Job extends OutpostGroup {
@@ -48,7 +48,7 @@ export class Job extends OutpostGroup {
           throw new Error(`Job ${id} needs runtime ${agent.runtime.id} in container ${container.id}`);
         }
       }
-      run = runNodes(nodes, options);
+      run = runNodes(nodes, { requiredChecks: options.requiredChecks });
       secrets = [...new Set(nodes.flatMap((node) => node.secrets ?? []))];
       old = {
         nodes: nodes.map(({ id, agent, needs, secrets = [], check }) => ({ id, agent: agent.id, needs, secrets, ...(check && { check }) })),

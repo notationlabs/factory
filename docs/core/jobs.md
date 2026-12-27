@@ -161,7 +161,7 @@ const change = await lock("build", { limit: 3 }, () => edit(builder));
 
 If jobs ask for different limits, the lowest one applies. If a job needs two locks at the same time, take them in the same order in every workflow. Otherwise two jobs can wait for each other forever.
 
-Every running agent or command needs an instance of the job's container, and waits if [`maxInstances`](./containers.md) are in use.
+Every running agent or command needs an instance of the job's container, and waits if [`maxInstances`](./containers.md) are in use. Builders can run your tests at the same time, so give anything that they create outside the container a unique name.
 
 ## What Factory guarantees
 
@@ -216,7 +216,13 @@ Declare the builder first, and return the node that signs off the work. Every ot
 4. If an agent replies `fix`, or a check fails, the builder gets the findings and all reviews start again. It allows three repairs.
 5. The hub merges the commit that was signed off. If the default branch has moved, the builder integrates it and the reviews start again. It allows ten of these updates.
 
-The results of each round are posted on the pull request. Jobs with this workflow run one at a time in a repository.
+The results of each round are posted on the pull request. Jobs with this workflow run one at a time in a repository. Set `maxParallel` to let several of them build at the same time, from 1 to 10:
+
+```ts
+reviewedPullRequest({ maxParallel: 3, workflow: (node) => { /* … */ } });
+```
+
+Reviews and merges still take turns. A job that has built its change waits for its turn. If the default branch moved while it was building or waiting, the builder integrates it before the reviews start. The builds use a lock with the name `jobs`, and the rest uses `merge`.
 
 `check` is a command that runs before the node's agent. It prints a JSON array with the name and the status of each test, and nothing else on standard output:
 

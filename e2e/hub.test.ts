@@ -308,6 +308,38 @@ test("a new label retries a stopped issue with its updated instructions", async 
   assert.equal((await deliver(label())).jobs, undefined);
 });
 
+test("two issues build at the same time, and the second integrates the first's merge before its review", async () => {
+  git("pull", "--ff-only", "origin", "main");
+  const infra = readFileSync(join(work, ".factory/infra.ts"), "utf8");
+  const [, options] = infra.match(/(  requiredChecks: [^]*\n  \},\n)\}\);/)!;
+  await pushOutpost('import { reviewedPullRequest } from "@notation/factory/workflows";\n' +
+    infra.replace(options, `  run: reviewedPullRequest({\n  maxParallel: 2,\n${options}}),\n`));
+  const base = github.git(REPO, "rev-parse", "main");
+  await until("job deployment", () => status().ref === base);
+  assert.equal(status().state, "deployed", status().error);
+  const numbers = [50, 51];
+  for (const number of numbers) {
+    github.openIssue(REPO, number, "alice", "Parallel work", "Update README");
+    const issue = github.issue(REPO, number);
+    issue.labels = [{ name: "resource" }];
+    assert.deepEqual((await deliver(github.webhook("issues", {
+      action: "opened", issue, sender: issue.user, repository: { full_name: REPO, default_branch: "main" },
+    }))).jobs, ["resource"]);
+  }
+  for (const number of numbers) assert.match(await until(`the merge of ${number}`, () => replies(number)[0]), /merged/);
+
+  const runs = (agent: string) => readdirSync(root).filter((file) => file.endsWith(".args") &&
+    readFileSync(join(root, file), "utf8").includes(`You are the ${agent} agent`))
+    .map((file) => JSON.parse(readFileSync(join(root, file.replace(".args", ".prompt")), "utf8")))
+    .filter((prompt) => numbers.includes(prompt.issue.number));
+  const firstBuilds = runs("build").filter((prompt) => !prompt.candidate);
+  assert.deepEqual(firstBuilds.map((prompt) => prompt.base.sha), [base, base]);
+  const signed = runs("sign").sort((a, b) => Number(b.base.sha === base) - Number(a.base.sha === base));
+  assert.equal(signed.length, 2, "no review was repeated");
+  assert.equal(signed[1].base.sha, signed[0].candidate.head);
+  assert.equal(signed[1].candidate.head, github.git(REPO, "rev-parse", "main"));
+});
+
 test("the workflow in the docs builds, tests, repairs and merges an issue", async () => {
   git("pull", "--ff-only", "origin", "main");
   const [, infra] = readFileSync(new URL("../docs/core/jobs.md", import.meta.url), "utf8").match(/```ts \[\.factory\/infra\.ts\]\n([^]*?)```/)!;

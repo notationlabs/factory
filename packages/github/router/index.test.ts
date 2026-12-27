@@ -622,7 +622,7 @@ const labelEvent = (action: string, label: string, labels: string[], sender = "c
 test("adding and removing a label tells a job to pause and resume, if the person who did it is allowed", async () => {
   const pause = selector({ actions: ["labeled"], labels: ["paused"], mention: undefined, from: collaborators });
   const resume = selector({ actions: ["unlabeled"], labels: ["paused"], mention: undefined, from: collaborators });
-  const asks = async (s: unknown, payload: object) => channel.match(s, await accepted("issues", payload), [], "command");
+  const asks = async (s: unknown, payload: object) => channel.match(s, await accepted("issues", payload), [], true);
   await withGithub({ roles: { carol: "write" } }, async () => {
     assert.deepEqual(await asks(pause, labelEvent("labeled", "Paused", ["build", "paused"])), { result: "allowed" });
     assert.deepEqual(await asks(resume, labelEvent("unlabeled", "paused", ["build"])), { result: "allowed" });
@@ -643,7 +643,7 @@ test("a comment pauses a job only if it has the mention, and its author wrote it
   const pause = selector({ actions: ["created", "edited"], mention: "/pause", from: collaborators });
   const { comment, issue } = commentPayload;
   const asks = async (over: object, body = "/pause") =>
-    channel.match(pause, await accepted("issue_comment", { ...commentPayload, sender: { login: "carol" }, comment: { ...comment, body, user: { login: "carol" } }, ...over }), [], "command");
+    channel.match(pause, await accepted("issue_comment", { ...commentPayload, sender: { login: "carol" }, comment: { ...comment, body, user: { login: "carol" } }, ...over }), [], true);
   await withGithub({ roles: { carol: "write", dave: "write" } }, async () => {
     assert.deepEqual(await asks({}), { result: "allowed" });
     assert.equal(await asks({}, "Please /paused"), undefined);
@@ -654,17 +654,19 @@ test("a comment pauses a job only if it has the mention, and its author wrote it
   });
 });
 
-test("an issue that has the pause label already is paused, whatever its event is", async () => {
+test("an issue opened with the pause label counts as pausing it, by the person who opened it", async () => {
   const pause = selector({ actions: ["labeled"], labels: ["paused"], mention: undefined, from: collaborators });
-  const state = async (payload: object, s: unknown = pause) => channel.match(s, await accepted("issues", payload), [], "state");
+  const asks = async (labels: string[], login: string, s: unknown = pause) => {
+    const payload = labelEvent("opened", "", labels, login);
+    const issue = { ...payload.issue, user: { login } };
+    return channel.match(s, await accepted("issues", { ...payload, issue, label: undefined }), [], true);
+  };
   await withGithub({ roles: { bob: "write" } }, async () => {
-    const opened = (labels: string[]) => ({ ...labelEvent("opened", "", labels, "bob"), label: undefined });
-    assert.deepEqual(await state(opened(["build", "paused"])), { result: "allowed" });
-    assert.deepEqual(await state(labelEvent("labeled", "build", ["paused", "build"], "bob")), { result: "allowed" });
-    assert.deepEqual(await state(labelEvent("labeled", "build", ["paused", "build"], "eve")), { result: "denied" });
-    assert.equal(await state(opened(["build"])), undefined);
-    for (const other of [{ actions: ["reopened"], labels: ["paused"] }, { actions: ["labeled"], labels: [] }, { actions: ["opened"], labels: ["paused"], mention: "/pause" }]) {
-      assert.equal(await state(opened(["paused"]), selector({ mention: undefined, ...other, from: collaborators } as any)), undefined);
-    }
+    assert.deepEqual(await asks(["build", "paused"], "bob"), { result: "allowed" });
+    assert.deepEqual(await asks(["build", "paused"], "eve"), { result: "denied" });
+    assert.equal(await asks(["build"], "bob"), undefined);
+    assert.equal(await asks(["paused"], "bob", selector({ actions: ["unlabeled"], labels: ["paused"], mention: undefined, from: collaborators })), undefined);
+    // Someone else can have added the pause label, so another label by an allowed person doesn't pause the job.
+    assert.equal(await channel.match(pause, await accepted("issues", labelEvent("labeled", "build", ["paused", "build"], "bob")), [], true), undefined);
   });
 });

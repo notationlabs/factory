@@ -117,15 +117,6 @@ export type Operator = { login: string; id: string };
  */
 export type RoleMatch = { all: boolean; repos: string[] };
 
-/**
- * What the router asks a selector for, other than starting a run:
- * - `command`: whether the event tells a job to pause or resume. The event's text isn't given to an agent, so only the
- *   person who acted needs to match `from`, and not the author of the post that they acted on.
- * - `state`: whether the post already has the labels that the selector waits for, whatever the event is. The person who
- *   acted needs to match `from`.
- */
-export type MatchPurpose = "command" | "state";
-
 interface ChannelBase<E> {
   /** Checks the delivery's signature and parses it. */
   receive(request: Request): Promise<Received<E>>;
@@ -133,13 +124,18 @@ interface ChannelBase<E> {
    * Whether `selector` selects the delivery, and if so, whether its author
    * may start a run. `selectors` are those of all the outpost's triggers on
    * the provider's connections for the delivery's scope, including
-   * `selector`. Without `purpose`, a match starts a run or a job.
+   * `selector`.
+   *
+   * With `command`, the event doesn't start anything, and tells a job to
+   * pause or resume. Its text isn't given to an agent, so only the person
+   * who acted needs to match `from`, and not the author of the post that
+   * they acted on. A new post counts as adding the labels that it has.
    */
   match(
     selector: unknown,
     delivery: Delivery<E>,
     selectors: unknown[],
-    purpose?: MatchPurpose,
+    command?: boolean,
   ): AuthorCheck | undefined | Promise<AuthorCheck | undefined>;
   /** Publishes and merges a job candidate or reads its checks. */
   job?(repo: string, action: JobAction): Promise<JobResponse>;

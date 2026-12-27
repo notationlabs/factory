@@ -1,6 +1,7 @@
 import type { JobsRequest, JobsResult, PausedJob } from "@notation/factory/router";
 import { parseFlags } from "./args.ts";
 import { hubFor, outpost } from "./container.ts";
+import { operatorHub } from "./hub.ts";
 import { admin } from "./operator.ts";
 
 export type JobsArgs = { repo?: string; issue?: number; hub?: string };
@@ -34,7 +35,9 @@ export const describeJobs = (action: "pause" | "resume", repo: string, issue: nu
 /** Pauses or resumes the jobs of an issue, or of the whole repo. */
 export const switchJobs = async (action: "pause" | "resume", { repo: given, issue, hub: flag }: JobsArgs) => {
   const { repo, config } = await outpost(given);
-  const { hub } = await hubFor(repo, flag, config);
+  // A named hub decides for itself. It can still resume the jobs of a repo whose outpost was removed.
+  const named = flag ?? config.hub;
+  const hub = named ? operatorHub({ flag: named, known: [] }) : (await hubFor(repo, undefined, config)).hub;
   const body: JobsRequest = { repo, ...(issue !== undefined && { issue }) };
   const { jobs } = await admin<JobsResult>(hub, "POST", `/admin/jobs/${action}`, body);
   for (const line of describeJobs(action, repo, issue, jobs)) console.log(line);

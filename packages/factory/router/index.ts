@@ -13,7 +13,6 @@ export type {
   Operator,
   Received,
   RemoteChannel,
-  MatchPurpose,
   RoleMatch,
   SourceChange,
   SourceFiles,
@@ -80,7 +79,7 @@ export {
 export { instanceName, type SessionRecord, type SessionStore } from "./sessions.ts";
 export { SYNC_HEADER, signSync } from "./sync.ts";
 export {
-  advanceJob, continueJob, grantLocks, hasMerged, holdJob, isDue, jobActivity, jobAttempts, retryDelay, signalJob, startJob,
+  advanceJob, applyPauses, grantLocks, hasMerged, isDue, jobActivity, jobAttempts, refreshJob, retryDelay, signalJob, startJob,
 } from "./jobs.ts";
 export { isOldJob, type OldJob, readOldJob, startOldJob } from "./saved-jobs.ts";
-export type { JobAction, JobQueue, JobRequest, NewJob, PausedJob, PauseRequest, JobResponse, JobSignal, JobState, JobWatch } from "./jobs.ts";
+export type { JobAction, JobPauses, JobQueue, JobRequest, NewJob, PausedJob, PauseRequest, JobResponse, JobSignal, JobState, JobWatch } from "./jobs.ts";

@@ -2,7 +2,7 @@ import type { JobSnapshot, Program, savedJobProgram } from "../deployer/index.ts
 import type { JobProgress, JobReplay } from "../lib/job-protocol.ts";
 import type { JobIssue, JobQueue } from "./jobs.ts";
 import type { Instance, ReleaseRequest, ShellAccess, ShellRefusal, ShellRequest } from "../contracts/hub.ts";
-import type { OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
+import type { EventEntry, OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
 import type { AccessPermission, RepoPattern, RouterConfig, ServiceEntry } from "../contracts/router.ts";
 import { allowsRepo } from "../lib/repos.ts";
 import { allowedRepos, granted } from "./access.ts";
@@ -253,6 +253,7 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
     matches.push({ trigger: id, author, run });
     dispatches.push({ trigger: id, run, state: "pending" });
   }
+  // Before a job is queued, so that an issue opened with the pause label starts paused.
   const switched = await switchJobs(outpost, entry.provider, name, channel, delivery, store);
   const jobs: string[] = [];
   if (outpost.jobs && entry.provider === "github" && delivery.event === "issues") {
@@ -278,14 +279,11 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
         const saved = declared?.[nameOfJob];
         if (!saved) return json(503, { error: `The outpost that declares job ${nameOfJob} is still being deployed.` });
         const { files, runTimeoutMs } = containers[saved.container];
-        // GitHub sends the labels of a new issue in events of their own, after the event that starts the job.
-        const startPaused = job.pause !== undefined && listens(outpost, job.pause, entry.provider, name, delivery) &&
-          (await channel.match(job.pause.match, delivery, selectors, "state"))?.result === "allowed";
         const accepted = await store.jobs.enqueue({
           delivery: id, action, connection: key, origin, repo: delivery.repo, name: nameOfJob,
           agents, secrets: saved.secrets, container: { id: saved.container, files, runTimeoutMs },
           issue: { number: issue.number, title: issue.title, body: issue.body },
-          program: snapshot.program, ...(saved.nodes && { workflow: saved }), ...(startPaused && { startPaused }),
+          program: snapshot.program, ...(saved.nodes && { workflow: saved }),
         });
         if (accepted) jobs.push(nameOfJob);
       }
@@ -312,7 +310,7 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
 };
 
 /**
- * Resumes and pauses the jobs whose `resume` and `pause` match the delivery, and resolves to their names. An event on an
+ * Pauses and resumes the jobs whose `pause` and `resume` match the delivery, and resolves to their names. An event on an
  * issue is for the job of that issue. Any other event is for all jobs of that name in the repo.
  */
 const switchJobs = async (
@@ -322,17 +320,18 @@ const switchJobs = async (
   const { issue } = (delivery.payload ?? {}) as { issue?: { number: number; pull_request?: unknown } };
   // An event on a pull request isn't for an issue, and must not pause the job for all issues.
   if (provider === "github" && (!issue || issue.pull_request)) return names;
+  const commanded = async (selector: EventEntry | undefined) =>
+    selector !== undefined && listens(outpost, selector, provider, name, delivery) &&
+    (await channel.match(selector.match, delivery, [], true))?.result === "allowed";
   for (const [id, job] of Object.entries(outpost.jobs ?? {})) {
-    // If both match, the job is paused.
-    for (const [key, selector] of [["resumed", job.resume], ["paused", job.pause]] as const) {
-      if (!selector || !listens(outpost, selector, provider, name, delivery)) continue;
-      if ((await channel.match(selector.match, delivery, [], "command"))?.result !== "allowed") continue;
-      if (!store.jobs) throw new Error("The hub has no job queue.");
-      const jobs = await store.jobs.pause(delivery.repo, {
-        paused: key === "paused", job: id, delivery: delivery.id, ...(provider === "github" && { issue: issue!.number }),
-      });
-      if (jobs) (names[key] ??= []).push(id);
-    }
+    const paused = await commanded(job.pause);
+    // If an event asks for both, the job is only paused. A resume before it could let a step start.
+    if (!paused && !(await commanded(job.resume))) continue;
+    if (!store.jobs) throw new Error("The hub has no job queue.");
+    const jobs = await store.jobs.pause(delivery.repo, {
+      paused, job: id, delivery: delivery.id, ...(provider === "github" && { issue: issue!.number }),
+    });
+    if (jobs) (names[paused ? "paused" : "resumed"] ??= []).push(id);
   }
   return names;
 };

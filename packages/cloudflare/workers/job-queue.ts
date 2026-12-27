@@ -1,8 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Program } from "@notation/factory/deployer";
 import {
-  advanceJob, continueJob, grantLocks, hasMerged, holdJob, isDue, jobActivity, jobAttempts, retryDelay, signalJob, startJob,
-  isOldJob, type JobRequest, type JobSignal, type JobState, type JobWatch, type NewJob, type OldJob, type PausedJob,
+  advanceJob, applyPauses, grantLocks, hasMerged, isDue, jobActivity, jobAttempts, refreshJob, retryDelay, signalJob, startJob,
+  isOldJob, type JobPauses, type JobRequest, type JobSignal, type JobState, type JobWatch, type NewJob, type OldJob, type PausedJob,
   type PauseRequest, readOldJob,
   type RouterStore, startOldJob,
 } from "@notation/factory/router";
@@ -16,6 +16,8 @@ const pending = (number: number) => `pending/${String(number).padStart(16, "0")}
 const issueKey = (request: JobRequest) => `issue/${request.issue.number}/${request.name}`;
 /** The key of a pause. It covers a repo or one of its issues, and all jobs or those of one name. A job's name can't be `*`. */
 const pauseKey = (issue?: number, job = "*") => `paused/${issue === undefined ? "repo" : `issue/${issue}`}/${job}`;
+/** The key of a queued job's `JobPauses`, from the key of the job. */
+const pausesKey = (job: string) => job.replace("pending/", "job-pauses/");
 const programKey = (hash: string) => `program/${hash}`;
 /** A key for each job that uses a program, so that the last one deletes it. */
 const programUse = (hash: string, job = "") => `program-use/${hash}/${job}`;
@@ -42,10 +44,23 @@ const load = async <T>(storage: DurableObjectTransaction, key: string, record: T
   return JSON.parse(parts.join(""));
 };
 
-/** Whether a person has paused the job. It reads only the keys that can match, since closed issues can leave theirs behind. */
-const isPaused = async (storage: Pick<DurableObjectTransaction, "get">, { issue, name }: Pick<JobRequest, "issue" | "name">) => {
+/** Whether a pause covers the job. It reads only the keys that can match, since closed issues can leave theirs behind. */
+const isCovered = async (tx: DurableObjectTransaction, { issue, name }: Pick<JobRequest, "issue" | "name">) => {
   const keys = [pauseKey(), pauseKey(undefined, name), pauseKey(issue.number), pauseKey(issue.number, name)];
-  return (await Promise.all(keys.map((key) => storage.get(key)))).some(Boolean);
+  return (await Promise.all(keys.map((key) => tx.get(key)))).some(Boolean);
+};
+
+/** Whether the queued job is paused now. */
+const isPaused = async (storage: Pick<DurableObjectTransaction, "get">, job: string) =>
+  ((await storage.get(pausesKey(job))) as JobPauses | undefined)?.since !== undefined;
+
+const loadWatches = async (tx: DurableObjectTransaction, job: JobState) => {
+  const watches = new Map<string, JobWatch>();
+  for (const { id } of jobAttempts(job)) {
+    const watch = await tx.get(`watch/${id}`) as JobWatch | number | undefined;
+    if (watch) watches.set(id, await load(tx, `watch/${id}`, watch));
+  }
+  return watches;
 };
 
 const save = async (tx: DurableObjectTransaction, key: string, value?: SavedJob | OldJob | JobWatch | Program) => {
@@ -81,7 +96,7 @@ const dropProgram = async (tx: DurableObjectTransaction, hash: string, job: stri
  * RPC. Jobs run at the same time, and take turns only where their workflows use locks.
  */
 export class JobQueue extends DurableObject<RouterEnv> {
-  async enqueue({ program, workflow, startPaused, ...request }: NewJob) {
+  async enqueue({ program, workflow, ...request }: NewJob) {
     const hash = program && await sha256(JSON.stringify(program));
     return this.ctx.storage.transaction(async (tx: DurableObjectTransaction) => {
       const key = issueKey(request);
@@ -94,7 +109,7 @@ export class JobQueue extends DurableObject<RouterEnv> {
       const number = ((await tx.get("tail")) as number ?? 0) + 1;
       await tx.put("tail", number);
       await tx.put(key, "started");
-      if (startPaused) await tx.put(pauseKey(request.issue.number, request.name), Date.now());
+      if (await isCovered(tx, request)) await tx.put(pausesKey(pending(number)), { since: Date.now(), ended: [] } satisfies JobPauses);
       if (hash) {
         await saveProgram(tx, hash, program, pending(number));
         await save(tx, pending(number), { ...startJob(request), program: hash });
@@ -116,25 +131,24 @@ export class JobQueue extends DurableObject<RouterEnv> {
         if (await tx.get(seen)) return undefined;
         await tx.put(seen, true);
       }
-      if (paused) {
-        if (!await tx.get(key)) await tx.put(key, Date.now());
-      } else if (name) await tx.delete(key);
+      if (paused) await tx.put(key, true);
+      else if (name) await tx.delete(key);
       // Without a name, it resumes the jobs that were paused by name too.
       else for (const each of (await tx.list({ prefix: pauseKey(issue, "") })).keys()) await tx.delete(each);
       const jobs: PausedJob[] = [];
       for (const [each, record] of await tx.list({ prefix: "pending/" }) as Map<string, SavedJob | OldJob | number>) {
         const job = await load<SavedJob | OldJob>(tx, each, record);
         if (job.outcome || (issue !== undefined && job.issue.number !== issue) || (name && job.name !== name)) continue;
-        let activity: ReturnType<typeof jobActivity> = { running: [], locks: [] };
-        if (!isOldJob(job)) {
-          const watches = new Map<string, JobWatch>();
-          for (const { id } of jobAttempts(job)) {
-            const watch = await tx.get(`watch/${id}`) as JobWatch | number | undefined;
-            if (watch) watches.set(id, await load(tx, `watch/${id}`, watch));
-          }
-          activity = jobActivity(job, watches);
+        const covered = await isCovered(tx, job);
+        const pauses = (await tx.get(pausesKey(each)) ?? { ended: [] }) as JobPauses;
+        if (covered) pauses.since ??= Date.now();
+        else if (pauses.since !== undefined) {
+          pauses.ended.push({ from: pauses.since, to: Date.now() });
+          delete pauses.since;
         }
-        jobs.push({ issue: job.issue.number, name: job.name, paused: await isPaused(tx, job), ...activity });
+        if (covered || pauses.ended.length) await tx.put(pausesKey(each), pauses);
+        const activity = isOldJob(job) ? { running: [], locks: [] } : jobActivity(job, await loadWatches(tx, job));
+        jobs.push({ issue: job.issue.number, name: job.name, paused: covered, ...activity });
       }
       await tx.setAlarm(Date.now());
       return jobs;
@@ -148,12 +162,26 @@ export class JobQueue extends DurableObject<RouterEnv> {
       if (!record) return false;
       const watch = await load(tx, key, record);
       const ended = watch.end;
+      // The run waited for a container when a person paused its job. The alarm gives the step a new run.
+      if (event.kind === "claim" && await this.isRunPaused(tx, run)) return false;
       if (!signalJob(watch, event, Date.now())) return false;
       if (ended) return true;
       await save(tx, key, watch);
       if (watch.end) await tx.setAlarm(Date.now());
       return true;
     });
+  }
+
+  /** Whether the job that the run belongs to is paused. */
+  private async isRunPaused(tx: DurableObjectTransaction, run: string) {
+    for (const [key, { since }] of await tx.list({ prefix: "job-pauses/" }) as Map<string, JobPauses>) {
+      if (since === undefined) continue;
+      const name = key.replace("job-pauses/", "pending/");
+      const record = await tx.get(name) as SavedJob | OldJob | number | undefined;
+      const job = record && await load<SavedJob | OldJob>(tx, name, record);
+      if (job && !isOldJob(job) && jobAttempts(job).some(({ id }) => id === run)) return true;
+    }
+    return false;
   }
 
   async alarm() {
@@ -168,8 +196,8 @@ export class JobQueue extends DurableObject<RouterEnv> {
     for (const [key, record] of records) {
       const job = await load<SavedJob | OldJob>(storage, key, record);
       try {
-        const current = isOldJob(job) ? await this.upgrade(key, job, store) : job;
-        queue.push({ key, job: current, paused: !current.outcome && await isPaused(storage, current) });
+        // Before the locks are granted, since a job that is paused before it did any work gives its locks back.
+        queue.push({ key, job: await this.applyPauses(key, isOldJob(job) ? await this.upgrade(key, job, store) : job) });
       } catch (error) {
         // The next alarm tries again. The jobs behind this one don't wait for it.
         console.error(JSON.stringify({ repo: job.repo, issue: job.issue.number, upgrade: "failed", error: String(error) }));
@@ -180,12 +208,8 @@ export class JobQueue extends DurableObject<RouterEnv> {
       watches.set(name.slice(6), await load<JobWatch>(storage, name, watch));
     }
     const now = Date.now();
-    // Before the locks are granted, since a job that hasn't started any work gives its locks back.
-    for (const queued of queue) {
-      if (queued.paused && queued.job.paused === undefined) await this.hold(queued, watches, now);
-    }
     grantLocks(queue.map(({ job }) => job), now);
-    const due = queue.filter(({ job, paused }) => isDue(job, watches, now, paused));
+    const due = queue.filter(({ job }) => isDue(job, watches, now));
     let wake = Math.min(...queue.filter((queued) => !due.includes(queued)).map(({ job }) => job.wake ?? Infinity));
     const steps = due.slice(0, MAX_ADVANCED).map((queued) => this.advance(queued, watches, store, now));
     if (due.length > steps.length) wake = now;
@@ -200,24 +224,23 @@ export class JobQueue extends DurableObject<RouterEnv> {
     });
   }
 
-  /** Pauses a job in storage, unless a runner has claimed or ended an attempt since the alarm read it. */
-  private async hold(queued: Queued, all: Map<string, JobWatch>, now: number) {
-    const job = structuredClone(queued.job);
-    const attempts = jobAttempts(job);
-    holdJob(job, all, now);
-    const kept = new Set(jobAttempts(job).map(({ id }) => id));
-    const held = await this.ctx.storage.transaction(async (tx: DurableObjectTransaction) => {
-      for (const { id } of attempts) {
-        if (kept.has(id)) continue;
-        const watch = await tx.get(`watch/${id}`) as JobWatch | number | undefined;
-        if (typeof watch === "number" || watch?.claimed || watch?.end) return false;
-        await tx.delete(`watch/${id}`);
-      }
-      await save(tx, queued.key, job);
-      return true;
+  /** Pauses and resumes the job as people asked since the last alarm, and saves it. */
+  private async applyPauses(key: string, job: SavedJob): Promise<SavedJob> {
+    return this.ctx.storage.transaction(async (tx: DurableObjectTransaction) => {
+      const pauses = await tx.get(pausesKey(key)) as JobPauses | undefined;
+      if (!pauses || job.outcome || (!pauses.ended.length && job.paused !== undefined)) return job;
+      const before = jobAttempts(job);
+      const applied = structuredClone(job);
+      applyPauses(applied, pauses, await loadWatches(tx, job));
+      const kept = new Set(jobAttempts(applied).map(({ id }) => id));
+      // Without its watch, a run can't be claimed any more.
+      for (const { id } of before) if (!kept.has(id)) await save(tx, `watch/${id}`);
+      for (const { id, since } of jobAttempts(applied)) if (!await tx.get(`watch/${id}`)) await tx.put(`watch/${id}`, { at: since });
+      if (pauses.since === undefined) await tx.delete(pausesKey(key));
+      else await tx.put(pausesKey(key), { since: pauses.since, ended: [] } satisfies JobPauses);
+      await save(tx, key, applied);
+      return applied;
     });
-    // Otherwise the job goes on for this alarm. Its live checks stop it from starting a step, and the next alarm pauses it.
-    if (held) queued.job = job;
   }
 
   /** Saves a job from version 0.14 in today's form. */
@@ -237,22 +260,22 @@ export class JobQueue extends DurableObject<RouterEnv> {
   }
 
   /** Makes the job's remote calls. It doesn't throw, so that an error of a job doesn't hold up the others. */
-  private async advance({ key, job, paused }: Queued, all: Map<string, JobWatch>, store: RouterStore, now: number): Promise<Step> {
+  private async advance({ key, job }: Queued, all: Map<string, JobWatch>, store: RouterStore, now: number): Promise<Step> {
     const ended = Boolean(job.outcome);
     const watches = new Map(jobAttempts(job).flatMap(({ id }) => {
       const watch = all.get(id);
       return watch ? [[id, watch] as const] : [];
     }));
-    const step = { key, job, paused, watches, ended };
+    const step = { key, job, watches, ended };
     try {
-      if (job.paused !== undefined && !paused && !ended) {
-        const program = await continueJob(job, watches, store, now);
+      if (job.stale && job.paused === undefined && !ended) {
+        const program = await refreshJob(job, store);
         job.errors = 0;
         return { ...step, next: now, program };
       }
       const name = programKey(job.program);
       const program = await load<Program>(this.ctx.storage, name, await this.ctx.storage.get(name));
-      const next = await advanceJob(job, program, watches, store, now, () => isPaused(this.ctx.storage, job));
+      const next = await advanceJob(job, program, watches, store, now, () => isPaused(this.ctx.storage, key));
       job.errors = 0;
       return { ...step, next };
     } catch (error) {
@@ -288,6 +311,7 @@ export class JobQueue extends DurableObject<RouterEnv> {
         // An issue that cannot receive comments must not block every later issue.
         if (next !== "done") await tx.put(`undelivered/${job.branch}`, job.outcome);
         await save(tx, key);
+        await tx.delete(pausesKey(key));
         await dropProgram(tx, job.program, key);
         return Date.now();
       }
@@ -313,7 +337,7 @@ export class JobQueue extends DurableObject<RouterEnv> {
   }
 }
 
-type Queued = { key: string; job: SavedJob; /** Whether a person has paused it. The job's own `paused` follows. */ paused: boolean };
+type Queued = { key: string; job: SavedJob };
 type Step = Queued & {
   /** The watches that the step saw. */
   watches: Map<string, JobWatch>;

@@ -2030,6 +2030,26 @@ test("an event on an issue pauses the job of that issue, and any other event pau
   assert.deepEqual(message.asked, [["acme/api", { paused: false, job: "change", delivery: "d1" }]]);
 });
 
+test("an event that asks for both only pauses the job", async () => {
+  const both = { channel: "issues", event: "issues", match: { pick: true } };
+  const { s, asked } = jobsStore(accepted({ event: "issues", payload: { action: "labeled", issue: { number: 7 } } }), { pause: both, resume: both });
+  const { body } = await deliverTo(s, "github/main");
+  assert.deepEqual([body.paused, body.resumed], [["change"], undefined]);
+  assert.deepEqual(asked, [["acme/api", { paused: true, job: "change", delivery: "d1", issue: 7 }]]);
+});
+
+test("a job is paused before the hub reads its workflow, so that a resume in the meantime counts", async () => {
+  const event = { channel: "issues", event: "issues", match: { pick: true, labels: ["build"], from: {}, actions: ["opened"] } };
+  const issue = { number: 7, title: "Test", body: "" };
+  const { s } = jobsStore(accepted({ event: "issues", payload: { action: "opened", issue, sender: { login: "alice" } } }), { ...event, pause: event });
+  const calls: string[] = [];
+  const jobs = s.jobs!;
+  s.jobs = { ...jobs, pause: async (...args) => (calls.push("pause"), jobs.pause(...args)), enqueue: async () => (calls.push("enqueue"), true) };
+  s.deployer = { ...s.deployer!, jobSnapshot: async () => (calls.push("snapshot"), { program: { main: "", modules: {} }, outpost: { ...(await s.outpost("acme/api"))!, containers: { c: { runtimes: [], policies: [], files: {} } } } }) };
+  assert.deepEqual((await deliverTo(s, "github/main")).body.jobs, ["change"]);
+  assert.deepEqual(calls, ["pause", "snapshot", "enqueue"]);
+});
+
 test("an event that isn't for the job, or whose author isn't allowed, or that is on a pull request, pauses nothing", async () => {
   const event = { event: "issues", payload: { action: "labeled", issue: { number: 7 } } };
   const pause = { channel: "issues", event: "issues", match: { pick: true } };

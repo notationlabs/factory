@@ -306,14 +306,16 @@ const selects = (selector: Selector, event: GithubEvent, selectors: Selector[]) 
 };
 
 /** Whether the event tells a job to pause or resume. A comment has to mention the selector's `mention` each time. */
-const commands = (selector: Selector, event: GithubEvent) =>
-  selects({ ...selector, listen: false }, event, []) &&
+const commands = (selector: Selector, event: GithubEvent) => {
+  const { actions, labels, mention } = selector;
+  // The person who opens an issue adds its first labels. GitHub sends an event for each of them later, when a job can have started.
+  if (event.action === "opened" && actions.includes("labeled") && labels?.length && !mention) {
+    return labels.every((l) => hasLabel(event.labels, l));
+  }
   // Another label on an issue that has the selector's labels isn't a new command.
-  !(event.action === "labeled" && selector.labels?.length && !hasLabel(selector.labels, event.label ?? ""));
-
-/** Whether the issue has the labels that the selector waits for. */
-const isLabelled = ({ actions, labels, mention }: Selector, event: GithubEvent) =>
-  !mention && Boolean(labels?.length) && (actions.includes("labeled") || actions.includes("opened")) && labels!.every((l) => hasLabel(event.labels, l));
+  if (event.action === "labeled" && labels?.length && !hasLabel(labels, event.label ?? "")) return false;
+  return selects({ ...selector, listen: false }, event, []);
+};
 
 /** Whether a user author set names the person, by account id or by login. Logins match without case. */
 const isUser = (set: AuthorSet, person: { login: string; id?: number }) =>
@@ -476,11 +478,11 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       };
     },
 
-    async match(selector, delivery, selectors, purpose) {
+    async match(selector, delivery, selectors, command) {
       const s = selector as Selector;
-      if (purpose) {
+      if (command) {
         const { data } = delivery;
-        if (!(purpose === "state" ? isLabelled(s, data) : commands(s, data))) return undefined;
+        if (!commands(s, data)) return undefined;
         // Someone else can edit a post, and the event has only the role of its author.
         const { sender } = delivery.payload as Payload;
         if (data.action === "edited" && sender.login !== data.author.login) return { result: "denied" };

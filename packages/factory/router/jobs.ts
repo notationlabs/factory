@@ -70,9 +70,9 @@ export type PausedJob = {
   name: string;
   /** Whether the job is paused now. After a resume, the other level can still pause it. */
   paused: boolean;
-  /** The agents and commands that are still running. Their results are saved. */
+  /** The agents and commands that a runner has started and not finished. Their results are saved. */
   running: string[];
-  /** The locks that the job has, which it keeps while it's paused. */
+  /** The locks that the job keeps while it's paused. */
   locks: string[];
 };
 
@@ -101,12 +101,13 @@ export type JobRequest = {
  * What the router gives the queue. For some minutes after the hub's upgrade, the queue can still run version 0.14. It
  * saves all fields as they are, and can run the job if it's declared with nodes, which are in `workflow`.
  */
-export type NewJob = JobRequest & {
-  program: Program;
-  workflow?: JobEntry;
-  /** Whether the issue has the job's pause label already, so that the job must not start. */
-  startPaused?: boolean;
-};
+export type NewJob = JobRequest & { program: Program; workflow?: JobEntry };
+
+/**
+ * The pauses of a queued job that the queue hasn't applied to the job yet. The queue saves them with the pause or resume
+ * that a person asked for, so that a crash, or a resume soon after a pause, can't lose one.
+ */
+export type JobPauses = { /** When the current pause began. */ since?: number; ended: { from: number; to: number }[] };
 
 export type Attempt = { id: string; since: number; /** How long the job was paused while the attempt waited to be sent. */ paused?: number; sent?: boolean; building?: boolean; /** Whether it waits for a newer Worker. */ outdated?: boolean; retries: number };
 export type JobWatch = { at: number; claimed?: boolean; end?: Extract<JobSignal, { kind: "finish" | "lost" }> };
@@ -134,6 +135,8 @@ export type JobStep = { [K in StepKind]: {
   since: number;
   /** How long the job was paused during the step. The step's time limit doesn't count it. */
   paused?: number;
+  /** Whether the hub may have posted the comment. It's saved before the hub posts it. */
+  begun?: boolean;
   outcome?: StepOutcomes[K];
   error?: string;
   attempt?: Attempt;
@@ -158,8 +161,10 @@ export type JobState = JobRequest & {
   errors: number;
   /** When the queue advances the job again, unless something happens first. */
   wake?: number;
-  /** When the queue paused the job. The queue removes it when it resumes the job. */
+  /** When the job was paused, if it's paused now. */
   paused?: number;
+  /** Whether the job was paused before it did any work. It then takes the outpost's current config before it goes on. */
+  stale?: boolean;
   /** When the job asked for each lock, if a pause deleted the steps that asked. The job gets the same place in line. */
   lockPlaces?: Record<string, number>;
 };
@@ -189,56 +194,75 @@ export const jobAttempts = (job: JobState): Attempt[] =>
     ...Object.values(job.old?.attempts ?? {}),
   ];
 
-const isRunning = (attempt: Attempt, watch: JobWatch | undefined) => Boolean(attempt.sent || watch?.claimed || watch?.end);
+/** Whether a runner may have the attempt. A run that was sent can still wait for a container. */
+const isOut = (attempt: Attempt, watch: JobWatch | undefined) => Boolean(attempt.sent || watch?.claimed || watch?.end);
 
 /**
  * Whether the job did something that can't be dropped. Reading the default branch and getting a lock don't count, and
- * neither does an attempt that no runner has claimed, unless the hub knows that it reached the container.
+ * neither does a run that no runner has claimed.
  */
 export const hasStarted = (job: JobState, watches: Map<string, JobWatch>) =>
   Boolean(job.old || job.notices) || job.steps.some((step) => {
     if (step.kind === "base" || step.kind === "lock" || step.kind === "unlock") return false;
-    // The hub's other steps leave no trace until they end, so they count as soon as the hub can have performed them.
+    if (step.kind === "comment" && isOpen(step)) return Boolean(step.begun);
+    // The other steps without an attempt either ended, or need a change that an agent made.
     if (!step.attempt) return true;
-    return step.attempt.retries > 0 || isRunning(step.attempt, watches.get(step.attempt.id));
+    return step.attempt.retries > 0 || Boolean(watches.get(step.attempt.id)?.claimed);
   });
 
 /**
- * Pauses a job. A job that hasn't started any work goes back to its beginning, which releases its locks. The queue must
- * save the job and forget its attempts at once, so that a runner that the hub doesn't know of can't claim one of them.
+ * Pauses a job. A job that hasn't started any work goes back to its beginning, which releases its locks. A run that no
+ * runner has claimed gets a new ID. The queue must save the job and forget the attempts that it lost in the same
+ * transaction as it read `watches`, so that a runner can't claim one of them.
  */
-export const holdJob = (job: JobState, watches: Map<string, JobWatch>, now: number) => {
+const holdJob = (job: JobState, watches: Map<string, JobWatch>, from: number) => {
   if (!hasStarted(job, watches)) {
     for (const step of job.steps) if (step.kind === "lock") (job.lockPlaces ??= {})[step.args.name] ??= step.since;
     job.steps = [];
     job.ended = [];
     delete job.replayed;
+    job.stale = true;
   }
-  job.paused = now;
-  job.wake = now;
+  for (const step of job.steps) {
+    const watch = step.attempt && watches.get(step.attempt.id);
+    if (!step.attempt || watch?.claimed || watch?.end) continue;
+    step.attempt = { ...step.attempt, id: crypto.randomUUID() };
+    delete step.attempt.sent;
+  }
+  job.paused = from;
+  job.wake = from;
   job.errors = 0;
 };
 
 /** Resumes a job, and gives its open steps the paused time back. */
-export const resumeJob = (job: JobState, now: number) => {
+const resumeJob = (job: JobState, to: number) => {
   for (const step of job.steps.filter(isOpen)) {
     const timed = step.attempt ?? step;
-    timed.paused = (timed.paused ?? 0) + Math.max(0, now - Math.max(job.paused ?? now, timed.since));
+    timed.paused = (timed.paused ?? 0) + Math.max(0, to - Math.max(job.paused ?? to, timed.since));
     delete step.wake;
   }
   delete job.paused;
   delete job.wake;
 };
 
-/** The agents and commands of the job that are running, and the locks that it has. */
+/** Applies the saved pauses to the job. The queue saves the job and drops the ended pauses in the same transaction. */
+export const applyPauses = (job: JobState, { since, ended }: JobPauses, watches: Map<string, JobWatch>) => {
+  for (const { from, to } of ended) {
+    if (job.paused === undefined) holdJob(job, watches, from);
+    resumeJob(job, to);
+  }
+  if (since !== undefined && job.paused === undefined) holdJob(job, watches, since);
+};
+
+/** The agents and commands of the job that are running, and the locks that it keeps during a pause. */
 export const jobActivity = (job: JobState, watches: Map<string, JobWatch>) => {
   const released = new Set(job.steps.flatMap((step) => step.kind === "unlock" ? [step.args.lock] : []));
   return {
     running: job.steps.flatMap((step) => {
       const watch = step.attempt && watches.get(step.attempt.id);
-      return "name" in step.args && step.attempt && isRunning(step.attempt, watch) && !watch?.end ? [step.args.name] : [];
+      return "name" in step.args && watch?.claimed && !watch.end ? [step.args.name] : [];
     }),
-    locks: job.steps.flatMap((step, index) => step.kind === "lock" && step.outcome !== undefined && !released.has(index) ? [step.args.name] : []),
+    locks: !hasStarted(job, watches) ? [] : job.steps.flatMap((step, index) => step.kind === "lock" && step.outcome !== undefined && !released.has(index) ? [step.args.name] : []),
   };
 };
 
@@ -282,10 +306,10 @@ export const grantLocks = (jobs: JobState[], now = Date.now()) => {
   }
 };
 
-/** Whether the job has something to do now. `paused` is whether a person has paused it. */
-export const isDue = (job: JobState, watches: Map<string, JobWatch>, now: number, paused = false) => {
+/** Whether the job has something to do now. */
+export const isDue = (job: JobState, watches: Map<string, JobWatch>, now: number) => {
   const reported = jobAttempts(job).some(({ id }) => watches.get(id)?.end);
-  if (paused && job.paused !== undefined && !job.outcome) return reported || (job.wake ?? Infinity) <= now;
+  if (job.paused !== undefined && !job.outcome) return reported || (job.wake ?? Infinity) <= now;
   if ((job.wake ?? 0) <= now) return true;
   // After an error, a job waits for its next try, whatever else happens.
   return !job.errors && !job.outcome && (job.replayed !== job.ended.length || reported);
@@ -460,10 +484,12 @@ const settle = (
   const { name } = step.args;
   const current = step.attempt!;
   const watch = watches.get(current.id);
-  if (!isRunning(current, watch)) return undefined;
+  if (!isOut(current, watch)) return undefined;
   if (isReported(watch)) return { outcome: accept(job, step, watch.end.report!, now) };
   const expiry = Math.max(watch?.at ?? 0, current.since) + LOST_AFTER_MS;
-  if (!watch?.end && now < expiry && now < current.since + REPLY_TTL_MS) return expiry;
+  // A crash can lose when the run was sent. The router refuses its heartbeats once its ticket expires.
+  const expired = current.sent && now >= current.since + REPLY_TTL_MS;
+  if (!watch?.end && now < expiry && !expired) return expiry;
   if (current.retries >= 3) {
     const error = watch?.end?.kind === "finish" ? watch.end.text : "The runner stopped responding.";
     throw new StepError(`${name} exhausted its retries on run ${current.id}. ${error.slice(0, 1000)}`);
@@ -566,6 +592,10 @@ const perform = async (
       return { outcome: result.kind === "merged" };
     }
     case "comment": {
+      if (!step.begun) {
+        step.begun = true;
+        return now;
+      }
       const pull = step.args.on === undefined ? undefined : outcomeOf(job, step.args.on, "publish").candidate.pull;
       const thread = pull === undefined ? { issue: job.issue.number } : { issue: pull, pullRequest: true as const };
       await post(act, thread, `${job.branch}:${index}`, step.args.text);
@@ -677,23 +707,20 @@ const collect = (job: JobState, watches: Map<string, JobWatch>, now: number) => 
   return next;
 };
 
-/** Gives a job that hasn't started any work the outpost's current config. The queue saves the returned program. */
-const refresh = async (job: JobState, store: RouterStore): Promise<Program | undefined> => {
+/** Gives a stale job the outpost's current config. Resolves to its new program, which the queue saves. */
+export const refreshJob = async (job: JobState, store: RouterStore): Promise<Program | undefined> => {
   // `advanceJob` stops a job that the outpost no longer has.
-  if (!(await store.outpost(job.repo))?.jobs?.[job.name] || !store.deployer?.jobSnapshot) return undefined;
+  if (!(await store.outpost(job.repo))?.jobs?.[job.name] || !store.deployer?.jobSnapshot) {
+    delete job.stale;
+    return undefined;
+  }
   const { program, outpost } = await store.deployer.jobSnapshot(job.repo);
   const saved = outpost.jobs?.[job.name];
   const container = saved && outpost.containers[saved.container];
   if (!container) throw new Error(`The outpost that declares job ${job.name} is still being deployed.`);
   const { files, runTimeoutMs } = container;
   Object.assign(job, { agents: outpost.agents, secrets: jobSecrets(saved), container: { id: saved.container, files, runTimeoutMs } });
-  return program;
-};
-
-/** Resumes a paused job. Resolves to the job's new program, if the job takes the outpost's current config. */
-export const continueJob = async (job: JobState, watches: Map<string, JobWatch>, store: RouterStore, now: number) => {
-  const program = hasStarted(job, watches) ? undefined : await refresh(job, store);
-  resumeJob(job, now);
+  delete job.stale;
   return program;
 };
 
@@ -766,7 +793,7 @@ export const advanceJob = async (
   const wakes = await Promise.all(open.map(async (step) => {
     const ended = step.attempt && watches.get(step.attempt.id)?.end;
     if (step.wake !== undefined && step.wake > now && (step.errors || !ended)) return step.wake;
-    if (!(step.attempt && isRunning(step.attempt, watches.get(step.attempt.id))) && await isPaused()) return now;
+    if (!(step.attempt && isOut(step.attempt, watches.get(step.attempt.id))) && await isPaused()) return now;
     try {
       const result = await perform(job, step, act, watches, channel, store, outpost.containers[job.container.id].runtimes, now, isPaused);
       if (typeof result === "number") {

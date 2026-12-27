@@ -40,8 +40,9 @@ test("a running agent finishes during a pause, and nothing after it starts until
   const { queue, hub, kinds, last, finishAll, wait } = start(t, ship);
   await queue.enqueue(1);
   await queue.settle();
+  await queue.signal(last(), { kind: "claim" });
   assert.deepEqual(await queue.pause({ issue: 1 }), [{ issue: 1, name: "change", paused: true, running: ["builder"], locks: [] }]);
-  await queue.finish(last());
+  await queue.report(last());
   await queue.settle();
   assert.deepEqual(kinds(), ["base"]);
   assert.equal(queue.job(1)!.steps.at(-1)!.kind, "edit");
@@ -244,7 +245,8 @@ test("a redelivered pause doesn't pause the job again", async (t) => {
 
 test("a job that starts paused does no work before it's resumed", async (t) => {
   const { queue, hub, finishAll } = start(t, ship);
-  await queue.enqueue(1, { startPaused: true });
+  await queue.pause({ issue: 1, job: "change" });
+  await queue.enqueue(1);
   await finishAll();
   assert.deepEqual([hub.runs.length, hub.actions.length], [0, 0]);
   await queue.resume({ issue: 1, job: "change" });
@@ -257,7 +259,8 @@ test("a job without work takes the current config when it's resumed, and a job w
   hub.outpost.jobs!.change!.secrets = [];
   await queue.enqueue(1);
   await queue.settle();
-  assert.equal(hub.runs.length, 1);
+  await queue.signal(last(), { kind: "claim" });
+  const first = last();
   // The second job has only read the default branch. Its image is still building.
   hub.result = "building";
   await queue.enqueue(2);
@@ -283,7 +286,7 @@ test("a job without work takes the current config when it's resumed, and a job w
   t.mock.method(console, "error", () => {});
   await queue.resume();
   await queue.settle();
-  assert.notEqual(queue.job(2)!.paused, undefined, "it waits for the deployer");
+  assert.equal(queue.job(2)!.steps.length, 0, "it waits for the deployer");
   // A pause and a resume while the hub can't read the config change nothing.
   await queue.pause();
   await queue.settle();
@@ -297,6 +300,7 @@ test("a job without work takes the current config when it's resumed, and a job w
   assert.deepEqual([run.container, run.files, (run.agent as any).model, run.job!.issue.number], ["other", { "new.txt": "new" }, "new", 2]);
   assert.deepEqual([queue.job(1)!.secrets, queue.job(2)!.secrets, queue.job(1)!.container.id], [[], ["NEW"], "dev"]);
   assert.ok(old && programs().includes(old), "the first job still uses the old program");
+  await queue.report(first);
   await finishAll();
   assert.deepEqual([...queue.storage.keys()].filter((key) => /^(program|program-use|pending|watch)\//.test(key)), []);
 });
@@ -321,7 +325,7 @@ test("a paused job without work gives its lock and its turn away, and gets its p
     wait(1000);
     await queue.settle();
   }
-  await queue.pause({ issue: 1 });
+  assert.deepEqual((await queue.pause({ issue: 1 }))![0]!.locks, [], "it won't keep the lock");
   hub.result = "queued";
   await queue.settle();
   assert.deepEqual(hub.runs.map(({ job }) => job!.issue.number), [2]);
@@ -343,9 +347,11 @@ test("a paused job with work keeps its lock, and one that waits for a lock doesn
     await queue.settle();
     await queue.finish(last());
     await queue.settle();
+    if (issue === 1) await queue.signal(last(), { kind: "claim" });
   }
   const [paused] = (await queue.pause({ issue: 1 }))!;
   assert.deepEqual([paused!.running, paused!.locks], [["builder"], ["jobs"]]);
+  await queue.report(hub.runs.find(({ job }) => job!.issue.number === 1 && job!.name === "builder")!);
   await finishAll();
   assert.equal(hub.main.length, 1);
   await queue.pause({ issue: 2 });
@@ -387,32 +393,124 @@ test("a run that the hub lost track of can't start after its job went back to th
   });
 });
 
-test("a runner that claims its run while the alarm pauses the job keeps it", async (t) => {
-  const { queue, hub, last, finishAll } = start(t, ship);
-  await queue.enqueue(1);
-  while (!hub.runs.length) {
+test("a run that still waits for a container when its job is paused can't start, and is sent again after it", async (t) => {
+  for (const alarmed of [true, false]) await t.test(alarmed ? "after the alarm" : "before the alarm", async (t) => {
+    const { queue, hub, last, finishAll } = start(t, async ({ edit, exec }) => { await edit(builder); await exec("test"); });
+    await queue.enqueue(1);
+    await queue.settle();
+    await queue.finish(last());
+    await queue.settle();
+    const waiting = last();
+    assert.deepEqual((await queue.pause())![0]!.running, []);
+    if (alarmed) await queue.settle();
+    assert.equal(await queue.signal(waiting, { kind: "claim" }), false);
+    await queue.resume();
+    await queue.settle();
+    assert.equal(await queue.signal(waiting, { kind: "claim" }), false);
+    await finishAll();
+    assert.deepEqual(hub.runs.map(({ job }) => job!.name), ["builder", "exec", "exec"]);
+    assert.match(queue.outcome(1)!, /finished/);
+  });
+});
+
+/** Loses what the alarm saved since the last one, once `reached` says that it did what the test waits for. */
+const crashAfter = async (queue: QueueHub, reached: () => boolean) => {
+  for (;;) {
     const saved = [...queue.storage];
-    await queue.tick();
-    if (!hub.runs.length) continue;
+    const { alarm } = queue;
+    assert.ok(await queue.tick());
+    if (!reached()) continue;
     queue.storage.clear();
     for (const [key, value] of saved) queue.storage.set(key, value);
+    queue.alarm = alarm;
+    return;
   }
+};
+
+test("a run that was sent long after its step began keeps its runner when the hub loses track of it", async (t) => {
+  const { queue, hub, last, finishAll, wait } = start(t, async ({ edit, exec }) => { await edit(builder); await exec("test"); });
+  await queue.enqueue(1);
+  await queue.settle();
+  await queue.finish(last());
+  while (queue.job(1)!.steps.at(-1)!.kind !== "exec") await queue.tick();
   await queue.pause();
-  // The claim lands after the alarm read the attempt's watch.
-  const { get } = queue.storage;
-  let claim: Promise<boolean> | undefined;
-  queue.storage.get = function (key) {
-    if (key === "paused/repo/*") claim ??= queue.signal(last(), { kind: "claim" });
-    return get.call(this, key);
-  };
   await queue.settle();
-  assert.ok(await claim);
-  assert.ok(await queue.report(last()));
-  await queue.settle();
-  assert.equal(hub.runs.length, 1);
+  wait(48 * HOUR);
   await queue.resume();
+  await crashAfter(queue, () => hub.runs.length === 2);
+  const run = last();
+  assert.ok(await queue.signal(run, { kind: "claim" }));
+  wait(2000);
+  await queue.settle();
+  assert.equal(hub.runs.length, 2, "the command isn't sent again");
+  assert.ok(await queue.report(run));
   await finishAll();
-  assert.deepEqual(hub.runs.map(({ job }) => job!.name), ["builder", "reviewer"]);
+  assert.match(queue.outcome(1)!, /finished/);
+});
+
+test("no pause is lost if the alarm crashes, or if the job is resumed before the alarm", async (t) => {
+  await t.test("the paused time counts from the pause", async (t) => {
+    const { queue, hub, finishAll, wait } = start(t, async ({ edit, publish, checks }) => { await checks(await publish(await edit(builder)), ["ci"]); });
+    hub.answer = ({ kind }) => kind === "checks" ? { kind, pending: ["ci"], failed: [] } : undefined;
+    await queue.enqueue(1);
+    await finishAll();
+    wait(119 * MINUTE);
+    await queue.settle();
+    await queue.pause();
+    // The repo's pause and the issue's pause overlap, and count once.
+    await queue.pause({ issue: 1 });
+    await queue.tick(1);
+    wait(10 * MINUTE);
+    await queue.resume();
+    await queue.resume({ issue: 1 });
+    await queue.settle();
+    assert.equal(queue.outcome(1), undefined);
+    wait(2 * MINUTE);
+    await queue.settle();
+    assert.match(queue.outcome(1)!, /Timed out/);
+  });
+  await t.test("a job without work still takes the current config", async (t) => {
+    const { queue, hub, last } = start(t, ship);
+    await queue.enqueue(1);
+    await queue.pause();
+    await queue.resume();
+    const outpost = structuredClone(hub.outpost);
+    outpost.agents.builder = { runtime: "claude", model: "new" };
+    queue.snapshot = async () => ({ program: { main: "new", modules: {} }, outpost });
+    await queue.settle();
+    assert.equal((last().agent as any).model, "new");
+  });
+  await t.test("a resume doesn't wait for a runner", async (t) => {
+    const { queue, hub, last } = start(t, async ({ exec, edit }) => { await Promise.all([edit(builder), exec("test")]); });
+    let sent = 0;
+    queue.onToken = async () => { if (++sent === 2) throw new Error("offline"); };
+    t.mock.method(console, "error", () => {});
+    await queue.enqueue(1);
+    await queue.settle();
+    assert.ok(await queue.signal(last(), { kind: "claim" }));
+    await queue.pause();
+    await queue.settle();
+    await queue.resume();
+    await queue.settle();
+    assert.equal(hub.runs.length, 2);
+  });
+});
+
+test("a comment that the hub hasn't begun to post isn't work, and one that it may have posted is", async (t) => {
+  for (const begun of [false, true]) await t.test(begun ? "begun" : "asked for", async (t) => {
+    const { queue, hub, kinds, finishAll } = start(t, async ({ comment }) => { await comment("Hello."); });
+    let snapshots = 0;
+    queue.snapshot = async () => (snapshots++, { program: { main: "new", modules: {} }, outpost: hub.outpost });
+    await queue.enqueue(1);
+    while (queue.job(1)!.steps[0]?.kind !== "comment") await queue.tick();
+    if (begun) await crashAfter(queue, () => kinds().includes("notice"));
+    await queue.pause();
+    await queue.settle();
+    await queue.resume();
+    await finishAll();
+    assert.equal(snapshots, begun ? 0 : 1);
+    assert.deepEqual([...hub.comments.values()].map(({ text }) => text), ["Hello.", "Job **change** finished."]);
+  });
 });
 
 /** How many random schedules to run, and their first seed. More of them take longer: `ROUNDS=2000 node --test …`. */
@@ -422,7 +520,7 @@ const SEED = Number(process.env.SEED ?? 1);
 test("random pauses, crashes and lost runners never start a step of a paused job, or repeat an effect", async (t) => {
   t.mock.method(console, "error", () => {});
   t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
-  const totals = { jobs: 0, merged: 0, crashes: 0, pauses: 0, heldTicks: 0 };
+  const totals = { jobs: 0, merged: 0, crashes: 0, pauses: 0, heldTicks: 0, started: 0 };
   for (let round = SEED; round < SEED + ROUNDS; round++) {
     let seed = round * 7919;
     const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
@@ -460,6 +558,7 @@ test("random pauses, crashes and lost runners never start a step of a paused job
       queue.storage.has(`paused/issue/${issue}/change`);
     /** The issues whose jobs were paused before the alarm began, so that nothing of theirs may start in it. */
     let held = new Set<number>();
+    const violations: string[] = [];
     let toggling = true;
     const toggle = async () => {
       if (!toggling) return;
@@ -472,14 +571,19 @@ test("random pauses, crashes and lost runners never start a step of a paused job
       const issue = !("kind" in effect) ? effect.job!.issue.number
         : effect.kind === "publish" ? effect.issue.number
         : effect.kind === "merge" ? Number(/job-(\d+)-/.exec(effect.branch)![1]) : undefined;
-      if (issue) assert.ok(!held.has(issue), `round ${round}: ${"kind" in effect ? effect.kind : "a run"} of the paused job ${issue}`);
-      else assert.ok(held.size < count || (effect as JobAction).kind === "notice", `round ${round}: a step while all jobs are paused`);
+      // The queue catches errors of its remote calls, so an assertion here would be lost.
+      if (issue ? held.has(issue) : held.size === count && (effect as JobAction).kind !== "notice") {
+        violations.push(`${"kind" in effect ? effect.kind : "a run"} of a paused job, issue ${issue}`);
+      }
       if (random() < 0.08) await toggle();
     };
     queue.onToken = async () => { if (random() < 0.05) await toggle(); };
     const claimed = new Set<string>();
     const dropped = new Set<string>();
-    for (const issue of issues) await queue.enqueue(issue, { startPaused: random() < 0.3 });
+    for (const issue of issues) {
+      if (random() < 0.3) await queue.pause({ issue, job: "change" });
+      await queue.enqueue(issue);
+    }
     const isDone = () => issues.every((issue) => queue.outcome(issue));
     for (let i = 0; i < 4000 && !isDone(); i++) {
       // After a while everything is resumed, so that each job can end.
@@ -493,12 +597,18 @@ test("random pauses, crashes and lost runners never start a step of a paused job
       const crash = random() < 0.15;
       if (crash) totals.crashes++;
       await queue.tick(crash ? 1 + Math.floor(random() * 80) : undefined);
+      assert.deepEqual(violations, [], `round ${round}`);
       for (const run of hub.runs) {
         if (dropped.has(run.id)) continue;
         const chance = random();
         if (!claimed.has(run.id)) {
           if (chance < 0.05) dropped.add(run.id);
-          else if (chance < 0.5) (await queue.signal(run, { kind: "claim" }) ? claimed : dropped).add(run.id);
+          else if (chance < 0.5) {
+            const isStarted = await queue.signal(run, { kind: "claim" });
+            (isStarted ? claimed : dropped).add(run.id);
+            if (isStarted) totals.started++;
+            assert.ok(!isStarted || !paused(run.job!.issue.number), `round ${round}: a runner started for a paused job`);
+          }
         } else if (chance < 0.02) {
           await queue.signal(run, { kind: "lost" });
           dropped.add(run.id);
@@ -513,6 +623,9 @@ test("random pauses, crashes and lost runners never start a step of a paused job
     assert.ok(isDone(), `round ${round}: every job ended`);
     for (const head of hub.main.slice(1)) assert.ok(head.startsWith("push-") || approved.has(head), `round ${round}: an unapproved merge`);
     const merged = hub.main.filter((head) => hub.heads.has(head));
+    const stopped = issues.map((issue) => queue.outcome(issue)!).filter((text) => !/finished/.test(text));
+    for (const text of stopped) assert.match(text, /exhausted its retries|after repeated errors/, `round ${round}`);
+    assert.equal(merged.length + stopped.length, count, `round ${round}: a job finished without its merge`);
     assert.equal(new Set(merged.map((head) => hub.heads.get(head)!.branch)).size, merged.length, `round ${round}: a job merged twice`);
     for (let i = 1; i < hub.main.length; i++) {
       const head = hub.heads.get(hub.main[i]!);

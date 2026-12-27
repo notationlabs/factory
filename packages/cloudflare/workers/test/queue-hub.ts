@@ -109,12 +109,12 @@ export class QueueHub {
     });
   }
 
-  enqueue(issue: number, options: { startPaused?: boolean } = {}): Promise<boolean> {
+  enqueue(issue: number): Promise<boolean> {
     const { agents, containers, jobs } = this.hub.outpost;
     return this.queue().enqueue({
       repo: "acme/api", connection: "github/gh", origin: "https://router", name: "change", action: "labeled", delivery: crypto.randomUUID(),
       issue: { number: issue, title: "Test", body: "" }, agents, secrets: jobs!.change!.secrets, container: { id: "dev", files: containers.dev!.files },
-      program: { main: "", modules: {} }, ...options,
+      program: { main: "", modules: {} },
     });
   }
 

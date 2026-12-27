@@ -9,6 +9,13 @@ type BaseOptions = {
   event: Selector<unknown> & { jobActions: string[] };
   /** Runs the job's agents and commands. It needs the runtime of each agent. */
   container: Container;
+  /**
+   * The events that pause the job. An event on an issue pauses the job of that issue, and any other event pauses this
+   * job for all issues of the repo. Only the person who acted has to match the selector's `from`.
+   */
+  pause?: Selector<unknown> & { jobActions?: string[] };
+  /** The events that resume the job. They don't resume what `factory jobs pause` paused. */
+  resume?: Selector<unknown>;
 };
 
 export type JobOptions = BaseOptions & {
@@ -59,6 +66,11 @@ export class Job extends OutpostGroup {
       if (typeof run !== "function") throw new Error(`Job ${id} needs a run function`);
     }
     if (secrets.some((secret) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(secret))) throw new Error(`Job ${id} has an invalid secret name`);
+    const { pause, resume } = options;
+    // The default of an issue selector is `opened`, which can't be meant for an issue that is paused.
+    if (resume?.event === "issues" && String((resume.match as { actions?: string[] }).actions) === "opened") {
+      throw new Error(`Job ${id} needs an issue selector with actions for resume, such as unlabeled`);
+    }
     super("factory/Job", id, { run });
     this.outpost.store.contribute({
       jobs: {
@@ -68,6 +80,13 @@ export class Job extends OutpostGroup {
           match: { ...match, labels: match.labels, from: match.from, actions: event.jobActions },
           container: container.id,
           secrets,
+          ...(pause && {
+            pause: {
+              channel: pause.channel.id, event: pause.event,
+              match: pause.jobActions ? { ...pause.match as object, actions: pause.jobActions } : pause.match,
+            },
+          }),
+          ...(resume && { resume: { channel: resume.channel.id, event: resume.event, match: resume.match } }),
           ...old,
         },
       },

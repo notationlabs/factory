@@ -60,6 +60,9 @@ export type TriggerEntry = {
   worktree?: { base?: string };
 };
 
+/** In an outpost's config: the events on a channel that a selector matches. */
+export type EventEntry = Pick<TriggerEntry, "channel" | "event" | "match">;
+
 /**
  * In an outpost's config: a job. Its workflow isn't data, so the hub runs the config in an isolate to call it.
  * `secrets` are the outpost secrets that its steps can ask for.
@@ -67,6 +70,9 @@ export type TriggerEntry = {
 export type JobEntry = Pick<TriggerEntry, "channel" | "event" | "container"> & {
   match: { labels: string[]; from: unknown; actions: string[] };
   secrets: string[];
+  /** The events that pause and resume the job. */
+  pause?: EventEntry;
+  resume?: EventEntry;
   /** Only set for a job that is declared with nodes. A hub from version 0.14 reads them while it's being upgraded. */
   nodes?: { id: string; agent: string; needs: string[]; secrets: string[]; check?: string }[];
   requiredChecks?: string[];

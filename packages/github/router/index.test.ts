@@ -612,3 +612,59 @@ test("matchRole throws GitHub's error if a check failed and nothing matched", as
     globalThis.fetch = realFetch;
   }
 });
+
+/** An issue that bob opened, who can't push. Carol can. */
+const labelEvent = (action: string, label: string, labels: string[], sender = "carol") => ({
+  action, label: { name: label }, repository: commentPayload.repository, sender: { login: sender },
+  issue: { ...commentPayload.issue, labels: labels.map((name) => ({ name })) },
+});
+
+test("adding and removing a label tells a job to pause and resume, if the person who did it is allowed", async () => {
+  const pause = selector({ actions: ["labeled"], labels: ["paused"], mention: undefined, from: collaborators });
+  const resume = selector({ actions: ["unlabeled"], labels: ["paused"], mention: undefined, from: collaborators });
+  const asks = async (s: unknown, payload: object) => channel.match(s, await accepted("issues", payload), [], "command");
+  await withGithub({ roles: { carol: "write" } }, async () => {
+    assert.deepEqual(await asks(pause, labelEvent("labeled", "Paused", ["build", "paused"])), { result: "allowed" });
+    assert.deepEqual(await asks(resume, labelEvent("unlabeled", "paused", ["build"])), { result: "allowed" });
+    for (const s of [pause, resume]) assert.equal(await asks(s, labelEvent("labeled", "other", ["paused", "other"])), undefined);
+    assert.equal(await asks(resume, labelEvent("unlabeled", "other", ["paused"])), undefined);
+    const both = selector({ actions: ["unlabeled"], labels: ["paused", "build"], mention: undefined, from: collaborators });
+    assert.deepEqual(await asks(both, labelEvent("unlabeled", "paused", ["build"])), { result: "allowed" });
+    assert.equal(await asks(both, labelEvent("unlabeled", "paused", [])), undefined);
+    assert.deepEqual(await asks(pause, labelEvent("labeled", "paused", ["paused"], "eve")), { result: "denied" });
+    // A run would give the agent the issue's text, so its author must be allowed too.
+    assert.deepEqual(await channel.match(pause, await accepted("issues", labelEvent("labeled", "paused", ["paused"])), []), { result: "denied" });
+    const { event } = await keyed.conversation!(await accepted("issues", labelEvent("unlabeled", "paused", [])), trigger);
+    assert.equal(event, "The label `paused` was removed from the issue by @carol.");
+  });
+});
+
+test("a comment pauses a job only if it has the mention, and its author wrote it", async () => {
+  const pause = selector({ actions: ["created", "edited"], mention: "/pause", from: collaborators });
+  const { comment, issue } = commentPayload;
+  const asks = async (over: object, body = "/pause") =>
+    channel.match(pause, await accepted("issue_comment", { ...commentPayload, sender: { login: "carol" }, comment: { ...comment, body, user: { login: "carol" } }, ...over }), [], "command");
+  await withGithub({ roles: { carol: "write", dave: "write" } }, async () => {
+    assert.deepEqual(await asks({}), { result: "allowed" });
+    assert.equal(await asks({}, "Please /paused"), undefined);
+    assert.equal(await asks({ issue: { ...issue, labels: [{ name: "/pause:listening" }] } }, "ok"), undefined);
+    const edited = { action: "edited", changes: { body: { from: "ok" } } };
+    assert.deepEqual(await asks(edited), { result: "allowed" });
+    assert.deepEqual(await asks({ ...edited, sender: { login: "dave" } }), { result: "denied" });
+  });
+});
+
+test("an issue that has the pause label already is paused, whatever its event is", async () => {
+  const pause = selector({ actions: ["labeled"], labels: ["paused"], mention: undefined, from: collaborators });
+  const state = async (payload: object, s: unknown = pause) => channel.match(s, await accepted("issues", payload), [], "state");
+  await withGithub({ roles: { bob: "write" } }, async () => {
+    const opened = (labels: string[]) => ({ ...labelEvent("opened", "", labels, "bob"), label: undefined });
+    assert.deepEqual(await state(opened(["build", "paused"])), { result: "allowed" });
+    assert.deepEqual(await state(labelEvent("labeled", "build", ["paused", "build"], "bob")), { result: "allowed" });
+    assert.deepEqual(await state(labelEvent("labeled", "build", ["paused", "build"], "eve")), { result: "denied" });
+    assert.equal(await state(opened(["build"])), undefined);
+    for (const other of [{ actions: ["reopened"], labels: ["paused"] }, { actions: ["labeled"], labels: [] }, { actions: ["opened"], labels: ["paused"], mention: "/pause" }]) {
+      assert.equal(await state(opened(["paused"]), selector({ mention: undefined, ...other, from: collaborators } as any)), undefined);
+    }
+  });
+});

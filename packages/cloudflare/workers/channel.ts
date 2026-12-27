@@ -5,6 +5,7 @@ import type {
   Delivery,
   FactoryStatus,
   JobAction,
+  MatchPurpose,
   Operator,
 } from "@notation/factory/router";
 import { channel } from "factory:channel";
@@ -23,8 +24,8 @@ export default class ChannelWorker extends WorkerEntrypoint<Env> {
   }
 
   // A router deployed before `selectors` existed passes none.
-  match(selector: unknown, delivery: Delivery<unknown>, selectors: unknown[] = []) {
-    return channel(context(this.env)).match(selector, delivery, selectors);
+  match(selector: unknown, delivery: Delivery<unknown>, selectors: unknown[] = [], purpose?: MatchPurpose) {
+    return channel(context(this.env)).match(selector, delivery, selectors, purpose);
   }
 
   job(repo: string, action: JobAction) {

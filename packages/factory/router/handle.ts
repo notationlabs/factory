@@ -10,6 +10,8 @@ import {
   type ContainerBuild,
   type DeliveriesResult,
   type DeployLog,
+  type JobsRequest,
+  type JobsResult,
   type ReplayRequest,
   type ReplayResult,
   type ReposResult,
@@ -251,6 +253,7 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
     matches.push({ trigger: id, author, run });
     dispatches.push({ trigger: id, run, state: "pending" });
   }
+  const switched = await switchJobs(outpost, entry.provider, name, channel, delivery, store);
   const jobs: string[] = [];
   if (outpost.jobs && entry.provider === "github" && delivery.event === "issues") {
     const { issue, action, label, sender } = delivery.payload as {
@@ -275,11 +278,14 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
         const saved = declared?.[nameOfJob];
         if (!saved) return json(503, { error: `The outpost that declares job ${nameOfJob} is still being deployed.` });
         const { files, runTimeoutMs } = containers[saved.container];
+        // GitHub sends the labels of a new issue in events of their own, after the event that starts the job.
+        const startPaused = job.pause !== undefined && listens(outpost, job.pause, entry.provider, name, delivery) &&
+          (await channel.match(job.pause.match, delivery, selectors, "state"))?.result === "allowed";
         const accepted = await store.jobs.enqueue({
           delivery: id, action, connection: key, origin, repo: delivery.repo, name: nameOfJob,
           agents, secrets: saved.secrets, container: { id: saved.container, files, runTimeoutMs },
           issue: { number: issue.number, title: issue.title, body: issue.body },
-          program: snapshot.program, ...(saved.nodes && { workflow: saved }),
+          program: snapshot.program, ...(saved.nodes && { workflow: saved }), ...(startPaused && { startPaused }),
         });
         if (accepted) jobs.push(nameOfJob);
       }
@@ -300,9 +306,35 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
       return json(200, result);
     }
   }
-  const result = { ...summary, matches, ...(jobs.length && { jobs }) };
+  const result = { ...summary, matches, ...(jobs.length && { jobs }), ...switched };
   console.log(JSON.stringify(result));
   return json(202, result);
+};
+
+/**
+ * Resumes and pauses the jobs whose `resume` and `pause` match the delivery, and resolves to their names. An event on an
+ * issue is for the job of that issue. Any other event is for all jobs of that name in the repo.
+ */
+const switchJobs = async (
+  outpost: OutpostConfig, provider: string, name: string, channel: RemoteChannel, delivery: Delivery<unknown>, store: RouterStore,
+) => {
+  const names: { resumed?: string[]; paused?: string[] } = {};
+  const { issue } = (delivery.payload ?? {}) as { issue?: { number: number; pull_request?: unknown } };
+  // An event on a pull request isn't for an issue, and must not pause the job for all issues.
+  if (provider === "github" && (!issue || issue.pull_request)) return names;
+  for (const [id, job] of Object.entries(outpost.jobs ?? {})) {
+    // If both match, the job is paused.
+    for (const [key, selector] of [["resumed", job.resume], ["paused", job.pause]] as const) {
+      if (!selector || !listens(outpost, selector, provider, name, delivery)) continue;
+      if ((await channel.match(selector.match, delivery, [], "command"))?.result !== "allowed") continue;
+      if (!store.jobs) throw new Error("The hub has no job queue.");
+      const jobs = await store.jobs.pause(delivery.repo, {
+        paused: key === "paused", job: id, delivery: delivery.id, ...(provider === "github" && { issue: issue!.number }),
+      });
+      if (jobs) (names[key] ??= []).push(id);
+    }
+  }
+  return names;
 };
 
 /** Whether `trigger` listens on a channel of the delivery's connection and scope, for the delivery's event. `name` is the connection's name. */
@@ -1477,6 +1509,23 @@ const replay = async (request: Request, store: RouterStore, found: SignedIn) => 
   return json(200, result);
 };
 
+/** Pauses or resumes the jobs of an issue or a repo where the person has `jobs:pause`. */
+const switchRepoJobs = async (request: Request, paused: boolean, store: RouterStore, found: SignedIn) => {
+  const body = await readJson<JobsRequest>(request);
+  if (body instanceof Response) return body;
+  const { repo, issue } = body;
+  if (typeof repo !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(repo)) return json(400, { error: "the body needs repo, as owner/name" });
+  if (issue !== undefined && (!Number.isSafeInteger(issue) || issue < 1)) return json(400, { error: "issue must be an issue's number" });
+  const person = await permitted(store, found, "jobs:pause", repo);
+  if (person instanceof Response) return person;
+  if (!store.jobs) return json(501, { error: "the hub has no job queue" });
+  // Jobs that were paused before their outpost was removed can still be resumed, which ends them.
+  if (paused && !(await store.outpost(repo))) return json(404, { error: `The hub has no outpost for ${repo}.` });
+  const jobs = await store.jobs.pause(repo, { paused, ...(issue !== undefined && { issue }) });
+  console.log(JSON.stringify({ operator: person.login, repo, issue, state: paused ? "paused" : "resumed" }));
+  return json(200, { jobs: jobs ?? [] } satisfies JobsResult);
+};
+
 /**
  * The routes under `/admin/`. Signing in needs no session. The others need
  * an admin session, and check its person's roles. `containerRoutes` has the
@@ -1493,6 +1542,9 @@ const admin = async (request: Request, route: string, store: RouterStore) => {
   if (method === "GET" && route === "repos") return listRepos(store, found);
   if (method === "GET" && route === "deliveries") return listDeliveries(store, found);
   if (method === "POST" && route === "replay") return replay(request, store, found);
+  if (method === "POST" && (route === "jobs/pause" || route === "jobs/resume")) {
+    return switchRepoJobs(request, route === "jobs/pause", store, found);
+  }
   return json(404, { error: "not found" });
 };
 

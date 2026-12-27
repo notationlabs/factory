@@ -61,6 +61,11 @@ test("jobs require issue events and pull request writes even without any trigger
       container: "dev", secrets: [],
     },
   };
+  const pause = { channel: "issues", event: "issue_comment", match: { from: { kind: "team" } } };
+  const paused = { ...outpost, triggers: {}, policies: {}, jobs: { resource: { ...jobs.resource, match: { ...jobs.resource.match, from: {} }, pause } } };
+  assert.deepEqual(lackingApps(paused, { gh: { ...app, events: ["push", "issues"] } }), {
+    gh: { permissions: [["pull_requests", "write"], ["members", "read"]], events: ["issue_comment"] },
+  });
   const config = { ...outpost, jobs, triggers: {}, policies: {} };
   assert.deepEqual(lackingApps(config, { gh: { ...app, events: ["push"] } }), {
     gh: { permissions: [["pull_requests", "write"], ["members", "read"]], events: ["issues"] },

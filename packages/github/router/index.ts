@@ -81,6 +81,8 @@ export type GithubEvent = {
   /** The body before an edit. The same as `body` when an edit didn't change it. */
   before: string;
   labels: string[];
+  /** The label that the event added or removed. */
+  label?: string;
 };
 
 /** The data of an event that no selector reads. */
@@ -117,6 +119,7 @@ const parse = (event: string, payload: any): GithubEvent | undefined => {
     body,
     before: payload.changes?.body?.from ?? body,
     labels: (payload.issue?.labels ?? []).map((l: { name: string }) => l.name),
+    ...(payload.label?.name && { label: payload.label.name }),
   };
 };
 
@@ -190,6 +193,7 @@ const eventOf = (payload: Payload, kind: string) => {
     const label = payload.label?.name ? ` \`${payload.label.name}\`` : "";
     return `The ${kind} was labelled${label}${by}.`;
   }
+  if (action === "unlabeled") return `The label \`${payload.label?.name}\` was removed from the ${kind}${by}.`;
   return `The ${kind} was ${action}${by}.`;
 };
 
@@ -287,7 +291,10 @@ const newlyMentions = (event: GithubEvent, mention: string) =>
 
 const selects = (selector: Selector, event: GithubEvent, selectors: Selector[]) => {
   if (!selector.actions.includes(event.action)) return false;
-  if (selector.labels?.some((l) => !hasLabel(event.labels, l))) return false;
+  // GitHub leaves the removed label out of the issue's labels.
+  const removed = event.action === "unlabeled" && event.label ? [event.label] : [];
+  if (removed.length && selector.labels?.length && !hasLabel(selector.labels, removed[0]!)) return false;
+  if (selector.labels?.some((l) => !hasLabel([...event.labels, ...removed], l))) return false;
   if (selector.mention && !newlyMentions(event, selector.mention)) {
     // On an issue with the listen label, a new comment matches without the mention, unless it mentions another agent. Edits don't.
     const label = listenLabel(selector);
@@ -297,6 +304,16 @@ const selects = (selector: Selector, event: GithubEvent, selectors: Selector[]) 
   }
   return true;
 };
+
+/** Whether the event tells a job to pause or resume. A comment has to mention the selector's `mention` each time. */
+const commands = (selector: Selector, event: GithubEvent) =>
+  selects({ ...selector, listen: false }, event, []) &&
+  // Another label on an issue that has the selector's labels isn't a new command.
+  !(event.action === "labeled" && selector.labels?.length && !hasLabel(selector.labels, event.label ?? ""));
+
+/** Whether the issue has the labels that the selector waits for. */
+const isLabelled = ({ actions, labels, mention }: Selector, event: GithubEvent) =>
+  !mention && Boolean(labels?.length) && (actions.includes("labeled") || actions.includes("opened")) && labels!.every((l) => hasLabel(event.labels, l));
 
 /** Whether a user author set names the person, by account id or by login. Logins match without case. */
 const isUser = (set: AuthorSet, person: { login: string; id?: number }) =>
@@ -459,8 +476,16 @@ export const channel = (ctx: ChannelContext): Channel<GithubEvent> => {
       };
     },
 
-    async match(selector, delivery, selectors) {
+    async match(selector, delivery, selectors, purpose) {
       const s = selector as Selector;
+      if (purpose) {
+        const { data } = delivery;
+        if (!(purpose === "state" ? isLabelled(s, data) : commands(s, data))) return undefined;
+        // Someone else can edit a post, and the event has only the role of its author.
+        const { sender } = delivery.payload as Payload;
+        if (data.action === "edited" && sender.login !== data.author.login) return { result: "denied" };
+        return checkAuthor(s.from, data.actor ?? data.author, teamCheck(auth));
+      }
       return selects(s, delivery.data, selectors as Selector[])
         ? checkEvent(s.from, delivery.data, teamCheck(auth))
         : undefined;

@@ -37,7 +37,7 @@ const listen = v.optional(v.union([v.pipe(v.string(), v.minLength(1), v.maxLengt
 
 export const issueSelector = v.object({
   actions: v.optional(
-    v.array(v.picklist(["opened", "edited", "reopened", "labeled"])),
+    v.array(v.picklist(["opened", "edited", "reopened", "labeled", "unlabeled"])),
     ["opened"],
   ),
   mention: v.optional(v.string()),
@@ -70,9 +70,9 @@ type Issue = {
 type Repository = { full_name: string; default_branch: string };
 
 export type IssueEvent = {
-  action: "opened" | "edited" | "reopened" | "labeled";
+  action: "opened" | "edited" | "reopened" | "labeled" | "unlabeled";
   issue: Issue;
-  /** The label that was added, for a `labeled` event. */
+  /** The label that was added or removed, for a `labeled` or `unlabeled` event. */
   label?: { name: string };
   repository: Repository;
   sender: User;

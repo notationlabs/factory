@@ -1,5 +1,6 @@
 import type { BuildCheck, FactoryStatus, Operator } from "./channel.ts";
 import type { FailedDelivery } from "./deliveries.ts";
+import type { PausedJob } from "./jobs.ts";
 import { deriveKey, hmacHex, timingSafeEqual } from "./keys.ts";
 
 /** How long an admin session lasts. */
@@ -58,6 +59,10 @@ export type ReplayResult = {
   /** The deliveries that the inbox no longer has as failed, such as one that another operator replayed. */
   skipped: { connection: string; id: string }[];
 };
+
+/** `POST /admin/jobs/pause` and `POST /admin/jobs/resume`: the jobs of an issue, or of the whole repo without `issue`. */
+export type JobsRequest = { repo: string; issue?: number };
+export type JobsResult = { jobs: PausedJob[] };
 
 const sessionKey = (rootKey: string) => deriveKey(rootKey, "operator:session");
 

@@ -96,6 +96,7 @@ Each role has three fields:
 | `deliveries:replay` | `factory infra replay` |
 | `containers:ssh` | `factory container ssh` |
 | `sessions:resume` | `factory container resume` |
+| `jobs:pause` | `factory jobs pause` and `factory jobs resume` |
 
 `sessions:resume` grants a shell in effect. The agent's interactive interface runs commands in the container, with the container's credentials, so give `sessions:resume` only to people you would give `containers:ssh`.
 
@@ -166,7 +167,7 @@ const gh = github.Connection.get("gh").channel({ id: "issues" });
 
 | Selector method | Options |
 | :--- | :--- |
-| `gh.issue(opts)` | `actions?`: `"opened" \| "edited" \| "reopened" \| "labeled"`, defaults to `["opened"]` for triggers and `["opened", "labeled"]` for [jobs](../core/jobs.md). Other options are `mention?`, `listen?`, `labels?` and `from`. Jobs require labels and accept only `opened` and `labeled`. |
+| `gh.issue(opts)` | `actions?`: `"opened" \| "edited" \| "reopened" \| "labeled" \| "unlabeled"`, defaults to `["opened"]` for triggers and `["opened", "labeled"]` for [jobs](../core/jobs.md). Other options are `mention?`, `listen?`, `labels?` and `from`. Jobs require labels and accept only `opened` and `labeled` to start, and any action to pause or resume. `unlabeled` matches if the removed label is in `labels` and the issue still has the others. |
 | `gh.issueComment(opts)` | `actions?`: `"created" \| "edited"`, defaults to `["created"]`; `mention?`, `listen?`, `labels?`, `from` |
 
 On `"edited"` comment triggers with `mention`, only edits that newly add the mention match.

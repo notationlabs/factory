@@ -41,7 +41,8 @@ stateDiagram-v2
 | `GET /admin/repos` | Lists the last deploy and container builds of each repository where a role grants `deploys:read` |
 | `GET /admin/deliveries` | Lists the failed deliveries retained in the inbox, of the repositories where a role grants `deliveries:read` |
 | `POST /admin/replay` | Re-queues failed deliveries with fresh run IDs, of the repositories where a role grants `deliveries:replay` |
-| `GET /admin/serves` | Answers whether the hub has an outpost for a repository. It answers no unless a role lets the signed-in person use `containers:ssh` or `sessions:resume` on the repository |
+| `POST /admin/jobs/pause`, `POST /admin/jobs/resume` | Pauses and resumes the jobs of an issue or a repository, where a role grants `jobs:pause` |
+| `GET /admin/serves` | Answers whether the hub has an outpost for a repository. It answers no unless a role lets the signed-in person use `containers:ssh`, `sessions:resume` or `jobs:pause` on the repository |
 | `GET /admin/instances`, `POST /admin/shell`, `POST /admin/release` | Lists container instances, and opens and ends shells in them, where a role grants `containers:ssh`. See [Container Access](./container-access.md) |
 | `GET /admin/sessions`, `GET /admin/sessions/<id>`, `POST /admin/sessions/<id>/resume`, `POST /admin/sessions/<id>/release` | Lists, resolves, resumes and releases sessions, where a role grants `sessions:resume`. A session that the person may not resume answers 404, as an unknown one does |
 | `GET /s/<id>` | A page that says how to resume the session. It doesn't look the session up |
@@ -63,6 +64,23 @@ A [job](../core/jobs.md) is a workflow that the outpost's config defines. The hu
 For a matching job, the router asks the deployer for a snapshot. The snapshot has a program with the repository's `.factory/` code and the SDK, and the outpost config that the same files evaluate to. The router saves the issue, the agents' settings, the container's file mappings and the program in the repository's `JobQueue` Durable Object before answering the webhook. Jobs with the same program share its record, and the last one deletes it.
 
 The queue records each delivery ID, including deliveries it ignores while the issue is active. It accepts a fresh label event for the same issue and job after the job ended, unless it merged a pull request.
+
+### Pauses
+
+The queue keeps each pause under its own key, and not on the jobs, so a pause also covers jobs that are queued later:
+
+| Key | Set by |
+| :--- | :--- |
+| `paused/repo/*` | `factory jobs pause` |
+| `paused/repo/<job>` | An event without an issue |
+| `paused/issue/<number>/*` | `factory jobs pause --issue` |
+| `paused/issue/<number>/<job>` | An event on the issue, or an issue that had the pause label when its job was queued |
+
+A job is paused while any of its four keys exists. The next alarm marks the job with the time of the pause. If the job hasn't started any work, the alarm also deletes its steps and attempts, which releases its locks. The queue refuses a claim from a runner whose attempt it deleted.
+
+The alarm reads the keys again just before each step, and before it hands a run to the container. A step that has passed this check finishes. For a paused job, the alarm only saves what runners report. If no job has anything else to do, the queue sets no alarm.
+
+On resume, each open step gets the paused time added to its time limit. A job without work gets a new snapshot from the deployer.
 
 ### Replay
 

@@ -115,6 +115,25 @@ test("a pause that arrives while a run's tokens are minted stops its dispatch", 
   assert.match(queue.outcome(1)!, /finished/);
 });
 
+test("a pause that arrives after the alarm read the job stops the step that the alarm was about to do", async (t) => {
+  for (const kind of ["publish", "merge"]) await t.test(kind, async (t) => {
+    const { queue, kinds, finishAll } = start(t, ship);
+    await queue.enqueue(1);
+    queue.onOutpost = async () => {
+      const step = queue.job(1)?.steps.at(-1);
+      if (step?.kind === kind && step.outcome === undefined && !queue.storage.has("paused/repo/*")) await queue.pause();
+    };
+    await finishAll();
+    assert.ok(queue.storage.has("paused/repo/*"));
+    assert.ok(!(kinds() as string[]).includes(kind));
+    queue.onOutpost = () => {};
+    await queue.resume();
+    await finishAll();
+    assert.equal(kinds().filter((each) => each === kind).length, 1);
+    assert.match(queue.outcome(1)!, /finished/);
+  });
+});
+
 test("a runner that is lost during a pause is replaced after it", async (t) => {
   const { queue, hub, last, finishAll, wait } = start(t, ship);
   await queue.enqueue(1);

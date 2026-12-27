@@ -144,10 +144,60 @@ Open an issue with the job's label, or add the label later. Factory checks the i
 
 If a job stops, fix the cause and apply the label again. This starts a new job with the issue's current text, and a new branch. The job's earlier pull request stays as it is. Factory ignores the label while the job is queued or running on the issue, and after it merged a pull request for it.
 
-A job keeps the config that it was queued with. The hub saves the workflow, the files that it imports, the agents' settings and the version of Factory's SDK, so a deploy doesn't change a running job. Two things come from elsewhere:
+A job keeps the config that it was queued with. The hub saves the workflow, the files that it imports, the agents' settings and the version of Factory's SDK, so a deploy doesn't change a running job. A job that you [pause](#pause-and-resume-jobs) before it does any work is the exception. Two things come from elsewhere:
 
 - The agents' prompts and startup files come from the commit that the step's checkout is based on.
 - If you remove the job, its container, or a runtime or secret that it uses, its running jobs stop.
+
+## Pause and resume jobs
+
+You can pause the job of an issue, or all jobs of a repository, and resume them later. For example, pause the queue while you change your reviewer's prompt.
+
+```bash [Terminal]
+factory jobs pause --repo acme/api --issue 277
+factory jobs resume --repo acme/api --issue 277
+```
+
+Without `--issue`, the commands apply to the whole repository. They need a role on the hub that grants [`jobs:pause`](../reference/github.md#hub-classes-access).
+
+While a job is paused:
+
+- An agent or command that is already running finishes, and the hub saves its result. A merge or another step that has already begun finishes too.
+- No other step starts.
+- Time limits stop, such as the two hours for `checks`.
+- New issues with the job's label join the queue and wait.
+
+A job that has done some work continues from its last step, with the config that it was queued with. A job that hasn't started any work takes the outpost's current config when you resume it. Reading the default branch and getting a lock don't count as work.
+
+### Pause a job from GitHub
+
+Give the job selectors for the events that pause and resume it. Here, the label `paused` pauses the job of an issue, and removing the label resumes it:
+
+```ts
+const maintainer = github.user("alice");
+
+new Job("feature", {
+  // …
+  pause: issues.issue({ actions: ["labeled"], labels: ["paused"], from: maintainer }),
+  resume: issues.issue({ actions: ["unlabeled"], labels: ["paused"], from: maintainer }),
+});
+```
+
+An issue that you open with both labels starts paused. To use comments, pass `issues.issueComment({ mention: "/pause", from: maintainer })`. Only the person who adds the label or writes the comment has to match `from`, and not the author of the issue.
+
+An event on an issue applies to this job on that issue. Factory ignores events on pull requests. An event without an issue, such as a message in a chat channel, applies to this job on all issues of the repository.
+
+### Combine pauses
+
+The pause of an issue and the pause of its repository are independent. If both are paused, the job continues when you have resumed both.
+
+`factory jobs resume` also ends the pauses that events made, for the issue or the repository that you name. An event only ends a pause that an event made, so removing a label doesn't resume what you paused with the CLI.
+
+### Paused jobs and locks
+
+A paused job that has done some work keeps the locks that it has, because its workflow relies on them. Other jobs that need the lock wait until you resume it. The [included workflow](#use-the-included-workflow) has a lock from its first step to its last. With the default `maxParallel` of 1, pausing a job that has started also holds up every other job with that workflow. `factory jobs pause` prints the locks that each job keeps.
+
+A paused job that waits for a lock lets the jobs behind it go first, and gets its place back when you resume it.
 
 ## Take turns
 

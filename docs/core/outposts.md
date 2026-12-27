@@ -141,7 +141,7 @@ Before the hub stores a new config, it checks the config against the hub and Git
 
 | Check | Outcome |
 | :--- | :--- |
-| A trigger's connection isn't one of the hub's | Warning, since the trigger can never run |
+| A trigger's connection isn't one of the hub's | Warning, since the trigger can never run. The same applies to a job's `pause` and `resume` |
 | A trigger's channel is scoped to another repository | Warning, since an outpost only gets its own repository's events |
 | A policy that a container lists can't get a token | The deploy fails |
 | A policy's `provider` isn't one of the hub's token providers, or doesn't allow the repository | The deploy fails |

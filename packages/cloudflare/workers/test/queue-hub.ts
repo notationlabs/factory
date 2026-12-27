@@ -31,6 +31,8 @@ export class QueueHub {
   /** Called at the start of each remote call that has an effect. */
   onEffect: (effect: JobAction | Run) => void | Promise<void> = () => {};
   onToken: () => void | Promise<void> = () => {};
+  /** Called when the alarm reads the outpost, just before the steps of a job. */
+  onOutpost: () => void | Promise<void> = () => {};
   snapshot?: () => Promise<unknown>;
   /** The JobQueue class to use, such as that of an older version. */
   Queue: new (...args: any[]) => any = JobQueue;
@@ -79,7 +81,11 @@ export class QueueHub {
     const channel = store.channel("gh")!;
     const { onEffect, onToken, snapshot } = this;
     return new this.Queue({ storage }, {
-      FACTORY_KV: { get: async (key: string) => key === "config" ? store.config : key === outpostKey("acme/api") ? this.hub.outpost : null },
+      FACTORY_KV: { get: async (key: string) => {
+        if (key === "config") return store.config;
+        await this.onOutpost();
+        return key === outpostKey("acme/api") ? this.hub.outpost : null;
+      } },
       FACTORY_ROOT_KEY: { get: async () => "root" },
       FACTORY_DEPLOYER: {
         ...store.deployer,

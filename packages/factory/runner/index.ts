@@ -132,7 +132,7 @@ const ACCOUNT_WAIT_MS = 2 * 60 * 60 * 1000;
 
 /**
  * How long the runner waits for an agent's CLI output to close after the CLI
- * writes its final result, before it stops the CLI. A process that the agent
+ * has finished its work, before it stops the CLI. A process that the agent
  * started, such as a dev server, can keep the output open.
  */
 const RESULT_GRACE_MS = Number(process.env.FACTORY_RESULT_GRACE_MS ?? 30 * 1000);
@@ -1219,7 +1219,7 @@ const openCredential = async (
  * session id the CLI reported either way. `progress` gets each message the
  * agent writes while it runs, if the runtime reads them, and `onSession` the
  * session's id. Once `signal` aborts, the runner stops the CLI. It also stops
- * the CLI `RESULT_GRACE_MS` after the CLI writes its final result, and a
+ * the CLI `RESULT_GRACE_MS` after the CLI has finished its work, and a
  * result that isn't an error is the reply whatever the CLI's exit code.
  * `env` is added to the CLI's environment. With `compact`, the CLI compacts
  * the session instead of answering `prompt`, and the text says what that did.
@@ -1258,6 +1258,7 @@ const runAgent = async (
   const timeout = run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
   const finished = new AbortController();
   let grace: ReturnType<typeof setTimeout> | undefined;
+  const isFinished = adapter.finished?.() ?? ((line: string) => grace !== undefined || call.parse(line) !== undefined);
   const result = await exec(command, commandArgs, {
     cwd,
     env: {
@@ -1274,7 +1275,10 @@ const runAgent = async (
     ...(call.respond && { respond: (line) => call.respond!(line) }),
     signal: AbortSignal.any([signal, finished.signal]),
     onLine: (line) => {
-      if (!grace && call.parse(line)) {
+      if (!isFinished(line)) {
+        clearTimeout(grace);
+        grace = undefined;
+      } else if (!grace) {
         grace = setTimeout(() => {
           log({ run: run.id, state: "stopping agent", reason: `${adapter.name} didn't exit after its result.` });
           finished.abort();

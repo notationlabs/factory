@@ -39,7 +39,7 @@ const SHOWN = `shown() { until grep -qF "$1" "${calls}.shown" 2>/dev/null; do sl
 // working directory, and writes stream-json. It fails, edits the worktree,
 // exits with no result after it reports its session, runs until it's stopped the first time,
 // waits for the runner to refresh its tokens, hangs, writes messages
-// before its result, has the fake earlyoom stop it, keeps running after its result, stalls after it edits the worktree and reports its
+// before its result, has the fake earlyoom stop it, keeps running after its result, works in the background after a result, stalls after it edits the worktree and reports its
 // session the first time, or writes to or empties /tmp, when the prompt says so.
 const FAKE_CLAUDE = `#!/bin/sh
 ${SHOWN}prompt="$(cat)"
@@ -148,6 +148,21 @@ END
     echo $! > linger.pid
     echo "{\\"type\\":\\"result\\",\\"result\\":\\"lingered\\",\\"session_id\\":\\"$session\\"}"
     wait ;;
+  *"work in the background"*)
+    tasks() { echo '{"type":"system","subtype":"background_tasks_changed","tasks":['"$1"']}'; }
+    turn() { echo "{\\"type\\":\\"result\\",\\"result\\":\\"$1\\",\\"session_id\\":\\"$session\\"}"; }
+    tasks '{"task_id":"b1"}'
+    turn "Waiting for the tests."
+    sleep 0.8
+    tasks
+    echo '{"type":"system","subtype":"init","session_id":"'"$session"'"}'
+    sleep 0.8
+    turn "The tests pass."
+    echo '{"type":"system","subtype":"init","session_id":"'"$session"'"}'
+    turn ""
+    # A process that keeps the output open.
+    sleep 30 &
+    exit 0 ;;
   *"use tmp"*)
     mkdir -p "${tmp}/work"
     echo scratch > "${tmp}/work/notes.txt" ;;
@@ -1700,6 +1715,12 @@ test("a CLI that keeps running after its result is stopped, and its result is th
   assert.equal((await nextReply()).text, "lingered");
   const child = Number(readFileSync(join(data, "worktrees", "acme-api", "issue-65", "linger.pid"), "utf8"));
   await until(() => !alive(child));
+});
+
+test("a CLI that works in the background after a result isn't stopped until it finishes, and its last message is the reply", async () => {
+  const id = "github:acme/api#67";
+  await post(run({ id, message: say(id, "work in the background") }, { worktree: { branch: "issue-67" } }));
+  assert.equal((await nextReply()).text, "The tests pass.");
 });
 
 test("stopping a run's agent stops the processes that the agent started too", async () => {

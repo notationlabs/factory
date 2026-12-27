@@ -59,6 +59,8 @@ type StreamEvent = {
   compact_result?: string;
   compact_error?: string;
   compact_metadata?: { pre_tokens?: number; post_tokens?: number };
+  /** The background work that's running, in a background_tasks_changed event. */
+  tasks?: unknown[];
   message?: {
     content?: { type: string; text?: string; name?: string; input?: unknown }[];
     usage?: Usage;
@@ -85,11 +87,13 @@ const count = (value: unknown) => (typeof value === "number" && Number.isFinite(
 
 /**
  * The run's stats from Claude Code's output. The init event has the CLI's
- * version, and the model whose context window counts. The result has the turns, the cost and each model's
- * context window. The context in use is the last request's input and
+ * version, and the model whose context window counts. The last result has the
+ * cost so far and each model's context window. Each result has the turns
+ * since the one before it. The context in use is the last request's input and
  * output, from the main session's last assistant message.
  */
-const stats = (events: StreamEvent[], result: StreamEvent): RunStats => {
+const stats = (events: StreamEvent[], results: StreamEvent[]): RunStats => {
+  const result = results.at(-1)!;
   const init = events.find((e) => e.type === "system" && e.subtype === "init");
   const last = events.filter((e) => e.type === "assistant" && !e.parent_tool_use_id && e.message?.usage).at(-1)?.message?.usage;
   const usage = result.modelUsage ?? {};
@@ -97,7 +101,9 @@ const stats = (events: StreamEvent[], result: StreamEvent): RunStats => {
   const used = last
     ? (last.input_tokens ?? 0) + (last.cache_creation_input_tokens ?? 0) + (last.cache_read_input_tokens ?? 0) + (last.output_tokens ?? 0)
     : undefined;
-  const turns = count(result.num_turns);
+  const turns = results.some((e) => count(e.num_turns) !== undefined)
+    ? results.reduce((sum, e) => sum + (count(e.num_turns) ?? 0), 0)
+    : undefined;
   const cost = count(result.total_cost_usd);
   return {
     ...(init?.claude_code_version && { version: init.claude_code_version }),
@@ -135,6 +141,12 @@ const parseCompaction = (stdout: string): RuntimeOutput | undefined => {
   };
 };
 
+/**
+ * Claude Code gives the agent another turn when its background work ends, and
+ * writes a result for each turn. The runner posts only one of them.
+ */
+const BACKGROUND_PROMPT = `When background work that you started ends, you get another turn. Your reply is then the message that ends that turn, and it replaces the one before it. If the work doesn't change your answer, such as when a dev server stops, repeat your whole previous reply exactly.`;
+
 /** How the runner runs Claude Code. Containers import it with no packages, so it imports only Node's. */
 const claude: RuntimeRunner = {
   command: "claude",
@@ -159,7 +171,7 @@ const claude: RuntimeRunner = {
     if (typeof agent.effort === "string") args.push("--effort", agent.effort);
     // A resumed session otherwise reuses the system prompt recorded on its
     // first request, so it never sees a changed runner or agent prompt.
-    args.push("--system-prompt-snapshot", "off", "--append-system-prompt", systemPrompt);
+    args.push("--system-prompt-snapshot", "off", "--append-system-prompt", `${systemPrompt}\n\n${BACKGROUND_PROMPT}`);
     args.push("--settings", JSON.stringify(settingsOf(agent)));
     return args;
   },
@@ -183,14 +195,27 @@ const claude: RuntimeRunner = {
     return { argv };
   },
   parse: (stdout) => {
-    const lines = stdout.split("\n");
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const event = parseLine(lines[i]!);
-      if (event?.type !== "result") continue;
-      const events = lines.slice(0, i).flatMap((line) => parseLine(line) ?? []);
-      return { result: event.result, isError: event.is_error, sessionId: event.session_id, stats: stats(events, event) };
-    }
-    return undefined;
+    const events = stdout.split("\n").flatMap((line) => parseLine(line) ?? []);
+    const results = events.filter((e) => e.type === "result");
+    const last = results.at(-1);
+    if (!last) return undefined;
+    // The turn after some background work ends can have no text, and its
+    // result is then empty. The reply is the last one that the agent wrote.
+    const reply = last.is_error ? last : (results.filter((e) => e.result?.trim()).at(-1) ?? last);
+    return { result: reply.result, isError: reply.is_error, sessionId: last.session_id, stats: stats(events, results) };
+  },
+  // Claude Code writes a turn's result while the turn's background commands
+  // still run, and starts another turn, with an init event, once they end.
+  finished: () => {
+    let answered = false;
+    let working = false;
+    return (line) => {
+      const event = parseLine(line);
+      if (event?.type === "result") answered = true;
+      if (event?.type === "system" && event.subtype === "init") answered = false;
+      if (event?.type === "system" && event.subtype === "background_tasks_changed") working = !!event.tasks?.length;
+      return answered && !working;
+    };
   },
   // A message with a parent tool use is a subagent's, which the conversation
   // doesn't see. The conversation sees that the agent is thinking, but not
@@ -216,7 +241,13 @@ const claude: RuntimeRunner = {
       block.type === "tool_use" && block.name ? [{ name: block.name, input: block.input }] : [],
     );
   },
-  env: { DISABLE_AUTOUPDATER: "1", ...envFile() },
+  env: {
+    DISABLE_AUTOUPDATER: "1",
+    // Claude Code otherwise stops background subagents 10 minutes after the
+    // agent's last turn. The run's own time limit still applies.
+    CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS ?? "0",
+    ...envFile(),
+  },
 };
 
 export default claude;

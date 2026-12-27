@@ -1,5 +1,11 @@
 # @notation/factory-cli
 
+## 0.17.0
+
+### Patch Changes
+
+- @notation/factory-github@0.17.0
+
 ## 0.16.0
 
 ### Minor Changes

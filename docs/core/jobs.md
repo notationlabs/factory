@@ -60,10 +60,12 @@ new Job("feature", {
 
 1. The hub starts jobs in the order of their issues, up to the limit. Jobs that are being reviewed or waiting for their turn count towards it. Each builder starts from the default branch as it is at that moment.
 2. When a builder finishes, the hub opens the pull request. The job then waits for its turn.
-3. If the default branch moved while the job was building or waiting, its builder integrates the new base first.
+3. If the default branch moved while the job was building or waiting, Factory updates the pull request first. It starts the builder agent again in a checkout with the new default branch merged in. The agent resolves any conflicts and commits, and Factory publishes the result.
 4. The job is reviewed, tested, repaired if necessary, and merged. The next job's turn starts when this one merges or stops.
 
-This saves time when the builds take longer than the reviews. If the issues change the same files, the builders spend more time on integration.
+Factory does all of this for you. Your workflow and prompts don't need a step for it.
+
+This saves time when the builds take longer than the reviews. If the issues change the same files, the builders spend more time on resolving conflicts.
 
 The limit applies to all jobs in the repository. If they set different limits, the hub uses the lowest limit among the running jobs and the next one. A job without `maxParallel` never builds alongside another. Changes to `maxParallel` also apply to jobs that are already queued.
 

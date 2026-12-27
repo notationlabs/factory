@@ -62,7 +62,7 @@ new Trigger(id, {
 
 ### `Job`
 
-Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, container, workflow, requiredChecks })`.
+Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, container, workflow, requiredChecks, maxParallel })`.
 
 | Option | Details |
 | --- | --- |
@@ -70,6 +70,7 @@ Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, containe
 | `container` | Container with the runtimes for the job's agents. |
 | `workflow` | Callback that declares nodes and returns the sign-off node. |
 | `requiredChecks` | Optional list of GitHub Actions check names. |
+| `maxParallel` | How many issues can be in progress at the same time, from 1 to 10. They [build in parallel](../core/jobs.md#build-several-issues-at-once), but are reviewed and merged one at a time. Defaults to 1. |
 
 Use `node(id, { agent, secrets? })` for the builder. Declare subsequent agents with `node(id, dependencies, { agent, secrets?, check? })`. The dependencies are references returned by earlier calls to `node`. The optional `check` command prints a JSON array of test results. The optional `secrets` array lists required environment variable names.
 

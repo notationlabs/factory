@@ -3,7 +3,7 @@
   "main": "evaluate-host.ts",
   "compatibility_date": "2026-10-12",
   "compatibility_flags": ["nodejs_compat"],
-  "durable_objects": { "bindings": [{ "name": "JOBS", "class_name": "TestJobs" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TestJobs"] }],
+  "durable_objects": { "bindings": [{ "name": "JOBS", "class_name": "TestJobs" }, { "name": "UPGRADED", "class_name": "UpgradedJobs" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TestJobs", "UpgradedJobs"] }],
   "worker_loaders": [{ "binding": "LOADER" }]
 }

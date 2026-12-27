@@ -49,6 +49,12 @@ test("a job declared with nodes, as before 0.15, has its nodes' secrets and stil
     },
   }));
   assert.deepEqual(jobs!.resource.secrets, ["TOKEN", "OTHER"]);
+  // A hub from version 0.14 still reads these while it's being upgraded.
+  assert.deepEqual(jobs!.resource.requiredChecks, ["ci"]);
+  assert.deepEqual(jobs!.resource.nodes, [
+    { id: "build", agent: "coder", needs: [], secrets: ["TOKEN"] },
+    { id: "review", agent: "coder", needs: ["build"], secrets: ["TOKEN", "OTHER"], check: "test.sh" },
+  ]);
   await assert.rejects(collect((_, agent) => ({ workflow: (node) => node("review", [node("build", { agent })], { agent }) })), /needs runtime codex/);
   await assert.rejects(collect((agent) => ({ workflow: (node) => node("root", { agent }) })), /sign-off/);
 });

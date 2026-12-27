@@ -1,5 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { deploy, evaluateOutpost, jobSnapshot, type Program, replayJob, worktree } from "@notation/factory/deployer";
+import { deploy, evaluateOutpost, jobSnapshot, type Program, replayJob, savedJobProgram, worktree } from "@notation/factory/deployer";
 import type { ReleaseRequest, ShellRequest } from "@notation/factory";
 import { type OutpostConfig, outpostKey, type Run, type SourceFiles } from "@notation/factory/router";
 import { type CredentialRequest, type CredentialResult, containerCredentials, updateCredential } from "./credentials.ts";
@@ -78,6 +78,10 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
 
   jobSnapshot(repo: string) {
     return jobSnapshot(repo, this.#context());
+  }
+
+  async savedJobProgram(...workflow: Parameters<typeof savedJobProgram>) {
+    return savedJobProgram(...workflow);
   }
 
   replay(program: Program, input: Parameters<typeof replayJob>[1]) {

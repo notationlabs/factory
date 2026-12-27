@@ -188,3 +188,12 @@ export const handoffRun = async (
   const result = await response.text();
   if (!response.ok) throw new Error(`The runner refused the run with status ${response.status}: ${result}`);
 };
+
+/**
+ * Whether a queue from before version 0.15 made the job's run. While the hub is upgraded, its job queue can keep running
+ * the old code for some minutes.
+ */
+export const isOldJobRun = (run: Run) => Boolean(run.job && "node" in run.job);
+
+/** Whether the Worker can't take the run yet. An old job queue tries again until it's replaced. */
+export const mustWait = (run: Run, runtimes: string[]) => !runtimes.includes(run.agent.runtime) || isOldJobRun(run);

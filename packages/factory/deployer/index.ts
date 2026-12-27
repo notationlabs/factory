@@ -3,6 +3,7 @@ import type { OutpostConfig } from "../contracts/outpost.ts";
 import type { JobProgress, JobReplay } from "../lib/job-protocol.ts";
 import type { FactoryStatus, SourceFiles } from "../router/channel.ts";
 import { FACTORY_DIR } from "../router/handle.ts";
+import type { SavedNode } from "../workflows/reviewed-pull-request.ts";
 import sdk from "./sdk.gen.ts";
 import { SDK_COLLECT, SDK_DIR, SDK_PACKAGES } from "./sdk.ts";
 
@@ -136,6 +137,18 @@ export const jobProgram = (files: Record<string, string>): Program => {
   ].join("\n");
   return { main: MAIN, modules };
 };
+
+/** The program that continues a job from version 0.14, which saved the nodes of its workflow and not its code. */
+export const savedJobProgram = (nodes: SavedNode[], requiredChecks: string[]): Program => ({
+  main: MAIN,
+  modules: {
+    ...Object.fromEntries(Object.entries(sdk).map(([file, code]) => [`${SDK_DIR}/${file}`, code])),
+    [MAIN]: [
+      `import { collectNodes } from "./${SDK_DIR}/${SDK_COLLECT}.js";`,
+      `export default (input) => collectNodes(${JSON.stringify(nodes)}, ${JSON.stringify(requiredChecks)}, input);`,
+    ].join("\n"),
+  },
+});
 
 /** Everything of a repo's outpost that a job keeps while it runs. */
 export type JobSnapshot = { program: Program; outpost: OutpostConfig };

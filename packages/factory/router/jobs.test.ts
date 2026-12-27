@@ -172,6 +172,44 @@ test("an image build longer than the heartbeat deadline keeps the same attempt",
   assert.match(hub.outcome()!, /merged/);
 });
 
+test("a run waits for the Worker that the deploy after the hub's upgrade makes, whatever became of the build before it", async () => {
+  const failure = (hub: JobHub, ms: number) => ({ state: "failure" as const, ref: "main", url: "https://build", at: new Date(hub.now + ms).toISOString() });
+  const hub = await run(ship, (hub) => {
+    hub.result = "outdated";
+    hub.build = failure(hub, -1000);
+  });
+  hub.now += 60_000;
+  await hub.settle();
+  assert.equal(hub.outcome(), undefined);
+  hub.result = "queued";
+  hub.now += 60_000;
+  await hub.settle();
+  assert.match(hub.outcome()!, /merged/);
+
+  const failed = await run(ship, (hub) => { hub.result = "outdated"; });
+  failed.build = failure(failed, 1000);
+  failed.now += 60_000;
+  await failed.settle();
+  assert.match(failed.outcome()!, /The build for dev failed\. https:\/\/build/);
+
+  const never = await run(ship, (hub) => { hub.result = "outdated"; });
+  never.now += 3 * 60 * 60_000;
+  await never.settle();
+  assert.match(never.outcome()!, /older version of Factory\. Deploy the outpost again/);
+});
+
+test("a command runs in the container as it is now, and an agent whose runtime was removed stops the job", async () => {
+  const hub = await run(ship, (hub) => {
+    const { work } = hub;
+    hub.work = (run) => {
+      hub.outpost.containers.dev.runtimes = ["codex"];
+      return work(run);
+    };
+  });
+  assert.equal(hub.runs.find(({ job }) => job!.command)!.agent.runtime, "codex");
+  assert.match(hub.outcome()!, /The container dev doesn't list the runtime claude, which reviewer needs/);
+});
+
 test("a hub step that fails is tried again, then becomes the workflow's error", async () => {
   let failures = 2;
   const hub = await run(ship, (hub) => {

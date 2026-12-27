@@ -1784,10 +1784,10 @@ const JOB_STDERR = 16_000;
 /** Runs a job's command, which gets the secrets that it asked for and no other credentials. */
 const jobCommand = async (run: Run, cwd: string, trusted: string, signal: AbortSignal): Promise<JobCommandResult> => {
   const { command, secrets, base } = run.job!;
-  const env = Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG", "CI", ...secrets].map((key) => [key, process.env[key]]));
+  const pick = (names: string[]) => Object.fromEntries(names.flatMap((name) => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
   const result = await exec("sh", ["-c", command!.script], {
     cwd, timeout: run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS, signal,
-    env: { ...command!.env, ...env, FACTORY_BASE_SHA: base.sha, FACTORY_BASE_DIR: trusted },
+    env: { ...pick(["PATH", "HOME", "TMPDIR", "LANG", "CI"]), ...command!.env, ...pick(secrets), FACTORY_BASE_SHA: base.sha, FACTORY_BASE_DIR: trusted },
   });
   return {
     code: result.timedOut ? null : result.code,
@@ -2366,6 +2366,8 @@ const server = createServer(async (request, response) => {
       }
       if (run.job) {
         if (!run.reply.heartbeat) return send(response, 400, { error: "Job has no claim endpoint" });
+        // A hub before version 0.15 sent the run. Its successor sends it again, if the runner doesn't claim it.
+        if ("node" in run.job) return send(response, 400, { error: "The run is from an older hub" });
         const claim = await postHeartbeat(run, undefined, "claim");
         if (claim === "retry") return send(response, 503, { error: "Cannot claim job" });
         if (claim === "lost") return send(response, 202, { ignored: run.id });

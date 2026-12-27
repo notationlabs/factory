@@ -89,11 +89,19 @@ A step's value in the workflow has the step's number. Later steps refer to a val
 
 A job's program doesn't change while it runs, but the hub can. The messages in `packages/factory/lib/job-protocol.ts` must stay compatible with the programs of running jobs.
 
+### Jobs from version 0.14
+
+Version 0.14 saved how far a job was in a process that the hub knew, and not a workflow. When the alarm reads such a job, `upgradeJob` in `packages/factory/router/saved-jobs.ts` turns it into a job that runs `reviewedPullRequest` with the same nodes.
+
+The workflow starts from its beginning, and the hub answers its first steps from the old record, such as the pull request that the job opened and the reviews that it got. A run that is still working at the upgrade belongs to the step that asks for the same work. The job continues with new steps where the old record ends.
+
+Cloudflare doesn't replace all of the hub's code at the same moment. For some minutes, the new router can call a `JobQueue` object that still runs version 0.14, or the reverse. So the router gives the queue the program in the job's own record, together with the nodes of a job that is declared with them, and the alarm can read each of these records. The outpost's config also keeps the nodes, because the old queue reads them.
+
 ### Attempts
 
 An agent or command step has an attempt ID, which the queue saves before dispatch. The runner claims the ID through `/heartbeat` before starting. The queue accepts a single claim. Heartbeats and final reports go into separate records so that an alarm waiting for a remote call cannot overwrite them. Job replies to `/relay` update the queue without posting progress to the issue. A lost attempt gets a new ID, up to three times.
 
-The deployer posts these runs to the outpost Worker's `/jobs` path. A Worker from before version 0.15 doesn't have it, so the hub waits until the deploy after its own upgrade has replaced the Worker.
+The deployer posts these runs to the outpost Worker's `/jobs` path. A Worker from before version 0.15 doesn't have it, so the hub waits for up to three hours until the deploy after its own upgrade has replaced the Worker. The result of an earlier build doesn't end the wait, since the old Worker worked in spite of it.
 
 ### Alarm and locks
 

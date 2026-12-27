@@ -208,3 +208,48 @@ test("the queue persists a large job across alarms and removes all its parts", a
   }
   assert.fail("The queue failed to finish the large job.");
 });
+
+test("the queue continues jobs that version 0.14.1 saved, in their order", async () => {
+  const url = `http://deployer/upgraded/${crypto.randomUUID()}`;
+  const nodes = [
+    { id: "build", agent: "builder", needs: [], secrets: [] },
+    { id: "test", agent: "tester", needs: ["build"], secrets: ["TOKEN"], check: "run-tests" },
+    { id: "sign", agent: "lead", needs: ["test"], secrets: [] },
+  ];
+  const workflow = { channel: "issues", event: "issues", match: { labels: ["build"], from: {}, actions: ["opened"] }, container: "dev", nodes, requiredChecks: ["ci"] };
+  const agents = Object.fromEntries(["builder", "tester", "lead"].map((id) => [id, { runtime: "claude" }]));
+  const queued = (number: number) => ({
+    repo: "acme/api", connection: "github/gh", origin: "https://router", name: "change", action: "opened", delivery: `d${number}`,
+    issue: { number, title: "Test", body: "" }, agents, workflow, container: { files: {} }, branch: `factory/job-${number}`,
+    attempts: {}, results: {}, repairs: 0, baseUpdates: 0, errors: 0,
+  });
+  const running = {
+    ...queued(1), base: { branch: "main", sha: "base-0" }, candidate: { head: "head-1", pull: 101, base: "base-0" },
+    results: { build: { verdict: "approved", summary: "Built." } },
+    attempts: { test: { id: "old-run", since: Date.now(), sent: true, retries: 0 } },
+  };
+  const end = { kind: "finish", text: "", report: { commit: "head-1", job: { verdict: "approved", summary: "Tested.", tests: [{ name: "live", status: "passed" }] } } };
+  const program = "export default () => ({ steps: [], end: { text: 'Kept.' } });";
+  const response = await worker.fetch(url, { method: "POST", body: JSON.stringify({
+    // The fourth record has a program and no nodes, as the old queue saves a job of the new router. The fifth one is broken.
+    jobs: [running, queued(2), queued(3), { ...queued(4), workflow: undefined, container: { id: "dev" }, secrets: [], program: { main: "main.js", modules: { "main.js": program } } }, { ...queued(5), workflow: undefined }], watches: [["old-run", { at: Date.now(), claimed: true, end }]],
+    outpost: { channels: {}, policies: {}, triggers: {}, agents, containers: { dev: { runtimes: ["claude"], files: {} } }, jobs: { change: workflow } },
+  }) });
+  assert.equal(response.status, 200, await response.clone().text());
+  const deadline = Date.now() + 60_000;
+  let state: any;
+  do {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    state = await (await worker.fetch(url)).json();
+  } while (Date.now() < deadline && state.keys.some((key: string) => key.startsWith("pending/")));
+  const all = ["build", "test check", "test", "sign"];
+  assert.deepEqual(state.runs, ["sign", ...all, ...all]);
+  assert.deepEqual(state.log.filter(({ kind }: any) => kind === "publish").map(({ issue, base }: any) => [issue.number, base.sha]), [[2, "head-1"], [3, "head-2"]]);
+  assert.deepEqual(state.log.filter(({ kind }: any) => kind === "merge").map(({ candidate }: any) => candidate.head), ["head-1", "head-2", "head-3"]);
+  assert.deepEqual(state.log.filter(({ issue, kind }: any) => kind === "notice" && issue < 100).map(({ issue, marker }: any) => [issue, marker]).sort(),
+    [1, 2, 3, 4, 5].map((number) => [number, `factory/job-${number}`]));
+  const texts = Object.fromEntries(state.log.filter(({ issue }: any) => issue < 100).map(({ issue, text }: any) => [issue, text]));
+  assert.match(texts[4], /Kept/);
+  assert.match(texts[5], /Add its label again/);
+  assert.deepEqual(state.keys.filter((key: string) => /^(part|program|program-use|watch|pending)\//.test(key)), []);
+});

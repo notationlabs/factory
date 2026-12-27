@@ -1,4 +1,4 @@
-import type { JobSnapshot, Program } from "../deployer/index.ts";
+import type { JobSnapshot, Program, savedJobProgram } from "../deployer/index.ts";
 import type { JobProgress, JobReplay } from "../lib/job-protocol.ts";
 import type { JobIssue, JobQueue } from "./jobs.ts";
 import type { Instance, ReleaseRequest, ShellAccess, ShellRefusal, ShellRequest } from "../contracts/hub.ts";
@@ -145,6 +145,8 @@ export type RemoteDeployer = {
   worktree(repo: string, trigger: string, payload: unknown): Promise<string | undefined>;
   /** The program of the repo's workflows, and the outpost config that it belongs to. */
   jobSnapshot?(repo: string): Promise<JobSnapshot>;
+  /** The program that continues a job from version 0.14. */
+  savedJobProgram?(...workflow: Parameters<typeof savedJobProgram>): Promise<Program>;
   /** Runs a job's workflow in the isolate until it waits for a step that hasn't ended. */
   replay?(program: Program, input: JobReplay): Promise<JobProgress>;
   /** Hands `run` to its container, which queues it. Throws if the container refuses it or doesn't answer. */
@@ -272,12 +274,13 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
         const { containers, agents, jobs: declared } = snapshot.outpost;
         const saved = declared?.[nameOfJob];
         if (!saved) return json(503, { error: `The outpost that declares job ${nameOfJob} is still being deployed.` });
-        const { files, runTimeoutMs, runtimes } = containers[saved.container];
+        const { files, runTimeoutMs } = containers[saved.container];
         const accepted = await store.jobs.enqueue({
           delivery: id, action, connection: key, origin, repo: delivery.repo, name: nameOfJob,
-          agents, secrets: saved.secrets, container: { id: saved.container, files, runTimeoutMs, runtimes },
+          agents, secrets: saved.secrets, container: { id: saved.container, files, runTimeoutMs },
           issue: { number: issue.number, title: issue.title, body: issue.body },
-        }, snapshot.program);
+          program: snapshot.program, ...(saved.nodes && { workflow: saved }),
+        });
         if (accepted) jobs.push(nameOfJob);
       }
     }

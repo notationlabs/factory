@@ -67,6 +67,9 @@ export type TriggerEntry = {
 export type JobEntry = Pick<TriggerEntry, "channel" | "event" | "container"> & {
   match: { labels: string[]; from: unknown; actions: string[] };
   secrets: string[];
+  /** Only set for a job that is declared with nodes. A hub from version 0.14 reads them while it's being upgraded. */
+  nodes?: { id: string; agent: string; needs: string[]; secrets: string[]; check?: string }[];
+  requiredChecks?: string[];
 };
 
 /** An outpost's config, keyed by each resource's id. */

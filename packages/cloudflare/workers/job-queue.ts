@@ -2,7 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import type { Program } from "@notation/factory/deployer";
 import {
   advanceJob, grantLocks, hasMerged, isDue, jobAttempts, retryDelay, signalJob, startJob,
-  type JobRequest, type JobSignal, type JobState, type JobWatch, type RouterStore,
+  isOldJob, type JobRequest, type JobSignal, type JobState, type JobWatch, type NewJob, type OldJob, readOldJob,
+  type RouterStore, startOldJob,
 } from "@notation/factory/router";
 import { sha256 } from "../lib/sha256.ts";
 import { routerStore, type RouterEnv } from "./router-store.ts";
@@ -38,7 +39,7 @@ const load = async <T>(storage: DurableObjectTransaction, key: string, record: T
   return JSON.parse(parts.join(""));
 };
 
-const save = async (tx: DurableObjectTransaction, key: string, value?: SavedJob | JobWatch | Program) => {
+const save = async (tx: DurableObjectTransaction, key: string, value?: SavedJob | OldJob | JobWatch | Program) => {
   const previous = await tx.get(key);
   const text = value ? JSON.stringify(value) : "";
   const count = text.length > partSize ? Math.ceil(text.length / partSize) : 0;
@@ -55,13 +56,18 @@ const save = async (tx: DurableObjectTransaction, key: string, value?: SavedJob 
   }
 };
 
+const saveProgram = async (tx: DurableObjectTransaction, hash: string, program: Program, job: string) => {
+  if (!await tx.get(programKey(hash))) await save(tx, programKey(hash), program);
+  await tx.put(programUse(hash, job), true);
+};
+
 /**
  * Runs the jobs of a repository. Only the alarm writes the jobs. Runners write separate watches while the alarm awaits
  * RPC. Jobs run at the same time, and take turns only where their workflows use locks.
  */
 export class JobQueue extends DurableObject<RouterEnv> {
-  async enqueue(request: JobRequest, program: Program) {
-    const hash = await sha256(JSON.stringify(program));
+  async enqueue({ program, workflow, ...request }: NewJob) {
+    const hash = program && await sha256(JSON.stringify(program));
     return this.ctx.storage.transaction(async (tx: DurableObjectTransaction) => {
       const key = issueKey(request);
       const delivery = `delivery/${key}/${request.delivery}`;
@@ -73,9 +79,13 @@ export class JobQueue extends DurableObject<RouterEnv> {
       const number = ((await tx.get("tail")) as number ?? 0) + 1;
       await tx.put("tail", number);
       await tx.put(key, "started");
-      if (!await tx.get(programKey(hash))) await save(tx, programKey(hash), program);
-      await tx.put(programUse(hash, pending(number)), true);
-      await save(tx, pending(number), { ...startJob(request), program: hash });
+      if (hash) {
+        await saveProgram(tx, hash, program, pending(number));
+        await save(tx, pending(number), { ...startJob(request), program: hash });
+      } else {
+        // The router is still from version 0.14. The alarm turns the job into today's form.
+        await save(tx, pending(number), startOldJob({ ...request, workflow }));
+      }
       // Other jobs may be running, with the alarm set for later.
       await tx.setAlarm(Date.now());
       return true;
@@ -99,24 +109,33 @@ export class JobQueue extends DurableObject<RouterEnv> {
 
   async alarm() {
     const storage = this.ctx.storage;
-    const records = await storage.list({ prefix: "pending/" }) as Map<string, SavedJob | number>;
+    const records = await storage.list({ prefix: "pending/" }) as Map<string, SavedJob | OldJob | number>;
     if (!records.size) return;
     // A crash during a remote call must leave a wakeup even after the platform's last automatic retry.
     const fallback = Date.now() + 60_000;
     await storage.setAlarm(fallback);
+    const store = await routerStore(this.env);
     const queue: Queued[] = [];
-    for (const [key, record] of records) queue.push({ key, job: await load(storage, key, record) });
+    for (const [key, record] of records) {
+      const job = await load<SavedJob | OldJob>(storage, key, record);
+      try {
+        queue.push({ key, job: isOldJob(job) ? await this.upgrade(key, job, store) : job });
+      } catch (error) {
+        // The next alarm tries again. The jobs behind this one don't wait for it.
+        console.error(JSON.stringify({ repo: job.repo, issue: job.issue.number, upgrade: "failed", error: String(error) }));
+      }
+    }
     const watches = new Map<string, JobWatch>();
     for (const [name, watch] of await storage.list({ prefix: "watch/" })) {
       watches.set(name.slice(6), await load<JobWatch>(storage, name, watch));
     }
-    const store = await routerStore(this.env);
     const now = Date.now();
     grantLocks(queue.map(({ job }) => job), now);
     const due = queue.filter(({ job }) => isDue(job, watches, now));
     let wake = Math.min(...queue.filter((queued) => !due.includes(queued)).map(({ job }) => job.wake!));
     const steps = due.slice(0, MAX_ADVANCED).map((queued) => this.advance(queued, watches, store));
     if (due.length > steps.length) wake = now;
+    if (queue.length < records.size) wake = Math.min(wake, fallback);
     for (const step of steps) wake = Math.min(wake, await this.checkpoint(await step));
     if (!Number.isFinite(wake)) return;
     await storage.transaction(async (tx: DurableObjectTransaction) => {
@@ -124,6 +143,22 @@ export class JobQueue extends DurableObject<RouterEnv> {
       const set = await tx.getAlarm();
       await tx.setAlarm(set === null || set === fallback ? wake : Math.min(set, wake));
     });
+  }
+
+  /** Saves a job from version 0.14 in today's form. */
+  private async upgrade(key: string, old: OldJob, store: RouterStore): Promise<SavedJob> {
+    const upgraded = await readOldJob(old, (...workflow) => {
+      if (!store.deployer?.savedJobProgram) throw new Error("The hub's deployer can't continue jobs from version 0.14.");
+      return store.deployer.savedJobProgram(...workflow);
+    });
+    const { program } = upgraded;
+    const hash = await sha256(JSON.stringify(program));
+    const job = { ...upgraded.job, program: hash };
+    await this.ctx.storage.transaction(async (tx: DurableObjectTransaction) => {
+      await saveProgram(tx, hash, program, key);
+      await save(tx, key, job);
+    });
+    return job;
   }
 
   /** Makes the job's remote calls. It doesn't throw, so that an error of a job doesn't hold up the others. */

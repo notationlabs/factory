@@ -1,5 +1,6 @@
 import type { Selector } from "../contracts/channel.ts";
 import type { Workflow } from "../contracts/job.ts";
+import type { JobEntry } from "../contracts/outpost.ts";
 import { declareNodes, type PullRequestOptions, runNodes } from "../workflows/reviewed-pull-request.ts";
 import type { Container } from "./container.ts";
 import { OutpostGroup } from "./outpost.ts";
@@ -39,6 +40,7 @@ export class Job extends OutpostGroup {
     if (!container.runtimes.length) throw new Error(`Job ${id} needs a container with a runtime`);
     let run: Workflow;
     let secrets: string[];
+    let old: Pick<JobEntry, "nodes" | "requiredChecks"> | undefined;
     if ("workflow" in options) {
       const nodes = declareNodes(options.workflow);
       for (const { agent } of nodes) {
@@ -48,6 +50,10 @@ export class Job extends OutpostGroup {
       }
       run = runNodes(nodes, options);
       secrets = [...new Set(nodes.flatMap((node) => node.secrets ?? []))];
+      old = {
+        nodes: nodes.map(({ id, agent, needs, secrets = [], check }) => ({ id, agent: agent.id, needs, secrets, ...(check && { check }) })),
+        requiredChecks: options.requiredChecks ?? [],
+      };
     } else {
       ({ run, secrets = [] } = options);
       if (typeof run !== "function") throw new Error(`Job ${id} needs a run function`);
@@ -62,6 +68,7 @@ export class Job extends OutpostGroup {
           match: { ...match, labels: match.labels, from: match.from, actions: event.jobActions },
           container: container.id,
           secrets,
+          ...old,
         },
       },
     });

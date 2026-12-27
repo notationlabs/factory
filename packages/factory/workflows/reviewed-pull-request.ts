@@ -23,6 +23,8 @@ export type PullRequestOptions = {
 };
 
 export type WorkflowNode = NodeOptions & { id: string; needs: string[] };
+/** A node as JSON, with its agent's ID. */
+export type SavedNode = Omit<WorkflowNode, "agent"> & { agent: string };
 
 type Test = { name: string; status: "passed" | "failed" | "skipped" };
 type Result = Omit<Review, "step"> & { tests?: Test[] };
@@ -75,7 +77,10 @@ const runCheck = async (job: JobContext, { id, check, secrets }: WorkflowNode, p
   return [...tests.map(({ name, status }) => ({ name, status })), ...(code === 0 ? [] : [failed])];
 };
 
-const report = (title: string, conclusion: string, nodes: WorkflowNode[], results: Record<string, Result>, checks?: CheckResults) => {
+export const report = (
+  title: string, conclusion: string, nodes: { id: string }[], results: Record<string, { verdict: string; summary: string; tests?: Test[] }>,
+  checks?: Pick<CheckResults, "failed" | "pending" | "passed">,
+) => {
   const lines = [title, conclusion];
   for (const { id } of nodes) {
     const result = results[id];

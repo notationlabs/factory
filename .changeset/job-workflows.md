@@ -8,4 +8,4 @@ A job's workflow is a function that you write. `new Job(id, { run })` calls it f
 
 The process that jobs had until now is `reviewedPullRequest` from `@notation/factory/workflows`. The options `workflow` and `requiredChecks` still work and are deprecated.
 
-After you upgrade the hub, new steps of jobs wait until each outpost's container has been built again.
+Jobs that are queued or running when you upgrade the hub continue after it. Their next agents wait until the outpost's container has been built again. Don't go back to an older hub while jobs are queued or running, since it can't read them.

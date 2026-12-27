@@ -147,7 +147,7 @@ If a job stops, fix the cause and apply the label again. This starts a new job w
 A job keeps the config that it was queued with. The hub saves the workflow, the files that it imports, the agents' settings and the version of Factory's SDK, so a deploy doesn't change a running job. Two things come from elsewhere:
 
 - The agents' prompts and startup files come from the commit that the step's checkout is based on.
-- If you remove the job, its container or a secret that it uses, its running jobs stop.
+- If you remove the job, its container, or a runtime or secret that it uses, its running jobs stop.
 
 ## Take turns
 
@@ -247,4 +247,4 @@ Before version 0.15, a job had this graph as its own options, `workflow` and `re
  });
 ```
 
-Upgrade the hub first, since an older hub can't evaluate `run`.
+Upgrade the hub first, since an older hub can't evaluate `run`. Jobs that are queued or running during the upgrade continue after it. They wait until each repository's container has been built again, for up to three hours. If a repository's outpost can't be deployed, its jobs stop.

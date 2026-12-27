@@ -15,6 +15,7 @@ import {
   isCapacityError,
   jobInstance,
   LEASE_MS,
+  mustWait,
   OUTPOST_HEADERS,
   type OutpostInstances,
   type OutpostRelease,
@@ -544,7 +545,7 @@ export default {
       return new Response("bad signature", { status: 401 });
     }
     const run = JSON.parse(body) as Run;
-    if (!env.RUNTIMES.includes(run.agent.runtime)) return new Response("building", { status: 503 });
+    if (mustWait(run, env.RUNTIMES)) return new Response("building", { status: 503 });
     await env.OUTPOSTS.get(env.OUTPOSTS.idFromName(run.job ? jobInstance(run.id) : instanceName(run))).run(run);
     return new Response(null, { status: 202 });
   },

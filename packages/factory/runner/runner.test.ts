@@ -674,13 +674,19 @@ test("a reviewer chooses from the job's verdicts, corrects its reply, and gets t
   assert.equal(prompt.issue.number, 12);
 });
 
+test("the runner refuses a job's run from an older hub before it claims it", async () => {
+  const body = run({ id: "job-old" }, { worktree: undefined, job: { node: { id: "build" } } as never });
+  body.reply.heartbeat = `${serverUrl()}/heartbeat`;
+  assert.equal((await post(body)).status, 400);
+});
+
 test("a job's command runs in a clean checkout with its own variables, and its output is reported", async () => {
   const sha = sh(join(root, "work"), "rev-parse", "HEAD");
   const { report } = await jobRun("command", {
-    command: { script: 'echo "$TITLE $FACTORY_BASE_SHA $(cat ~/job-file)"; test -f README.md; ls "$FACTORY_BASE_DIR"; echo problem >&2; exit 3', env: { TITLE: "$(id)", FACTORY_BASE_SHA: "no" } },
+    command: { script: 'echo "$TITLE $FACTORY_BASE_SHA $CI $(cat ~/job-file)"; test -f README.md; ls "$FACTORY_BASE_DIR"; echo problem >&2; exit 3', env: { TITLE: "$(id)", FACTORY_BASE_SHA: "no", CI: "yes" } },
   }, { "~/job-file": { ready: true } });
   assert.equal(report.command!.code, 3);
-  assert.match(report.command!.stdout, new RegExp(`^\\$\\(id\\) ${sha} \\{\\s+"ready": true\\s+\\}\\n[^]*README.md`));
+  assert.match(report.command!.stdout, new RegExp(`^\\$\\(id\\) ${sha} yes \\{\\s+"ready": true\\s+\\}\\n[^]*README.md`));
   assert.equal(report.command!.stderr, "problem\n");
   assert.equal(report.job, undefined);
 });

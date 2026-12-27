@@ -1,11 +1,12 @@
 import type { JobIssue } from "../contracts/job.ts";
-import type { OutpostConfig } from "../contracts/outpost.ts";
+import type { JobEntry, OutpostConfig } from "../contracts/outpost.ts";
 import type { Program } from "../deployer/index.ts";
 import type { JobReplay, StepArgs, StepKind, StepRequest } from "../lib/job-protocol.ts";
 import { allowsRepo } from "../lib/repos.ts";
 import type { RemoteChannel } from "./channel.ts";
 import { BUILD_POLL_MS, BUILD_WAIT_MS } from "./deliveries.ts";
 import type { RouterStore } from "./handle.ts";
+import { acceptOldCheck, answerFromOld, jobSecrets, type OldProgress } from "./saved-jobs.ts";
 import { LOST_AFTER_MS, REPLY_TTL_MS, signTicket, signTokenTicket, type Run, type RunReport } from "./run.ts";
 
 export type { JobIssue };
@@ -52,7 +53,7 @@ export type JobSignal =
   | { kind: "finish"; report?: RunReport; text: string };
 
 export type JobQueue = {
-  enqueue(job: JobRequest, program: Program): Promise<boolean>;
+  enqueue(job: NewJob): Promise<boolean>;
   signal(repo: string, run: string, event: JobSignal): Promise<boolean>;
 };
 
@@ -65,12 +66,18 @@ export type JobRequest = {
   action: string;
   delivery: string;
   agents: OutpostConfig["agents"];
-  container: { id: string } & Partial<Pick<OutpostConfig["containers"][string], "files" | "runTimeoutMs" | "runtimes">>;
+  container: { id: string } & Partial<Pick<OutpostConfig["containers"][string], "files" | "runTimeoutMs">>;
   /** The outpost secrets that the job's steps can ask for. */
   secrets: string[];
 };
 
-type Attempt = { id: string; since: number; sent?: boolean; building?: boolean; retries: number };
+/**
+ * What the router gives the queue. For some minutes after the hub's upgrade, the queue can still run version 0.14. It
+ * saves all fields as they are, and can run the job if it's declared with nodes, which are in `workflow`.
+ */
+export type NewJob = JobRequest & { program: Program; workflow?: JobEntry };
+
+export type Attempt = { id: string; since: number; sent?: boolean; building?: boolean; /** Whether it waits for a newer Worker. */ outdated?: boolean; retries: number };
 export type JobWatch = { at: number; claimed?: boolean; end?: Extract<JobSignal, { kind: "finish" | "lost" }> };
 
 /** The commit that a step works on. */
@@ -112,6 +119,9 @@ export type JobState = JobRequest & {
   /** How many of the `ended` steps the last replay had. */
   replayed?: number;
   outcome?: string;
+  /** What a job from version 0.14 did before the hub's upgrade, and the comments that it still had to post. */
+  old?: OldProgress;
+  notices?: { issue: number; marker: string; text: string }[];
   errors: number;
   /** When the queue advances the job again, unless something happens first. */
   wake?: number;
@@ -137,7 +147,10 @@ const isOpen = (step: JobStep) => step.outcome === undefined && step.error === u
 
 /** The attempts whose runners can still report to the job. */
 export const jobAttempts = (job: JobState): Attempt[] =>
-  job.outcome ? [] : job.steps.flatMap((step) => isOpen(step) && step.attempt ? [step.attempt] : []);
+  job.outcome ? [] : [
+    ...job.steps.flatMap((step) => isOpen(step) && step.attempt ? [step.attempt] : []),
+    ...Object.values(job.old?.attempts ?? {}),
+  ];
 
 const end = (job: JobState, step: JobStep, now: number, result: { outcome: unknown } | { error: string }) => {
   Object.assign(step, result);
@@ -152,6 +165,8 @@ const end = (job: JobState, step: JobStep, now: number, result: { outcome: unkno
  * their order. The locks that a job has follow from its saved steps, so a crash can't leave a lock without an owner.
  */
 export const grantLocks = (jobs: JobState[], now = Date.now()) => {
+  // A job that ran before the hub's upgrade gets its locks back before any other job.
+  if (jobs.some((job) => job.old && !job.outcome && !job.steps.length)) return;
   const locks = new Map<string, { owners: number[]; waiting: { job: JobState; step: Extract<JobStep, { kind: "lock" }> }[] }>();
   for (const job of jobs) {
     if (job.outcome) continue;
@@ -199,7 +214,7 @@ export const signalJob = (watch: JobWatch, event: JobSignal, now: number) => {
 };
 
 /** A mistake in the workflow, or a refusal, which another try can't fix. The workflow gets it as the step's error. */
-class StepError extends Error {}
+export class StepError extends Error {}
 
 const outcomeOf = <K extends StepKind>(job: JobState, step: number, ...kinds: K[]): StepOutcomes[K] => {
   const found = job.steps[step];
@@ -228,15 +243,16 @@ const shorten = (text: string) => {
   return text.length <= 16_000 ? text : text.slice(0, 16_000 - cut.length).replace(/[\uD800-\uDBFF]$/, "") + cut;
 };
 
-const dispatch = async (job: JobState, step: Extract<JobStep, { kind: "edit" | "review" | "exec" }>, channel: RemoteChannel, store: RouterStore) => {
+const dispatch = async (
+  job: JobState, step: Extract<JobStep, { kind: "edit" | "review" | "exec" }>, channel: RemoteChannel, store: RouterStore, runtimes: string[],
+) => {
   const { connection, origin, repo, issue, container } = job;
   if (!store.deployer) throw new Error("The hub has no deployer.");
   const { base, candidate } = workOf(job, step);
   const { name, secrets = [] } = step.args;
   const agent = step.kind === "exec" ? undefined : job.agents[step.args.agent];
-  const runtimes = container.runtimes ?? [];
   if (step.kind !== "exec" && !agent) throw new StepError(`The outpost has no agent ${step.args.agent}.`);
-  if (agent && container.runtimes && !runtimes.includes(agent.runtime)) {
+  if (agent && !runtimes.includes(agent.runtime)) {
     throw new StepError(`The container ${container.id} doesn't list the runtime ${agent.runtime}, which ${name} needs.`);
   }
   const { id } = step.attempt!;
@@ -249,7 +265,7 @@ const dispatch = async (job: JobState, step: Extract<JobStep, { kind: "edit" | "
     // A command gets only the secrets that it asks for, and no agent's account.
     runtimes: agent ? [agent.runtime] : [],
     files: container.files ?? {}, timeoutMs: container.runTimeoutMs,
-    // The outpost Worker waits for an image with the agent's runtime, and every image of the container has this one.
+    // The outpost Worker waits for an image with the agent's runtime. A command doesn't use the one that it names.
     agent: agent && step.kind !== "exec" ? { ...agent, id: step.args.agent } : { id: name, runtime: runtimes[0] ?? "" },
     conversation: { id: `job-${id}` },
     job: {
@@ -273,6 +289,7 @@ const accept = (job: JobState, step: Extract<JobStep, { kind: "edit" | "review" 
   if (report.commit !== revision) throw invalid;
   if (step.kind === "exec") {
     const { command } = report;
+    if (!command && job.old && report.job) return acceptOldCheck(job, name, report.job, revision);
     if (!command || typeof command.stdout !== "string" || typeof command.stderr !== "string") throw invalid;
     return { ...command, commit: revision };
   }
@@ -297,16 +314,29 @@ const readBase = async (act: Act) => {
   return result.base;
 };
 
-/** Posts a text as one or more comments. A retry finds the comments that it already posted by their markers. */
-const post = async (act: Act, thread: { issue: number; pullRequest?: true }, marker: string, text: string) => {
-  for (let start = 0, index = 0; start < text.length; index++) {
+/** Splits a text into parts that fit in a GitHub comment. */
+export const splitComment = (text: string) => {
+  const parts: string[] = [];
+  for (let start = 0; start < text.length;) {
     const limit = start + 60_000;
     let stop = text.length <= limit ? text.length : text.lastIndexOf("\n", limit);
     if (stop <= start) stop = limit;
     if (stop < text.length && /[\uD800-\uDBFF]/.test(text[stop - 1])) stop--;
-    const result = await act({ kind: "notice", ...thread, marker: index ? `${marker}:${index}` : marker, text: text.slice(start, stop) });
-    if (result.kind !== "notified") throw new Error("The job could not post its comment.");
+    parts.push(text.slice(start, stop));
     start = stop;
+  }
+  return parts;
+};
+
+const notify = async (act: Act, notice: Omit<Extract<JobAction, { kind: "notice" }>, "kind">) => {
+  const result = await act({ kind: "notice", ...notice });
+  if (result.kind !== "notified") throw new Error("The job could not post its comment.");
+};
+
+/** Posts a text as one or more comments. A retry finds the comments that it already posted by their markers. */
+const post = async (act: Act, thread: { issue: number; pullRequest?: true }, marker: string, text: string) => {
+  for (const [index, part] of splitComment(text).entries()) {
+    await notify(act, { ...thread, marker: index ? `${marker}:${index}` : marker, text: part });
   }
 };
 
@@ -322,7 +352,7 @@ const approves = (job: JobState, step: number, head: string) => {
 /** Runs an agent or a command. Resolves to the time of the next try, or to the outcome. */
 const attempt = async (
   job: JobState, step: Extract<JobStep, { kind: "edit" | "review" | "exec" }>, watches: Map<string, JobWatch>,
-  channel: RemoteChannel, store: RouterStore, now: number,
+  channel: RemoteChannel, store: RouterStore, runtimes: string[], now: number,
 ): Promise<number | { outcome: unknown }> => {
   const { name } = step.args;
   const container = job.container.id;
@@ -334,7 +364,9 @@ const attempt = async (
     return { outcome: accept(job, step, watch.end.report, now) };
   }
   if (current.building && now - current.since >= BUILD_WAIT_MS) {
-    throw new StepError(`The image for ${container} did not finish building.`);
+    throw new StepError(current.outdated
+      ? `The Worker of container ${container} is from an older version of Factory. Deploy the outpost again.`
+      : `The image for ${container} did not finish building.`);
   }
   if (watch?.end || lost) {
     if (current.retries >= 3) {
@@ -348,31 +380,37 @@ const attempt = async (
   if (current.sent || watch?.claimed) return expiry;
   if (current.building && store.deploys) {
     const build = await store.deploys.build(job.repo, container);
-    if (build?.state === "failure" || build?.state === "cancelled") {
+    // An outdated Worker works, whatever became of the builds before the one that replaces it.
+    const relevant = build && (!current.outdated || Date.parse(build.at) >= current.since);
+    if (relevant && (build.state === "failure" || build.state === "cancelled")) {
       throw new StepError(`The build for ${container} failed. ${build.url ?? ""}`);
     }
     if (build?.state === "queued" || build?.state === "in_progress") return now + BUILD_POLL_MS;
   }
-  if (await dispatch(job, step, channel, store) === "building") {
+  const result = await dispatch(job, step, channel, store, runtimes);
+  if (result !== "queued") {
     current.building = true;
+    current.outdated = result === "outdated";
     return now + BUILD_POLL_MS;
   }
   current.sent = true;
   delete current.building;
+  delete current.outdated;
   current.since = now;
   return now + LOST_AFTER_MS;
 };
 
 /** Does the hub's part of a step. Resolves to the time of the next try, or to the outcome. */
 const perform = async (
-  job: JobState, step: JobStep, act: Act, watches: Map<string, JobWatch>, channel: RemoteChannel, store: RouterStore, now: number,
+  job: JobState, step: JobStep, act: Act, watches: Map<string, JobWatch>, channel: RemoteChannel, store: RouterStore,
+  runtimes: string[], now: number,
 ): Promise<number | { outcome: unknown }> => {
   const index = job.steps.indexOf(step);
   switch (step.kind) {
     case "edit":
     case "review":
     case "exec":
-      return attempt(job, step, watches, channel, store, now);
+      return attempt(job, step, watches, channel, store, runtimes, now);
     case "base":
       return { outcome: await readBase(act) };
     case "publish": {
@@ -495,9 +533,11 @@ const record = (job: JobState, requests: StepRequest[], now: number) => {
     const step = { ...request, since: now } as JobStep;
     job.steps.push(step);
     const error = problem(job, step);
+    const answer = error || !job.old ? undefined : answerFromOld(job, step);
     if (error) end(job, step, now, { error });
+    else if (answer) end(job, step, now, answer);
     else if (step.kind === "edit" || step.kind === "review" || step.kind === "exec") {
-      step.attempt = { id: crypto.randomUUID(), since: now, retries: 0 };
+      step.attempt ??= { id: crypto.randomUUID(), since: now, retries: 0 };
     }
   }
 };
@@ -518,6 +558,17 @@ export const advanceJob = async (
   const channel = binding ? store.channel(binding) : undefined;
   if (!channel?.job) throw new Error(`Missing job channel ${connection}`);
   const act: Act = (action) => channel.job!(repo, action);
+  // A job from version 0.14 first asks for its lock again, so that no other job gets it.
+  if (job.notices && (job.outcome || job.steps.length)) {
+    try {
+      for (const notice of job.notices) await notify(act, { ...notice, pullRequest: true });
+    } catch (error) {
+      // A locked pull request must not stop the job.
+      if (job.errors < 2) throw error;
+    }
+    delete job.notices;
+    return now;
+  }
   if (job.outcome) {
     await post(act, { issue: issue.number }, job.branch, shorten(job.outcome));
     return "done";
@@ -532,8 +583,9 @@ export const advanceJob = async (
     return now;
   }
   const open = job.steps.filter(isOpen);
+  const secrets = jobSecrets(current);
   for (const { args } of open) {
-    if ("secrets" in args && args.secrets?.some((secret) => !current.secrets?.includes(secret))) {
+    if ("secrets" in args && args.secrets?.some((secret) => !secrets.includes(secret))) {
       stop(job, `The workflow no longer grants the required secrets to ${args.name}.`);
       return now;
     }
@@ -554,7 +606,7 @@ export const advanceJob = async (
     const ended = step.attempt && watches.get(step.attempt.id)?.end;
     if (step.wake !== undefined && step.wake > now && (step.errors || !ended)) return step.wake;
     try {
-      const result = await perform(job, step, act, watches, channel, store, now);
+      const result = await perform(job, step, act, watches, channel, store, outpost.containers[job.container.id].runtimes, now);
       if (typeof result === "number") {
         delete step.errors;
         return (step.wake = result);

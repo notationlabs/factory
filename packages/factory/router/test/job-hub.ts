@@ -7,7 +7,8 @@ import {
   advanceJob, grantLocks, isDue, jobAttempts, retryDelay, signalJob, startJob,
   type JobAction, type JobResponse, type JobState, type JobWatch,
 } from "../jobs.ts";
-import type { Run, RunReport } from "../run.ts";
+import type { ContainerBuild } from "../admin.ts";
+import type { Run, RunReport, RunResult } from "../run.ts";
 
 export const agent = (id: string) => ({ id, runtime: { id: "claude" } }) as Agent;
 const agents = Object.fromEntries(["builder", "reviewer", "tester", "lead"].map((id) => [id, { runtime: "claude" }]));
@@ -38,7 +39,9 @@ export class JobHub {
   readonly comments = new Map<string, { issue: number; text: string }>();
   answer: (action: JobAction) => JobResponse | undefined = () => undefined;
   work: Work = approve;
-  result: "queued" | "building" = "queued";
+  result: RunResult = "queued";
+  build?: ContainerBuild;
+  replayError?: (issue: number) => Error | undefined;
   outpost: OutpostConfig;
   readonly store: RouterStore;
   #workflow: Workflow;
@@ -67,8 +70,13 @@ export class JobHub {
       }),
       rootKey: async () => "root",
       outpost: async () => this.outpost,
+      deploys: { build: async () => this.build },
       deployer: {
-        replay: async (_program: unknown, input: Parameters<typeof replay>[1]) => replay(async () => this.#workflow, structuredClone(input)),
+        replay: async (_program: unknown, input: Parameters<typeof replay>[1]) => {
+          const error = this.replayError?.(input.issue.number);
+          if (error) throw error;
+          return replay(async () => this.#workflow, structuredClone(input));
+        },
         run: async (run: Run) => {
           if (this.result === "queued" && !this.runs.some(({ id }) => id === run.id)) this.runs.push(structuredClone(run));
           return this.result;
@@ -103,7 +111,7 @@ export class JobHub {
   enqueue(number = this.saved.length + 1) {
     this.saved.push(JSON.stringify(startJob({
       repo: "acme/api", connection: "github/gh", origin: "https://router", name: "change", action: "opened", delivery: String(number),
-      issue: { number, title: "Test", body: "" }, agents, secrets: ["TOKEN"], container: { id: "dev", files: {}, runtimes: ["claude"] },
+      issue: { number, title: "Test", body: "" }, agents, secrets: ["TOKEN"], container: { id: "dev", files: {} },
     }, this.now)));
     return number;
   }

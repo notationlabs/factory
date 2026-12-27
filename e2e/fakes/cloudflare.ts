@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { deploy, type DeployerContext, evaluateOutpost, type Program, worktree } from "@notation/factory/deployer";
+import { deploy, type DeployerContext, evaluateOutpost, jobSnapshot, type Program, replayJob, savedJobProgram, worktree } from "@notation/factory/deployer";
 import {
   advance,
   type DeliveryRecord,
@@ -159,6 +159,9 @@ export class FakeCloudflare {
         evaluate: (repo, files) => evaluateOutpost(repo, files, context),
         remove: context.deleteOutpost,
         worktree: (repo, trigger, payload) => worktree(repo, trigger, payload, context),
+        jobSnapshot: (repo) => jobSnapshot(repo, context),
+        savedJobProgram: async (...workflow) => savedJobProgram(...workflow),
+        replay: (program, input) => replayJob(program, input, context),
         run: async (run) => {
           const response = await fetch(`http://127.0.0.1:${runnerPort}/runs`, { method: "POST", body: JSON.stringify(run) });
           if (!response.ok) throw new Error(`The runner answered ${response.status}: ${await response.text()}`);
@@ -166,7 +169,7 @@ export class FakeCloudflare {
         },
       },
       jobs: {
-        enqueue: (request) => this.#queue().enqueue(request),
+        enqueue: (job) => this.#queue().enqueue(job),
         signal: (_repo, run, event) => this.#queue().signal(run, event),
       },
       inbox: {

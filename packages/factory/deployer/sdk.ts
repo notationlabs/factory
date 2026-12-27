@@ -1,10 +1,11 @@
 /**
  * The packages that an outpost's config can import, each with the SDK module
- * it resolves to. The SDK is built from each package's `factory-outpost`
- * export, or its default export.
+ * it resolves to. The SDK is built from the `factory-outpost` condition of
+ * each package's export, or its default.
  */
 export const SDK_PACKAGES = {
   "@notation/factory": "factory",
+  "@notation/factory/workflows": "factory-workflows",
   "@notation/factory-github": "factory-github",
   "@notation/factory-claude": "factory-claude",
   "@notation/factory-codex": "factory-codex",

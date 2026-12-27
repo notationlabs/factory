@@ -18,12 +18,13 @@ const packageDirs = Object.fromEntries(
   }),
 );
 
-/** The file of a package's `factory-outpost` export, or of its default export. */
-const outpostEntry = (name: string) => {
-  const dir = packageDirs[name];
-  if (!dir) throw new Error(`${name} isn't a workspace package`);
+/** The file that `specifier` resolves to under the `factory-outpost` condition, or by default. */
+const outpostEntry = (specifier: string) => {
+  const [scope, name, ...path] = specifier.split("/");
+  const dir = packageDirs[`${scope}/${name}`];
+  if (!dir) throw new Error(`${specifier} isn't in a workspace package`);
   const { exports } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-  const main = exports["."];
+  const main = exports[[".", ...path].join("/")];
   return join(dir, typeof main === "string" ? main : (main["factory-outpost"] ?? main.default));
 };
 

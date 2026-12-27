@@ -92,7 +92,7 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
     return { kind: "merged" };
   }
 
-  const { issue, previous, files, date } = action;
+  const { issue, previous, files, date, title = issue.title } = action;
   if (files.some(({ path, mode, content }) =>
     !path || path.includes("\0") || path.split("/").some((part) => !part || [".", "..", ".git"].includes(part.toLowerCase())) ||
     /^(\.factory|\.github\/workflows)(\/|$)|^\.github$/i.test(path) ||
@@ -107,7 +107,7 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
   // The timestamp is checkpointed with the files. Replaying a lost response creates the same Git object.
   const identity = { name: "Notation Factory", email: "factory@users.noreply.github.com", date };
   const { sha } = await call<{ sha: string }>("/git/commits", "POST", {
-    message: `${issue.title}\n\nRefs #${issue.number}`, tree: tree.sha,
+    message: `${title}\n\nRefs #${issue.number}`, tree: tree.sha,
     parents: previous ? [previous.head, ...(previous.base !== base.sha ? [base.sha] : [])] : [base.sha], author: identity, committer: identity,
   });
   // A repair must not update a closed or retargeted PR. If the branch write
@@ -129,7 +129,7 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
     const query = new URLSearchParams({ state: "all", head: `${repo.split("/")[0]}:${branch}` });
     const pulls = await call<Pull[]>(`/pulls?${query}`);
     const pr = pulls[0] ?? await call<Pull>("/pulls", "POST", {
-      title: issue.title, body: `Closes #${issue.number}\n\n${action.summary}`, head: branch, base: base.branch,
+      title, body: action.body ?? `Closes #${issue.number}\n\n${action.summary}`, head: branch, base: base.branch,
     });
     if (!matches(pr, sha)) return { kind: "blocked", reason: "The job pull request changed or closed." };
     pull = pr.number;

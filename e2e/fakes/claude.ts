@@ -21,7 +21,7 @@ if echo "$*" | grep -q "unattended job"; then
     node -e 'console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,result:JSON.stringify({verdict:"blocked",summary:"missing permission"})}))'
     exit
   fi
-  if echo "$*" | grep -q "You are the build agent"; then
+  if echo "$*" | grep -q "You are the build"; then
     if grep -q "missing detail" "${calls}.$n.prompt"; then echo detail >> README.md
     else echo built >> README.md
     fi
@@ -41,7 +41,7 @@ if echo "$*" | grep -q "unattended job"; then
   fi
   verdict=approved
   summary=ok
-  if echo "$*" | grep -q "You are the review agent" && ! grep -q detail README.md; then
+  if echo "$*" | grep -q "You are the review" && ! grep -q detail README.md; then
     verdict=fix
     summary="missing detail"
   fi

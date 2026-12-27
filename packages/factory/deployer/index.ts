@@ -1,7 +1,9 @@
 import { transform } from "sucrase";
 import type { OutpostConfig } from "../contracts/outpost.ts";
+import type { JobProgress, JobReplay } from "../lib/job-protocol.ts";
 import type { FactoryStatus, SourceFiles } from "../router/channel.ts";
 import { FACTORY_DIR } from "../router/handle.ts";
+import type { SavedNode } from "../workflows/reviewed-pull-request.ts";
 import sdk from "./sdk.gen.ts";
 import { SDK_COLLECT, SDK_DIR, SDK_PACKAGES } from "./sdk.ts";
 
@@ -125,6 +127,48 @@ export const worktree = async (
   }
   return branch;
 };
+
+/** The program that replays the workflow of a job in an outpost's config. Its input is a `JobReplay`. */
+export const jobProgram = (files: Record<string, string>): Program => {
+  const modules = configModules(files);
+  modules[MAIN] = [
+    `import { collectJob } from "./${SDK_DIR}/${SDK_COLLECT}.js";`,
+    `export default (input) => collectJob(() => import("./${FACTORY_DIR}/infra.ts"), input);`,
+  ].join("\n");
+  return { main: MAIN, modules };
+};
+
+/** The program that continues a job from version 0.14, which saved the nodes of its workflow and not its code. */
+export const savedJobProgram = (nodes: SavedNode[], requiredChecks: string[]): Program => ({
+  main: MAIN,
+  modules: {
+    ...Object.fromEntries(Object.entries(sdk).map(([file, code]) => [`${SDK_DIR}/${file}`, code])),
+    [MAIN]: [
+      `import { collectNodes } from "./${SDK_DIR}/${SDK_COLLECT}.js";`,
+      `export default (input) => collectNodes(${JSON.stringify(nodes)}, ${JSON.stringify(requiredChecks)}, input);`,
+    ].join("\n"),
+  },
+});
+
+/** Everything of a repo's outpost that a job keeps while it runs. */
+export type JobSnapshot = { program: Program; outpost: OutpostConfig };
+
+/**
+ * Returns the program of the repo's workflows, and the outpost config that the same files evaluate to. The program
+ * includes the SDK, so a job that runs doesn't change when the repo or the hub is deployed again.
+ */
+export const jobSnapshot = async (
+  repo: string,
+  context: Pick<DeployerContext, "evaluate" | "getFiles">,
+): Promise<JobSnapshot> => {
+  const files = await context.getFiles(repo);
+  if (!files) throw new Error(`${repo} has no deployed outpost.`);
+  return { program: jobProgram(files), outpost: await evaluateOutpost(repo, files, context) };
+};
+
+/** Runs a job's workflow until it waits for a step that hasn't ended. */
+export const replayJob = async (program: Program, input: JobReplay, context: Pick<DeployerContext, "evaluate">) =>
+  (await context.evaluate({ ...program, input })) as JobProgress;
 
 /**
  * Evaluates a repo's `.factory/` files, and returns the repo's outpost

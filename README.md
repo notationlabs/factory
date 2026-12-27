@@ -4,7 +4,7 @@ Notation Factory runs coding agents in remote containers. It starts an agent whe
 
 You declare the infrastructure in TypeScript and deploy it with [Notation](https://github.com/notationlabs/notation).
 
-For work that needs review, testing and sign-off, declare an [unattended job](docs/core/jobs.md). The hub opens a pull request for a labelled issue and merges the commit that the agents approved. The hub posts reviews and test results on the pull request and the outcome on the issue.
+For work that needs several steps, such as building, testing and review, declare an [unattended job](docs/core/jobs.md). You write its workflow as a function that mixes agents with your own code and commands. The hub runs it for a labelled issue, opens the pull request, and merges the commit that the workflow's steps approved.
 
 ## Hub and outposts
 

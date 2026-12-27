@@ -3,7 +3,7 @@ import { deriveKey, hmacHex, type OutpostConfig, type Run, type RunResult, timin
 import { InvalidOutpost } from "@notation/factory/deployer";
 import defaultDockerfile from "factory:dockerfile";
 import { cloudflare } from "../lib/cloudflare-api.ts";
-import { OUTPOST_HEADERS } from "./outpost-api.ts";
+import { isOldJobRun, OUTPOST_HEADERS } from "./outpost-api.ts";
 import outpostBundle from "./outpost.gen.ts";
 import { DOCKER_BIN, imageSource, type RuntimeAccount, wranglerConfig } from "./outpost-source.ts";
 import type { OutpostAccess } from "./shell.ts";
@@ -116,9 +116,9 @@ export const outpostAccess = async (env: OutpostsEnv, repo: string, container: s
 /**
  * Posts `run` to the outpost Worker of its repo's container, signed with
  * the Worker's key. Resolves to "building" while the Worker is a
- * placeholder or its config lacks the requested runtime. Throws for
- * any other failure, which the router doesn't retry, since the Worker may
- * already have queued the run.
+ * placeholder or its config lacks the requested runtime, and to "outdated"
+ * if it's too old for the job's run. Throws for any other failure, which the
+ * router doesn't retry, since the Worker may already have queued the run.
  */
 export const postRun = async (env: OutpostsEnv, run: Run): Promise<RunResult> => {
   const settings = await settingsOf(env);
@@ -126,7 +126,9 @@ export const postRun = async (env: OutpostsEnv, run: Run): Promise<RunResult> =>
   const body = JSON.stringify(run);
   const timestamp = String(Date.now());
   const signature = await signed(await runKey(await env.FACTORY_ROOT_KEY.get(), worker), timestamp, body);
-  const url = `https://${worker}.${await subdomain(env, settings)}.workers.dev/runs`;
+  // A Worker from before 0.15 doesn't have the path /jobs, since its runner doesn't understand the run.
+  const path = run.job && !isOldJobRun(run) ? "jobs" : "runs";
+  const url = `https://${worker}.${await subdomain(env, settings)}.workers.dev/${path}`;
   let response: Response;
   let text: string;
   try {
@@ -141,6 +143,7 @@ export const postRun = async (env: OutpostsEnv, run: Run): Promise<RunResult> =>
     throw new Error(`The container \`${run.container}\`'s Worker ${worker} didn't answer: ${reason}`);
   }
   if (response.status === 503 && text === "building") return "building";
+  if (path === "jobs" && response.status === 404) return "outdated";
   if (!response.ok) {
     throw new Error(`The container \`${run.container}\`'s Worker ${worker} refused the run with status ${response.status}: ${text.slice(0, 500)}`);
   }

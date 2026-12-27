@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allowsState, CAPACITY_WAIT_MS, handoffRun, imageFailure, instanceName, isCapacityError, WaitingForImage, within } from "./outpost-api.ts";
+import type { Run } from "@notation/factory/router";
+import { allowsState, CAPACITY_WAIT_MS, handoffRun, imageFailure, instanceName, isCapacityError, mustWait, WaitingForImage, within } from "./outpost-api.ts";
 
 const conversation = { id: "acme/api#42" };
 
@@ -74,4 +75,12 @@ test("only the job instance may write its archives and containers cannot read th
     assert.ok(!allowsState(key, "GET", "id-scratch:abc", namespace));
   }
   assert.ok(allowsState("sessions/thread/agent.json", "GET", "id-scratch:abc", namespace));
+});
+
+test("the Worker takes a job's run in today's form, and has an older queue wait until the hub's upgrade reaches it", () => {
+  const run = (job?: object) => ({ agent: { id: "bot", runtime: "claude" }, job }) as Run;
+  assert.equal(mustWait(run(), ["claude"]), false);
+  assert.equal(mustWait(run({ name: "build" }), ["claude"]), false);
+  assert.equal(mustWait(run({ name: "build" }), ["codex"]), true);
+  assert.equal(mustWait(run({ node: { id: "build" } }), ["claude"]), true);
 });

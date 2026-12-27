@@ -73,6 +73,12 @@ case "$prompt" in
           echo /scratch.txt >> .gitignore
           git add .gitignore && git commit -qm ignore
         fi ;;
+      *"job fixture unnoted"*)
+        node -e 'console.log(JSON.stringify({type:"result",result:JSON.stringify({verdict:"approved",summary:"ready"})}))'
+        exit 0 ;;
+      *"job fixture notes"*)
+        node -e 'console.log(JSON.stringify({type:"result",result:JSON.stringify({verdict:"approved",summary:"ready",notes:"A fact."})}))'
+        exit 0 ;;
       *"job fixture stale"*)
         if ! grep -q "needs a JSON verdict" "${calls}.prompt"; then
           node -e 'console.log(JSON.stringify({type:"result",result:JSON.stringify({verdict:"approved",summary:"before the tests ended"})}))'
@@ -703,6 +709,18 @@ test("a reviewer chooses from the job's verdicts, corrects its reply, and gets t
 test("a job's agent is asked again when its last turn has no text, and its earlier verdict isn't used", async () => {
   const { job } = await jobRun("stale", { verdicts: ["approved", "rejected"] });
   assert.deepEqual(job, { verdict: "approved", summary: "ready" });
+});
+
+test("an agent is asked for notes only if its step has them, and its report has them", async () => {
+  const { job } = await jobRun("notes", { verdicts: ["approved"], notes: "What the docs don't say." });
+  assert.deepEqual(job, { verdict: "approved", summary: "ready", notes: "A fact." });
+  assert.match(lastCall()[2], /give the JSON a "notes" string.*This is what to note: What the docs don't say\./);
+  // The agent is asked again for missing notes, but the work doesn't fail without them.
+  const { job: unnoted } = await jobRun("unnoted", { verdicts: ["approved"], notes: "Facts." });
+  assert.deepEqual(unnoted, { verdict: "approved", summary: "ready" });
+  assert.match(JSON.parse(lastPrompt()).correction, /needs a "notes" string/);
+  await jobRun("plain", { verdicts: ["approved"] });
+  assert.doesNotMatch(lastCall()[2], /"notes"/);
 });
 
 test("the runner refuses a job's run from an older hub before it claims it", async () => {

@@ -22,6 +22,17 @@ export type PullRequestOptions = {
   requiredChecks?: string[];
   /** How many jobs build at the same time, from 1 to 10. The default is 1. Reviews and merges always take turns. */
   maxParallel?: number;
+  /** Creates an issue in another repo after the merge, with notes that the builder wrote. */
+  followUp?: FollowUp;
+};
+
+export type FollowUp = {
+  /** The repo, as `owner/name`. The job's `issueRepos` and the hub must allow it. */
+  repo: string;
+  /** The start of the issue's title. The name of the pull request follows it. */
+  title: string;
+  /** Tells the builder what to note, such as "Facts about the API that its docs don't mention". Without notes, there's no issue. */
+  notes: string;
 };
 
 export type WorkflowNode = NodeOptions & { id: string; needs: string[] };
@@ -34,6 +45,8 @@ type Result = Omit<Review, "step"> & { tests?: Test[] };
 const MAX_REPAIRS = 3;
 const MAX_UPDATES = 10;
 const TASK = "Implement the issue, or fix the findings in the existing implementation.";
+
+const KEEP_NOTES = "The context has the notes of the earlier builds of this change as `notes`. Your notes replace them, so repeat the ones that are still right.";
 
 const isName = (name: string) => /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name) && !Object.hasOwn(Object.prototype, name);
 
@@ -105,20 +118,45 @@ export const report = (
 export const reviewedPullRequest = ({ workflow, ...options }: PullRequestOptions): Workflow =>
   runNodes(declareNodes(workflow), options);
 
-export const runNodes = (nodes: WorkflowNode[], { requiredChecks = [], maxParallel = 1 }: Omit<PullRequestOptions, "workflow">): Workflow => {
+export const runNodes = (nodes: WorkflowNode[], { requiredChecks = [], maxParallel = 1, followUp }: Omit<PullRequestOptions, "workflow">): Workflow => {
   if (requiredChecks.some((name) => !name.trim()) || new Set(requiredChecks).size !== requiredChecks.length) {
     throw new Error("requiredChecks needs distinct, nonempty check names");
   }
   if (!Number.isInteger(maxParallel) || maxParallel < 1 || maxParallel > 10) throw new Error("maxParallel must be an integer from 1 to 10");
-  return (job) => job.lock("jobs", { limit: maxParallel }, () => ship(job, nodes, requiredChecks));
+  if (followUp && (!followUp.repo || !followUp.title?.trim() || !followUp.notes?.trim())) throw new Error("followUp needs a repo, a title and notes");
+  return async (job) => {
+    const { outcome, pull, notes } = await job.lock("jobs", { limit: maxParallel }, () => ship(job, nodes, requiredChecks, followUp));
+    // The job has released its locks, so a problem with the issue can't hold up other jobs.
+    return followUp && notes ? `${outcome} ${await createFollowUp(job, followUp, pull, notes)}` : outcome;
+  };
 };
 
-const ship = async (job: JobContext, nodes: WorkflowNode[], requiredChecks: string[]) => {
+/** Creates the issue. The change is already merged, so an error doesn't stop the job. Then the notes go on the job's issue. */
+const createFollowUp = async (job: JobContext, { repo, title }: FollowUp, pull: PullRequest, notes: string) => {
+  try {
+    const { url } = await job.createIssue({ repo, title: `${title} (${job.repo}#${pull.number})`, body: notes, pull });
+    return `It created ${url}.`;
+  } catch (error) {
+    const failure = `Factory could not create the issue in ${repo}. ${error instanceof Error ? error.message : String(error)}`;
+    // In a code block, GitHub doesn't act on what the agent wrote. A very long fence could end up in a second comment.
+    const text = notes.replace(/`{20,}/g, "`".repeat(20));
+    const fence = "`".repeat(Math.max(2, ...[...text.matchAll(/`+/g)].map(([run]) => run.length)) + 1);
+    try {
+      await job.comment(`These are the builder's notes for ${repo}, where Factory could not create an issue:\n\n${fence}markdown\n${text}\n${fence}`);
+    } catch {
+      return `${failure} It could not post the notes here either.`;
+    }
+    return failure;
+  }
+};
+
+const ship = async (job: JobContext, nodes: WorkflowNode[], requiredChecks: string[], followUp?: FollowUp) => {
   const builder = nodes[0];
   const signOff = nodes.at(-1)!;
   let base = await job.base();
   let pull: PullRequest | undefined;
   let findings: string | undefined;
+  let notes: string | undefined;
   let results: Record<string, Result> = {};
   let checks: CheckResults | undefined;
   let repairs = 0;
@@ -130,10 +168,13 @@ const ship = async (job: JobContext, nodes: WorkflowNode[], requiredChecks: stri
     results = {};
     checks = undefined;
     const change = await job.edit(builder.agent, {
-      name: builder.id, at: pull ?? base, base, secrets: builder.secrets, context: { task: TASK, findings, results: {} },
+      name: builder.id, at: pull ?? base, base, secrets: builder.secrets, context: { task: TASK, findings, notes, results: {} },
+      ...(followUp && { notes: notes ? `${followUp.notes}\n${KEEP_NOTES}` : followUp.notes }),
     });
+    // A build that gave no answer keeps the earlier notes. An empty answer removes them.
+    notes = change.notes ?? notes;
     pull = await job.publish(change);
-    results = { [builder.id]: { verdict: "approved", summary: change.summary, commit: pull.head } };
+    results = { [builder.id]: { verdict: "approved", summary: change.summary, commit: pull.head, ...(notes && { notes }) } };
     findings = undefined;
   };
 
@@ -228,5 +269,5 @@ const ship = async (job: JobContext, nodes: WorkflowNode[], requiredChecks: stri
   }
   const outcome = `It merged #${pull!.number} at ${pull!.head}.`;
   await post(outcome);
-  return missedReport ? `${outcome} Factory could not post every review on the pull request.` : outcome;
+  return { outcome: missedReport ? `${outcome} Factory could not post every review on the pull request.` : outcome, pull: pull!, notes };
 };

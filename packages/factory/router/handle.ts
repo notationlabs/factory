@@ -1142,7 +1142,7 @@ const check = async (
   }
   return checkOutpost(repo, outpost, {
     connections: Object.keys(connections),
-    codeHost: { provider: codeHost.provider, connection: codeHost.connection, channel },
+    codeHost: { provider: codeHost.provider, connection: codeHost.connection, issueRepos: codeHost.issueRepos, channel },
     tokenProvider: (provider) => tokenProvider(store, provider, repo),
   });
 };

@@ -70,6 +70,8 @@ export type EventEntry = Pick<TriggerEntry, "channel" | "event" | "match">;
 export type JobEntry = Pick<TriggerEntry, "channel" | "event" | "container"> & {
   match: { labels: string[]; from: unknown; actions: string[] };
   secrets: string[];
+  /** The repos, as `owner/name`, that the job's workflow can create issues in. The hub must allow them too. */
+  issueRepos?: string[];
   /** The events that pause and resume the job. */
   pause?: EventEntry;
   resume?: EventEntry;

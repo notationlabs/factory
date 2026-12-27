@@ -72,6 +72,7 @@ The function's argument has the issue as `issue`, the repository's name as `repo
 | `checks(pull, names)` | Waits up to two hours for GitHub Actions checks. Returns the names that `passed` and `failed`. If the default branch moves, it stops waiting and returns the rest as `pending`. |
 | `merge(pull, approvals)` | Merges the pull request's exact commit. Returns `false` if the default branch has moved. |
 | `comment(text, { on })` | Comments on the issue, or on a pull request of the job. |
+| `createIssue({ repo, title, body, pull })` | [Creates an issue in another repository](#create-issues-in-another-repository). Returns its `number` and `url`. |
 | `lock(name, { limit }, task)` | Runs `task` when no more than `limit` jobs have the lock. The limit defaults to 1, and you can leave it out. |
 
 `at` is a commit from `base()` or a pull request. The default is the default branch as it is now.
@@ -100,6 +101,12 @@ if (verdict === "large") return "This issue needs a plan from a person.";
 
 Agents' summaries are posted in public places such as the pull request. The hub keeps up to 16,000 characters of each summary.
 
+To get a text apart from the summary, describe it in `notes`. The result of `edit` or `review` then has the agent's text as `notes`, with up to 30,000 characters. It's an empty string if the agent has nothing to note, and `undefined` if it gave no answer:
+
+```ts
+const change = await edit(builder, { notes: "Facts about the API that its docs don't mention, with your evidence." });
+```
+
 ### Run commands
 
 A command can use `FACTORY_BASE_SHA`, the default branch's commit that the checkout includes, and `FACTORY_BASE_DIR`, a separate checkout of that commit. Use a script from `FACTORY_BASE_DIR` to decide which tests to run, because an agent can change the one in its own checkout.
@@ -125,6 +132,46 @@ new Job("feature", {
 ```
 
 Other steps don't get the secret. Code in the checkout can read it, so grant only the access that the step needs. A missing or empty secret prevents the step from starting.
+
+### Create issues in another repository
+
+A workflow can report something to another repository, such as a gap in its docs. The hub creates the issue as its GitHub App. The other repository doesn't need an outpost.
+
+1. The hub's owner installs the App on the other repository, and allows it in the [`issueRepos` of the hub's code host](../reference/github.md#hub-classes-codehost). Without this, no job can create issues there.
+2. The job lists the repository in its own `issueRepos`.
+3. The workflow calls `createIssue`:
+
+```ts
+new Job("feature", {
+  // …
+  issueRepos: ["acme/docs"],
+  run: async ({ repo, edit, publish, createIssue }) => {
+    const change = await edit(builder, { notes: "Facts about the API that its docs don't mention." });
+    const pull = await publish(change);
+    // …
+    if (change.notes) {
+      await createIssue({ repo: "acme/docs", title: `Missing facts from ${repo}`, body: change.notes, pull });
+    }
+  },
+});
+```
+
+Write the repository's name in the workflow. Don't take it from an agent's reply.
+
+The issue says that an agent wrote it, and links to the job's issue and to `pull`. The hub treats `body` as untrusted:
+
+- Mentions don't notify anyone, and references such as `#12` don't link to an issue.
+- HTML, Markdown links, images, footnotes, tables and formulas show as text, because they can hide text from people. URLs are still links.
+- Links to GitHub go through `redirect.github.com`, so that the page that they open doesn't show a reference.
+- Code blocks stay as they are, but only common languages are kept. Copy code from a block and not from inline code, which can have an invisible character after an `@` or a `#`.
+
+`createIssue` can't edit an issue, or add labels or assignees. Bots never match `from`, so the new issue doesn't start a trigger or a job, even if a person adds a label to it.
+
+An agent can still read the issue's text if a person copies it into an issue of their own. If the other repository has an outpost, this also happens when a person mentions its agent in a comment on the issue. Read the text first, including the ends of long lines in code blocks.
+
+The issue shows the name of the job's repository. Remember this if that repository is private and the other one is public.
+
+If the hub restarts, it looks for the issue before it tries again. If it can't create the issue, the step throws. Catch the error if the issue isn't essential. When a deploy finds that a job can't create issues in one of its `issueRepos`, it goes on with a warning.
 
 ## Rules for workflow code
 
@@ -218,7 +265,7 @@ Every running agent or command needs an instance of the job's container, and wai
 
 Your workflow decides what a change has to pass. The hub makes sure that the steps mean what they say, whatever the workflow does:
 
-- Agents and commands can't write to GitHub. They get a read-only clone, no policy tokens, and only the secrets that the step names. Only the hub publishes and merges, and the workflow can only ask for it.
+- Agents and commands can't write to GitHub, and `createIssue` gives them no token. They get a read-only clone, no policy tokens, and only the secrets that the step names. Only the hub publishes and merges, and the workflow can only ask for it.
 - `merge` needs at least one approval, and every approval must be a positive result for the exact commit. An `approved` verdict, a command that exited with 0, and checks that all passed are positive. An approval of an earlier commit doesn't count, so a change after the review can't be merged by mistake.
 - `merge` fast-forwards the default branch to the approved commit, without a force push. The commit must include the latest default branch, or `merge` returns `false`.
 - The pull request must still be open, ready for review, and on the commit that the hub published. If someone else changed it, the step fails.
@@ -274,6 +321,25 @@ reviewedPullRequest({ maxParallel: 3, workflow: (node) => { /* … */ } });
 ```
 
 Reviews and merges still take turns. A job that has built its change waits for its turn. If the default branch moved while it was building or waiting, the builder integrates it before the reviews start. The builds use a lock with the name `jobs`, and the rest uses `merge`.
+
+To report what the builder learned to another repository, set `followUp`, and list the repository in the job's `issueRepos`:
+
+```ts
+new Job("feature", {
+  // …
+  issueRepos: ["acme/docs"],
+  run: reviewedPullRequest({
+    followUp: {
+      repo: "acme/docs",
+      title: "Missing facts about the API",
+      notes: "Facts about the API that its docs don't mention. For each one, give your evidence and the test code.",
+    },
+    workflow: (node) => { /* … */ },
+  }),
+});
+```
+
+`notes` tells the builder what to write down. The reviewers see its notes with its results. After the merge, the hub [creates an issue](#create-issues-in-another-repository) with the notes of the last build that gave any. Without notes, it creates no issue. If it can't create the issue, the merge stays, and the job's issue gets the error and the notes.
 
 `check` is a command that runs before the node's agent. It prints a JSON array with the name and the status of each test, and nothing else on standard output:
 

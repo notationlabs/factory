@@ -135,6 +135,15 @@ test("bots never match, even with write access", async () => {
   assert.deepEqual(await channel.match(collaborators, delivery({ author: bot }), []), { result: "denied" });
 });
 
+test("an issue that the App created starts nothing, even when a person with access adds the label", async () => {
+  const bot = { login: "hub[bot]", bot: true, write: true };
+  const actor = { login: "alice", bot: false, write: true };
+  const selects = selector({ mention: undefined, actions: ["opened", "labeled"], labels: ["build"], from: { kind: "collaborators" } });
+  for (const event of [{ action: "opened" }, { action: "labeled", label: "build", actor }]) {
+    assert.deepEqual(await channel.match(selects, delivery({ ...event, author: bot, labels: ["build"] }), []), { result: "denied" });
+  }
+});
+
 test("receive marks bot authors", async () => {
   const fromBot = { ...commentPayload, comment: { ...commentPayload.comment, user: { login: "dependabot[bot]", type: "Bot" } } };
   const received = await channel.receive(await request("issue_comment", fromBot));

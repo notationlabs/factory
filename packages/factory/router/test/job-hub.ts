@@ -14,7 +14,7 @@ export const agent = (id: string) => ({ id, runtime: { id: "claude" } }) as Agen
 const agents = Object.fromEntries(["builder", "reviewer", "tester", "lead"].map((id) => [id, { runtime: "claude" }]));
 
 /** The report that a run's agent or command makes, or `undefined` while it works. */
-export type Work = (run: Run) => Partial<RunReport> & { verdict?: string; summary?: string } | undefined;
+export type Work = (run: Run) => Partial<RunReport> & { verdict?: string; summary?: string; notes?: string } | undefined;
 
 export const approve: Work = (run) => {
   const { command, edit } = run.job!;
@@ -37,6 +37,8 @@ export class JobHub {
   readonly main = ["base-0"];
   readonly heads = new Map<string, { branch: string; base: string; date: string }>();
   readonly comments = new Map<string, { issue: number; text: string }>();
+  /** The issues that jobs created in other repos, by their markers. */
+  readonly issues = new Map<string, { to: string; text: string }>();
   answer: (action: JobAction) => JobResponse | undefined = () => undefined;
   work: Work = approve;
   result: RunResult = "queued";
@@ -51,12 +53,12 @@ export class JobHub {
     this.outpost = {
       channels: {}, policies: {}, triggers: {}, agents,
       containers: { dev: { runtimes: ["claude"], policies: ["write"], files: {} } },
-      jobs: { change: { channel: "issues", event: "issues", match: { labels: ["build"], from: {}, actions: ["opened"] }, container: "dev", secrets: ["TOKEN"] } },
+      jobs: { change: { channel: "issues", event: "issues", match: { labels: ["build"], from: {}, actions: ["opened"] }, container: "dev", secrets: ["TOKEN"], issueRepos: ["acme/docs"] } },
     };
     this.store = {
       config: {
         connections: { "github/gh": { channel: "gh" } },
-        codeHost: { provider: "github", connection: "gh", allow: [{ owner: "acme" }] },
+        codeHost: { provider: "github", connection: "gh", allow: [{ owner: "acme" }], issueRepos: [{ repo: "acme/docs", from: [{ owner: "acme", repo: "api" }] }] },
       },
       channel: () => ({
         token: async (_repo: string, permissions: unknown) => {
@@ -93,6 +95,12 @@ export class JobHub {
       case "notice":
         if (!this.comments.has(action.marker)) this.comments.set(action.marker, { issue: action.issue, text: action.text });
         return { kind: "notified" };
+      case "issue": {
+        const { to, marker, text } = action;
+        if (!this.issues.has(marker)) this.issues.set(marker, { to, text });
+        const number = [...this.issues.keys()].indexOf(marker) + 1;
+        return { kind: "created", issue: { number, url: `https://github.com/${to}/issues/${number}` } };
+      }
       case "publish": {
         const head = `head-${action.branch}-${action.date}-${action.files[0].content}`;
         const pulls = [...new Set([...this.heads.values()].map(({ branch }) => branch))];
@@ -150,12 +158,12 @@ export class JobHub {
   finish(run: Run, report: ReturnType<Work>) {
     const watch = this.watches.get(run.id);
     if (!watch || !report) return false;
-    const { verdict, summary = "ok", ...rest } = report;
+    const { verdict, summary = "ok", notes, ...rest } = report;
     const { base, candidate } = run.job!;
     signalJob(watch, { kind: "claim" }, this.now);
     return signalJob(watch, {
       kind: "finish", text: "",
-      report: { commit: candidate?.head ?? base.sha, ...(verdict && { job: { verdict, summary } }), ...rest },
+      report: { commit: candidate?.head ?? base.sha, ...(verdict && { job: { verdict, summary, notes } }), ...rest },
     }, this.now);
   }
 

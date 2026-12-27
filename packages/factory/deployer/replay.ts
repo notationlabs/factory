@@ -1,5 +1,5 @@
 import type { Agent } from "../contracts/outpost.ts";
-import type { BaseCommit, Change, CheckResults, CommandResult, JobContext, PullRequest, Review, Workflow } from "../contracts/job.ts";
+import type { BaseCommit, Change, CheckResults, CommandResult, CreatedIssue, JobContext, PullRequest, Review, Workflow } from "../contracts/job.ts";
 import type { JobProgress, JobReplay, StepArgs, StepKind, StepRequest } from "../lib/job-protocol.ts";
 
 /** Gives the workflow the same time and random numbers in every replay. */
@@ -68,11 +68,11 @@ const run = async (workflow: Workflow, input: JobReplay, setTime: (time: number)
     repo: input.repo,
     issue: input.issue,
     base: () => step<BaseCommit>("base", {}),
-    edit: (agent, { at, base, name = agent.id, context, secrets } = {}) => quiet((async () =>
-      step<Change>("edit", { agent: agent.id, name, at: await start(at), ...(base && { base: ref(base, "`base`") }), context, secrets }))()),
-    review: <V extends string>(agent: Agent, { at, name = agent.id, verdicts, context, secrets }: Parameters<JobContext["review"]>[1] = {}) =>
+    edit: (agent, { at, base, name = agent.id, context, secrets, notes } = {}) => quiet((async () =>
+      step<Change>("edit", { agent: agent.id, name, at: await start(at), ...(base && { base: ref(base, "`base`") }), context, secrets, notes }))()),
+    review: <V extends string>(agent: Agent, { at, name = agent.id, verdicts, context, secrets, notes }: Parameters<JobContext["review"]>[1] = {}) =>
       quiet((async () => step<Review<V>>("review", {
-        agent: agent.id, name, at: await start(at), verdicts: [...(verdicts ?? ["approved", "fix"])], context, secrets,
+        agent: agent.id, name, at: await start(at), verdicts: [...(verdicts ?? ["approved", "fix"])], context, secrets, notes,
       }))()),
     exec: (command, { at, name = "exec", env, secrets } = {}) => quiet((async () =>
       step<CommandResult>("exec", { command, name, at: await start(at), env, secrets }))()),
@@ -82,6 +82,8 @@ const run = async (workflow: Workflow, input: JobReplay, setTime: (time: number)
       pull: ref(pull, "The pull request"), approvals: approvals.map((approval) => ref(approval, "An approval")),
     }),
     comment: async (text, { on } = {}) => step<void>("comment", { text, ...(on && { on: ref(on, "The pull request") }) }),
+    createIssue: async ({ repo, title, body, pull }) =>
+      step<CreatedIssue>("issue", { repo, title, body, ...(pull && { on: ref(pull, "The pull request") }) }),
     lock: async <T>(name: string, options: { limit?: number } | (() => Promise<T>), task?: () => Promise<T>) => {
       const [{ limit = 1 }, locked]: [{ limit?: number }, () => Promise<T>] = typeof options === "function" ? [{}, options] : [options, task!];
       const lock = steps.length;

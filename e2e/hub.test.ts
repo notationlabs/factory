@@ -104,7 +104,9 @@ before(async () => {
     rootKey: ROOT_KEY,
     config: {
       connections: { "github/gh": { provider: "github", source: github.app.id, credentials: {}, channel: "CHANNEL_GH" } },
-      codeHost: { provider: "github", connection: "gh", allow: [{ owner: "acme" }] },
+      codeHost: {
+        provider: "github", connection: "gh", allow: [{ owner: "acme" }], issueRepos: [{ repo: "acme/docs", from: [{ owner: "acme", repo: "api" }] }],
+      },
       services: { drafts: { binding: "DRAFTS", key: "DRAFTS_KEY" } },
     },
     channels: { CHANNEL_GH: channel({ secret: async (name) => secrets[name]!, value: (name) => values[name]! }) as unknown as RemoteChannel },
@@ -308,12 +310,12 @@ test("a new label retries a stopped issue with its updated instructions", async 
   assert.equal((await deliver(label())).jobs, undefined);
 });
 
-test("two issues build at the same time, and the second integrates the first's merge before its review", async () => {
+test("two issues build at the same time, the second integrates the first's merge before its review, and both report notes in another repo", async () => {
   git("pull", "--ff-only", "origin", "main");
   const infra = readFileSync(join(work, ".factory/infra.ts"), "utf8");
   const [, options] = infra.match(/(  requiredChecks: [^]*\n  \},\n)\}\);/)!;
   await pushOutpost('import { reviewedPullRequest } from "@notation/factory/workflows";\n' +
-    infra.replace(options, `  run: reviewedPullRequest({\n  maxParallel: 2,\n${options}}),\n`));
+    infra.replace(options, `  issueRepos: ["acme/docs"],\n  run: reviewedPullRequest({\n  maxParallel: 2,\n  followUp: { repo: "acme/docs", title: "Facts", notes: "What the docs miss." },\n${options}}),\n`));
   const base = github.git(REPO, "rev-parse", "main");
   await until("job deployment", () => status().ref === base);
   assert.equal(status().state, "deployed", status().error);
@@ -326,7 +328,13 @@ test("two issues build at the same time, and the second integrates the first's m
       action: "opened", issue, sender: issue.user, repository: { full_name: REPO, default_branch: "main" },
     }))).jobs, ["resource"]);
   }
-  for (const number of numbers) assert.match(await until(`the merge of ${number}`, () => replies(number)[0]), /merged/);
+  for (const number of numbers) assert.match(await until(`the merge of ${number}`, () => replies(number)[0]), /merged.*It created https:\/\/github.com\/acme\/docs\/issues\/\d+\./);
+  const created = github.created("acme/docs");
+  assert.equal(created.length, 2);
+  for (const { title, body } of created) {
+    assert.match(title, /^Facts \(acme\/api#\d+\)$/);
+    assert.match(body, /From https:\/\/github.com\/acme\/api\/pull\/\d+, which a job made for https:\/\/github.com\/acme\/api\/issues\/5[01]\.[^]*Ask @&#8203;alice about #&#8203;1\.$/);
+  }
 
   const runs = (agent: string) => readdirSync(root).filter((file) => file.endsWith(".args") &&
     readFileSync(join(root, file), "utf8").includes(`You are the ${agent} agent`))

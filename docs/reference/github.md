@@ -58,6 +58,20 @@ new github.CodeHost("github", {
 
 Omit `repo` on a pattern in `allow` to allow all installed repositories under `owner`.
 
+Pass optional `issueRepos` to let jobs [create issues in other repositories](../core/jobs.md#create-issues-in-another-repository). Each entry has a `repo` to create issues in, and `from`, the repositories whose jobs can do it:
+
+```ts [factory.infra.ts]
+new github.CodeHost("github", {
+  connection: gh,
+  allow: [{ owner: "acme", repo: "webapp" }],
+  issueRepos: [{ repo: "acme/docs", from: [{ owner: "acme", repo: "webapp" }] }],
+});
+```
+
+`from` takes the same patterns as `allow`. The App must be installed on `repo`, which doesn't have to be in `allow`. Without `issueRepos`, jobs can't create issues.
+
+`issueRepos` only limits jobs' `createIssue`. A [`Policy`](#outpost-classes-and-selectors-policy) with a `repo` can still give an agent a token for any repository that has the App.
+
 ### `Access`
 
 Declares who may do what on the hub. People sign in to the hub with GitHub, through the connection's App:

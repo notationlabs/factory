@@ -440,8 +440,8 @@ export const issueComments = async (auth: AppAuth, repo: string, { issue, pullRe
   }
 };
 
-/** GitHub's limit on a comment's body. */
-const MAX_COMMENT_CHARS = 65536;
+/** GitHub's limit on the body of a comment or an issue. */
+export const MAX_COMMENT_CHARS = 65536;
 
 const CUT = "\n\n…(cut)";
 

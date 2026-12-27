@@ -1892,6 +1892,7 @@ test("a resumed session holds its worktree: runs wait and post a notice once, an
   assert.deepEqual(command.filter((part) => !part.startsWith("CLAUDE_ENV_FILE=")), [
     "env",
     "DISABLE_AUTOUPDATER=1",
+    "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0",
     `CLAUDE_CONFIG_DIR=${configDir}`,
     "claude",
     "--resume",

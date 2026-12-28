@@ -131,7 +131,7 @@ GitHub only sends an `installation` webhook for a brand-new installation. If the
 | Prompt or Dockerfile edited | Rebuilds container images whose source hash changed |
 | Infra config removed | Deletes the repository's outpost config and tears down its outpost Workers |
 | Evaluation failure | Preserves the previous outpost config and records the error in `FACTORY_STATUS` |
-| Failed check | Does the same, for a policy that can't get a token. See [Deploy checks](#deploy-checks) |
+| Failed check | Does the same, for a policy that can't get a token. See [Deploy checks](#deploying-and-checking-status-deploy-checks) |
 
 Every deploy writes a JSON outcome to the repository's `FACTORY_STATUS` GitHub Actions variable, recording the deploy state, commit SHA, timestamp, build list, warnings, and any error message. Container image rebuilds also post a `factory/build <container>` check run on the pushed commit.
 

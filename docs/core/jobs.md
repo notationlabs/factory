@@ -72,7 +72,7 @@ The function's argument has the issue as `issue`, the repository's name as `repo
 | `checks(pull, names)` | Waits up to two hours for GitHub Actions checks. Returns the names that `passed` and `failed`. If the default branch moves, it stops waiting and returns the rest as `pending`. |
 | `merge(pull, approvals)` | Merges the pull request's exact commit. Returns `false` if the default branch has moved. |
 | `comment(text, { on })` | Comments on the issue, or on a pull request of the job. |
-| `createIssue({ repo, title, body, pull })` | [Creates an issue in another repository](#create-issues-in-another-repository). Returns its `number` and `url`. |
+| `createIssue({ repo, title, body, pull })` | [Creates an issue in another repository](#steps-create-issues-in-another-repository). Returns its `number` and `url`. |
 | `lock(name, { limit }, task)` | Runs `task` when no more than `limit` jobs have the lock. The limit defaults to 1, and you can leave it out. |
 
 `at` is a commit from `base()` or a pull request. The default is the default branch as it is now.
@@ -339,7 +339,7 @@ new Job("feature", {
 });
 ```
 
-`notes` tells the builder what to write down. The reviewers see its notes with its results. After the merge, the hub [creates an issue](#create-issues-in-another-repository) with the notes of the last build that gave any. Without notes, it creates no issue. If it can't create the issue, the merge stays, and the job's issue gets the error and the notes.
+`notes` tells the builder what to write down. The reviewers see its notes with its results. After the merge, the hub [creates an issue](#steps-create-issues-in-another-repository) with the notes of the last build that gave any. Without notes, it creates no issue. If it can't create the issue, the merge stays, and the job's issue gets the error and the notes.
 
 `check` is a command that runs before the node's agent. It prints a JSON array with the name and the status of each test, and nothing else on standard output:
 

@@ -58,7 +58,7 @@ new github.CodeHost("github", {
 
 Omit `repo` on a pattern in `allow` to allow all installed repositories under `owner`.
 
-Pass optional `issueRepos` to let jobs [create issues in other repositories](../core/jobs.md#create-issues-in-another-repository). Each entry has a `repo` to create issues in, and `from`, the repositories whose jobs can do it:
+Pass optional `issueRepos` to let jobs [create issues in other repositories](../core/jobs.md#steps-create-issues-in-another-repository). Each entry has a `repo` to create issues in, and `from`, the repositories whose jobs can do it:
 
 ```ts [factory.infra.ts]
 new github.CodeHost("github", {

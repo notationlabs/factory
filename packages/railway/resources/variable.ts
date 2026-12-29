@@ -26,6 +26,7 @@ type SealedVariableApi = {
 const sealedVariable = resource<SealedVariableApi>({
   type: "railway/variables/SealedVariable",
   provider: "@notation/factory-railway",
+  deletes: false,
 });
 
 const sealedVariableSchema = sealedVariable.defineSchema({

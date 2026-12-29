@@ -22,7 +22,7 @@ Run `factory infra up` and `factory infra down` from the directory containing `f
 
 ### `factory infra up`
 
-Deploys the hub by invoking `notation deploy --pretty` with optional `--credential` pass-through flags and any `loadEnv` wrapper from `factory.config.ts`:
+Deploys the hub by invoking `notation deploy` with optional `--credential` pass-through flags and any `loadEnv` wrapper from `factory.config.ts`:
 
 ```bash [Terminal]
 factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
@@ -58,7 +58,7 @@ factory infra down [--dry-run] [--yes]
 1. Runs `notation plan --json`, and prints the resources that exist, which are the ones to delete. It also prints the repos with an outpost, if `factory.config.ts` has `router` and you're signed in to that hub.
 2. Prints the resources that it doesn't delete, and why.
 3. Asks you to type `yes`.
-4. Runs `notation destroy --pretty`.
+4. Runs `notation destroy --yes`.
 
 | Flag | Behavior |
 | :--- | :--- |

@@ -153,7 +153,7 @@ Because GitHub and Cloudflare do not expose APIs to re-read or rotate an existin
 
 ```sh [Terminal]
 export GH_PRIVATE_KEY="your-github-app-private-key"
-factory infra up --credential gh-app.privateKey@<hash>=GH_PRIVATE_KEY
+factory infra up --credential '@notation/factory-github:app:gh-app.privateKey@<hash>=GH_PRIVATE_KEY'
 ```
 
 Pass `--credential` multiple times in a single `factory infra up` invocation when recovering both a private key and client secret together.

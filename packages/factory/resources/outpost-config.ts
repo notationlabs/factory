@@ -49,6 +49,7 @@ const triggerEntry = v.object({
 const outpostConfig = resource<OutpostConfigApi>({
   type: "factory/deployer/OutpostConfig",
   provider: "@notation/factory",
+  deletes: false,
 });
 
 const outpostConfigSchema = outpostConfig.defineSchema({

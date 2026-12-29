@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseFlags, wantsHelp } from "../commands/args.ts";
 import { containerResume, containerSsh, parseResumeArgs, parseSshArgs } from "../commands/container.ts";
-import { infraDown, infraReplay, infraStatus, infraUp } from "../commands/infra.ts";
+import { infraDown, infraReplay, infraStatus, infraUp, infraUpgradeState } from "../commands/infra.ts";
 import { parseJobsArgs, switchJobs } from "../commands/jobs.ts";
 import { signInTo } from "../commands/operator.ts";
 import { repoInstall, repoStatus } from "../commands/repo.ts";
@@ -11,6 +11,8 @@ const usage = `Usage:
   factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
                                  deploy the hub in this directory, and have
                                  it deploy its repos again
+  factory infra upgrade-state    upgrade the state store of the hub in this
+                                 directory to its installed Notation version
   factory infra status [--hub <url>]
                                  show each repo's last deploy, and the
                                  failed deliveries
@@ -56,6 +58,10 @@ const run = async () => {
   if (group === "infra" && command === "up") {
     const { switches, lists } = parseFlags(args, { switches: ["dry-run"], lists: ["credential"] });
     return infraUp({ dryRun: switches.has("dry-run"), credentials: lists.credential });
+  }
+  if (group === "infra" && command === "upgrade-state") {
+    parseFlags(args, {});
+    return infraUpgradeState();
   }
   if (group === "infra" && command === "status") {
     return infraStatus({ hub: parseFlags(args, { values: ["hub"] }).values.hub });

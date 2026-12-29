@@ -50,6 +50,13 @@ export const infraUp = async ({ dryRun, credentials = [] }: { dryRun: boolean; c
 };
 
 /**
+ * Creates or upgrades the state store that `notation.config.ts` names.
+ * `infraUp` creates a missing store, but never upgrades one, since other hubs
+ * and Notation apps may use the same store.
+ */
+export const infraUpgradeState = () => notation("state deploy");
+
+/**
  * Destroys the hub, once the person has seen what it deletes and typed yes.
  * `yes` skips the preview and the question, and `dryRun` stops after the
  * preview.

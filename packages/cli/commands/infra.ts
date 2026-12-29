@@ -7,6 +7,7 @@ import { operatorHub } from "./hub.ts";
 import { admin, adminIfSignedIn, knownHubs } from "./operator.ts";
 import { outpostConfigIfAny } from "./repo.ts";
 import { type HubConfig, loadConfig, shell, shellOutput } from "./shell.ts";
+import { commands, err, type Mark, mark, out } from "./style.ts";
 
 const hubDir = () => {
   const dir = process.cwd();
@@ -46,7 +47,7 @@ export const infraUp = async ({ dryRun, credentials = [] }: { dryRun: boolean; c
   const flags = credentials.map((c) => ` --credential ${quote(c)}`).join("");
   await notation(`${dryRun ? "plan" : "deploy"}${flags}`);
   if (dryRun) return;
-  console.log("\nThe hub is up. To serve a repo, run `factory repo install` in it.");
+  console.log(`\n${mark(out, "done")}${out("bold", "The hub is up.")} ${commands(out, "To serve a repo, run `factory repo install` in it.")}`);
 };
 
 /**
@@ -66,16 +67,16 @@ export const infraDown = async ({ dryRun, yes }: { dryRun: boolean; yes: boolean
     if (!dryRun && !process.stdin.isTTY) {
       throw new Error("The terminal can't answer whether to destroy the hub. Pass --yes to destroy it without being asked, or --dry-run to see what that deletes.");
     }
-    console.error("Reading what the hub has deployed…");
+    console.error(err("dim", "Reading what the hub has deployed…"));
     const printed = await shellOutput(...(await notationCommand("plan --json")));
-    const preview = downPreview(planNodes(printed), await outpostRepos());
+    const preview = downPreview(planNodes(printed), await outpostRepos(), out);
     if (!preview) {
       console.log("None of the hub's resources exist, so there's nothing to delete.");
       return;
     }
     console.log(preview);
     if (dryRun) return;
-    if (!(await confirm("\nDestroy the hub? Type yes to go on: "))) {
+    if (!(await confirm(`\n${mark(out, "question")}${out("bold", "Destroy the hub?")} Type yes to go on: `))) {
       console.log("Nothing was deleted.");
       return;
     }
@@ -108,6 +109,10 @@ const confirm = async (question: string) => {
   }
 };
 
+/** The symbol for the state of a deploy or a build. */
+const stateMark = (state: string): Mark =>
+  state === "deployed" || state === "success" ? "done" : state === "failed" || state === "failure" ? "failed" : state === "cancelled" ? "warning" : "running";
+
 const short = (ref?: string) => (ref ? ref.slice(0, 7) : undefined);
 
 /**
@@ -122,24 +127,24 @@ export const infraStatus = async ({ hub }: { hub?: string } = {}) => {
   if (!repos.repos.length) console.log("The hub has deployed no repos that you can see.");
   for (const { repo, status, builds } of repos.repos) {
     const from = status.ref ? ` from ${short(status.ref)}` : "";
-    console.log(`${repo}: ${status.state}${from} at ${status.at}`);
+    console.log(`${mark(out, stateMark(status.state))}${out("bold", repo)}: ${status.state}${out("dim", `${from} at ${status.at}`)}`);
     if (status.error) console.log(`  ${status.error.split("\n").join("\n  ")}`);
-    if (status.fix) console.log(`  Fix it on ${status.fix}`);
-    for (const warning of status.warnings ?? []) console.log(`  Warning: ${warning}`);
+    if (status.fix) console.log(`  Fix it on ${out("cyan", status.fix)}`);
+    for (const warning of status.warnings ?? []) console.log(`  ${mark(out, "warning")}${out("yellow", "Warning:")} ${warning}`);
     for (const [container, build] of Object.entries(builds)) {
-      console.log(`  ${container}: build ${build.state} at ${short(build.ref)}${build.url ? ` ${build.url}` : ""}`);
+      console.log(`  ${mark(out, stateMark(build.state))}${container}: build ${build.state}${out("dim", ` at ${short(build.ref)}`)}${build.url ? ` ${out("cyan", build.url)}` : ""}`);
     }
   }
   if (!deliveries.failed.length) {
-    console.log("\nNo deliveries that you can see failed in the last 7 days.");
+    console.log(`\n${out("dim", "No deliveries that you can see failed in the last 7 days.")}`);
     return;
   }
-  console.log("\nFailed deliveries:");
+  console.log(`\n${out("bold", "Failed deliveries:")}`);
   for (const d of deliveries.failed) {
-    console.log(`  ${d.connection}/${d.id}: ${d.event} on ${d.repo}, received ${new Date(d.received).toISOString()}`);
+    console.log(`  ${mark(out, "failed")}${out("bold", `${d.connection}/${d.id}`)}: ${d.event} on ${d.repo}${out("dim", `, received ${new Date(d.received).toISOString()}`)}`);
     for (const t of d.triggers) console.log(`    ${t.trigger}: ${t.error ?? "no reason given"}`);
   }
-  console.log("\nRun `factory infra replay` to start them again, or `factory infra replay <delivery>` for one.");
+  console.log(commands(out, "\nRun `factory infra replay` to start them again, or `factory infra replay <delivery>` for one."));
 };
 
 /** Replays one failed delivery, named as `<connection>/<id>` like `factory infra status` lists it, or all of them. */
@@ -152,8 +157,8 @@ export const infraReplay = async ({ delivery, hub }: { delivery?: string; hub?: 
     body = { connection: delivery.slice(0, slash), id: delivery.slice(slash + 1) };
   }
   const { replayed, skipped } = await admin<ReplayResult>(router, "POST", "/admin/replay", body ?? {});
-  for (const d of replayed) console.log(`Replaying ${d.connection}/${d.id}.`);
-  for (const d of skipped) console.log(`${d.connection}/${d.id} wasn't replayed. It is no longer a failed delivery, or no role lets you replay it.`);
+  for (const d of replayed) console.log(`${mark(out, "done")}Replaying ${out("bold", `${d.connection}/${d.id}`)}.`);
+  for (const d of skipped) console.log(`${mark(out, "warning")}${out("bold", `${d.connection}/${d.id}`)} wasn't replayed. It is no longer a failed delivery, or no role lets you replay it.`);
   if (!replayed.length && !skipped.length) console.log("No deliveries that you may replay failed in the last 7 days.");
   if (skipped.length && delivery) process.exitCode = 1;
 };

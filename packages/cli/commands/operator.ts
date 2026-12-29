@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import type { SessionResult, SignInResult } from "@notation/factory/router";
 import { OPERATOR_CALLBACK_URL } from "@notation/factory-github/app";
 import { openBrowser } from "./shell.ts";
+import { err, mark } from "./style.ts";
 
 /** Where the CLI keeps each hub's admin session, by the router's origin. */
 const SESSIONS_FILE = join(homedir(), ".config", "notation-factory", "sessions.json");
@@ -92,10 +93,10 @@ const signIn = async (router: string): Promise<SessionResult> => {
   const timeout = setTimeout(() => reject(new Error("The sign-in didn't finish within 5 minutes.")), SIGN_IN_TIMEOUT_MS);
   try {
     const { url } = await post<SignInResult>(router, "/admin/sign-in", { state });
-    console.error(`Sign in to the hub in your browser: ${url}`);
+    console.error(`Sign in to the hub in your browser: ${err("cyan", url)}`);
     openBrowser(url);
     const session = await post<SessionResult>(router, "/admin/session", { code: await code });
-    console.error(`Signed in to the hub as ${session.operator}.`);
+    console.error(`${mark(err, "done")}Signed in to the hub as ${err("bold", session.operator)}.`);
     return session;
   } finally {
     clearTimeout(timeout);

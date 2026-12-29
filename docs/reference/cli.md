@@ -14,6 +14,8 @@ Repository commands (`repo install`, `repo status` and `repo uninstall`) require
 
 Container commands (`container ssh` and `container resume`) run the command that the hub's deployer answers with. On Cloudflare that needs OpenSSH, and the `cf` CLI or `wrangler`. If the connection fails as it starts, with `ssh`'s exit code 255, the CLI tries again for up to 30 seconds, since a woken instance can take a few seconds to accept SSH.
 
+In a terminal, the CLI prints colours and symbols like the `notation` command does. Set `NO_COLOR=1` to turn them off. Output to a pipe or a file is always plain, unless `FORCE_COLOR` is set.
+
 ## `factory infra`
 
 Run `factory infra up`, `factory infra upgrade-state` and `factory infra down` from the directory containing `factory.infra.ts`. The other commands run from any directory.

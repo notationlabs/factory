@@ -15,6 +15,7 @@ import { connect } from "./lease.ts";
 import { admin, adminIfSignedIn, knownHubs, signedInHubs, withLeaseToken } from "./operator.ts";
 import { outpostConfig, outpostConfigIfAny, outpostDir, outpostRepo } from "./repo.ts";
 import type { OutpostCliConfig } from "./shell.ts";
+import { err, mark } from "./style.ts";
 
 export type SshArgs = {
   repo?: string;
@@ -53,14 +54,14 @@ export const parseChoice = (answer: string, count: number) => {
 
 /** Asks which of `items` to use, by number. Throws if the terminal can't answer, naming `instead`. */
 const choose = async <T>(question: string, items: T[], label: (item: T) => string, instead: string): Promise<T> => {
-  items.forEach((item, i) => console.error(`  ${i + 1}. ${label(item)}`));
+  items.forEach((item, i) => console.error(`  ${err("cyan", `${i + 1}.`)} ${label(item)}`));
   if (!process.stdin.isTTY) throw new Error(`${question} The terminal can't answer, so ${instead}.`);
   const prompt = createInterface({ input: process.stdin, output: process.stderr });
   // readline takes Ctrl+C from the process while it's open, and without this listener only pauses.
   prompt.on("SIGINT", () => process.exit(130));
   try {
     for (;;) {
-      const index = parseChoice(await prompt.question(`${question} [1-${items.length}] `), items.length);
+      const index = parseChoice(await prompt.question(`${mark(err, "question")}${err("bold", question)} ${err("dim", `[1-${items.length}]`)} `), items.length);
       if (index !== undefined) return items[index]!;
     }
   } finally {
@@ -123,11 +124,11 @@ export const containerSsh = async (args: SshArgs) => {
     if (!instances.length) {
       throw new Error(`No instance of ${container} in ${repo} has run yet. Pass --branch <branch> or --conversation <id>.`);
     }
-    console.error(`The instances of ${container} in ${repo}:`);
+    console.error(err("bold", `The instances of ${container} in ${repo}:`));
     const picked = await choose<Instance>(
       "Which instance?",
       instances,
-      (i) => `${i.name}${i.running ? " (running)" : ""}`,
+      (i) => `${i.name}${i.running ? ` ${err("green", "(running)")}` : ""}`,
       "pass --branch <branch> or --conversation <id>",
     );
     name = picked.name;
@@ -138,7 +139,7 @@ export const containerSsh = async (args: SshArgs) => {
     name,
     ...(args.command && { command: args.command }),
   };
-  console.error(`Connecting to ${name} in ${container}…`);
+  console.error(err("dim", `Connecting to ${name} in ${container}…`));
   const access = await admin<LeaseAccess>(hub, "POST", "/admin/shell", request);
   process.exitCode = await connect(access, leaseCalls(hub, "/admin/shell", "/admin/release", access));
 };
@@ -178,11 +179,11 @@ const findSession = async (args: ResumeArgs): Promise<{ hub: string; session: Se
   const { sessions } = await admin<SessionsResult>(hub, "GET", `/admin/sessions?repo=${encodeURIComponent(repo)}`);
   const resumable = sessions.filter((s) => s.resumable);
   if (!resumable.length) throw new Error(`${repo} has no sessions that can be resumed yet.`);
-  console.error(`The sessions in ${repo}:`);
+  console.error(err("bold", `The sessions in ${repo}:`));
   const session = await choose(
     "Which session?",
     resumable,
-    (s) => `${s.id}  ${s.agent} in ${s.container}, ${s.instance}${s.at ? `, last run ${age(s.at, Date.now())}` : ""}`,
+    (s) => `${err("bold", s.id)}  ${s.agent} in ${s.container}, ${s.instance}${s.at ? err("dim", `, last run ${age(s.at, Date.now())}`) : ""}`,
     "pass the session's ID or URL",
   );
   return { hub, session };
@@ -196,7 +197,7 @@ export const containerResume = async (args: ResumeArgs) => {
   const { hub, session } = await findSession(args);
   if (!session.resumable) throw new Error(`The session ${session.id} can't be resumed yet, because its runs haven't reported the agent's session.`);
   const path = `/admin/sessions/${encodeURIComponent(session.id)}`;
-  console.error(`Resuming ${session.id}, ${session.agent} in ${session.container}, ${session.instance}…`);
+  console.error(err("dim", `Resuming ${session.id}, ${session.agent} in ${session.container}, ${session.instance}…`));
   const access = await admin<LeaseAccess>(hub, "POST", `${path}/resume`, {});
   process.exitCode = await connect(access, leaseCalls(hub, `${path}/resume`, `${path}/release`, access));
 };

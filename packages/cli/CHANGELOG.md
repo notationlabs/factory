@@ -1,5 +1,15 @@
 # @notation/factory-cli
 
+## 0.20.0
+
+### Minor Changes
+
+- e4700f3: `factory infra upgrade-state` upgrades the hub's state store to the installed version of Notation. It runs `notation state deploy` with `loadEnv` from `factory.config.ts`, so you no longer need to run Notation yourself.
+
+### Patch Changes
+
+- @notation/factory-github@0.20.0
+
 ## 0.19.0
 
 ### Minor Changes

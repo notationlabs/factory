@@ -1,5 +1,11 @@
 # @notation/factory-claude
 
+## 0.20.0
+
+### Patch Changes
+
+- @notation/factory@0.20.0
+
 ## 0.19.0
 
 ### Patch Changes

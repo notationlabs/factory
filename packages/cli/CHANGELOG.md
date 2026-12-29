@@ -1,5 +1,15 @@
 # @notation/factory-cli
 
+## 0.22.0
+
+### Minor Changes
+
+- 20d30da: `factory` prints its output in colour, with the symbols that the Notation CLI uses. The output stays plain when it goes to a pipe or a file, or when `NO_COLOR` is set.
+
+### Patch Changes
+
+- @notation/factory-github@0.22.0
+
 ## 0.21.0
 
 ### Minor Changes

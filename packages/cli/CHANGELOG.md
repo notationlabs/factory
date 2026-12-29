@@ -1,5 +1,12 @@
 # @notation/factory-cli
 
+## 0.22.1
+
+### Patch Changes
+
+- 74d91ab: `factory infra up` and the other commands that run Notation keep its colours when `loadEnv` pipes the output, as `op run` does to mask secrets.
+  - @notation/factory-github@0.22.1
+
 ## 0.22.0
 
 ### Minor Changes

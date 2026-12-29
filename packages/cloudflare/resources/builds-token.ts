@@ -17,6 +17,7 @@ type BuildsTokenApi = {
 export const BuildsToken = defineResource<BuildsTokenApi>({
   type: "cloudflare/builds/BuildsToken",
   provider: "@notation/factory-cloudflare",
+  deletes: false,
 })
   .defineSchema({
     AccountId: {

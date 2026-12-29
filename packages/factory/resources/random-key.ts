@@ -12,6 +12,7 @@ type RandomKeyApi = {
 const randomKey = resource<RandomKeyApi>({
   type: "factory/keys/RandomKey",
   provider: "@notation/factory",
+  deletes: false,
 });
 
 const randomKeySchema = randomKey.defineSchema({
@@ -63,6 +64,7 @@ type RecordedKeyApi = {
 const recordedKey = resource<RecordedKeyApi>({
   type: "factory/keys/RecordedKey",
   provider: "@notation/factory",
+  deletes: false,
 });
 
 const recordedKeySchema = recordedKey.defineSchema({

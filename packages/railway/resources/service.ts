@@ -32,6 +32,7 @@ type ServiceApi = {
 const service = resource<ServiceApi>({
   type: "railway/services/Service",
   provider: "@notation/factory-railway",
+  deletes: "volumes and their data",
 });
 
 const serviceSchema = service.defineSchema({

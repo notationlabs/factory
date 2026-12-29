@@ -25,6 +25,7 @@ const apiToken = () => {
 export const OutpostWorkers = defineResource<OutpostWorkersApi>({
   type: "cloudflare/outposts/Workers",
   provider: "@notation/factory-cloudflare",
+  deletes: "outpost containers and their unpushed work",
 })
   .defineSchema({
     AccountId: { propertyType: "param", presence: "required", immutable: true, secondaryKey: true, value: v.string() },

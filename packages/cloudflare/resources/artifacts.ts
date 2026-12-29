@@ -22,6 +22,7 @@ const apiToken = () => {
 export const ArtifactsNamespace = defineResource<ArtifactsNamespaceApi>({
   type: "cloudflare/artifacts/Namespace",
   provider: "@notation/factory-cloudflare",
+  deletes: false,
 })
   .defineSchema({
     AccountId: {

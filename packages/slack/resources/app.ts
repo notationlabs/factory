@@ -13,6 +13,7 @@ type AppApi = {
 export const App = defineResource<AppApi>({
   type: "slack/apps/App",
   provider: "@notation/factory-slack",
+  deletes: false,
 })
   .defineSchema({
     name: {

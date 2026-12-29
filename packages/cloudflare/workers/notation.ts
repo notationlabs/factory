@@ -73,6 +73,9 @@ export const reconcile = async (
     lease,
     registry,
     concurrency: 4,
+    // Nobody can answer a question here. The outpost's config decides which
+    // containers exist, so a deploy deletes the others.
+    approval: "all" as const,
   };
   const runner = new WorkflowRunner(runtime, {
     logger,

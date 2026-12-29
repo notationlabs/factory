@@ -17,6 +17,7 @@ type ProjectTokenApi = {
 const projectToken = resource<ProjectTokenApi>({
   type: "railway/projects/ProjectToken",
   provider: "@notation/factory-railway",
+  deletes: false,
 });
 
 const projectTokenSchema = projectToken.defineSchema({

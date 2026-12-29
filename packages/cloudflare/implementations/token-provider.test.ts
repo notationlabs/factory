@@ -26,10 +26,10 @@ test("a token provider is a private Worker with its own secrets, which the route
     new TokenProvider("npm", { router, module: pathToFileURL(module), allowedRepos: [{ owner: "acme" }], secrets: { ADMIN: credentials.value } });
   });
   assert.deepEqual(entries, [{ npm: { binding: "TOKENS_NPM" } }, { npm: { allowedRepos: [{ owner: "acme" }] } }]);
-  const byId = new Map(resources.map((r) => [r.id, r]));
+  const byId = new Map(resources.map((r) => [r.declaredId, r]));
   assert.ok(byId.has("worker:router-tokens-npm"));
   assert.ok([...byId.keys()].some((id) => id.includes("npm-ADMIN")), "the vault has the secret");
-  assert.ok(byId.get("worker:router")!.getDependencies().some(({ id }) => id === "worker:router-tokens-npm"));
+  assert.ok(byId.get("worker:router")!.getDependencies().some(({ declaredId }) => declaredId === "worker:router-tokens-npm"));
   // Bundles the Worker with the hub's module.
   await byId.get("bundle:router-tokens-npm")!.getParams();
 });

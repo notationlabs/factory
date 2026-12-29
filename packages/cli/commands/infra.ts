@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import type { DeliveriesResult, ReplayResult, ReposResult } from "@notation/factory/router";
-import { downPreview, type HubPlan } from "./down.ts";
+import { downPreview, planNodes } from "./down.ts";
 import { operatorHub } from "./hub.ts";
 import { admin, adminIfSignedIn, knownHubs } from "./operator.ts";
 import { outpostConfigIfAny } from "./repo.ts";
@@ -35,7 +35,7 @@ const notationCommand = async (args: string) => {
   return [`${loadEnv ? `${loadEnv} ` : ""}notation ${args}`, dir] as const;
 };
 
-const notation = async (args: string) => shell(...(await notationCommand(`${args} --pretty`)));
+const notation = async (args: string) => shell(...(await notationCommand(args)));
 
 /**
  * Deploys the hub. The deploy syncs each connection with the router, and has
@@ -61,7 +61,7 @@ export const infraDown = async ({ dryRun, yes }: { dryRun: boolean; yes: boolean
     }
     console.error("Reading what the hub has deployed…");
     const printed = await shellOutput(...(await notationCommand("plan --json")));
-    const preview = downPreview(JSON.parse(printed.slice(printed.indexOf("{"))) as HubPlan, await outpostRepos());
+    const preview = downPreview(planNodes(printed), await outpostRepos());
     if (!preview) {
       console.log("None of the hub's resources exist, so there's nothing to delete.");
       return;
@@ -73,7 +73,8 @@ export const infraDown = async ({ dryRun, yes }: { dryRun: boolean; yes: boolean
       return;
     }
   }
-  await notation("destroy");
+  // The person has already said yes to Factory's question, which also covers the outposts.
+  await notation("destroy --yes");
 };
 
 /** The repos that the hub has outposts for, if `factory.config.ts` names its router and the person is signed in to it. */

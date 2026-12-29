@@ -1,5 +1,15 @@
-/** What `notation plan --json` prints, as far as `factory infra down` reads it. */
-export type HubPlan = { nodes: { id: string; type: string; decision: string }[] };
+/** A `plan.resource` event of `notation plan --json`, as far as `factory infra down` reads it. */
+export type PlanNode = { id: string; type: string; decision: string };
+
+/** The resources in what `notation plan --json` printed, which is an event on each line. */
+export const planNodes = (printed: string): PlanNode[] => {
+  // The command in `loadEnv` can print lines of its own.
+  const events = printed.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  if (!events.some(({ event }) => event === "plan.finished")) {
+    throw new Error("Notation's plan didn't finish, so Factory can't tell what the hub has deployed.");
+  }
+  return events.filter(({ event }) => event === "plan.resource");
+};
 
 /** The resources that `notation destroy` leaves in place, by type, and what to do about each. */
 const KEPT: Record<string, string> = {
@@ -13,7 +23,7 @@ const KEPT: Record<string, string> = {
  * hub's resources exist. `repos` are the repos with an outpost that the
  * person may see, when the hub could be asked for them.
  */
-export const downPreview = ({ nodes }: HubPlan, repos?: string[]): string | undefined => {
+export const downPreview = (nodes: PlanNode[], repos?: string[]): string | undefined => {
   // Deploy would create the resources that don't exist, so the others are the ones that destroy finds.
   const existing = nodes.filter(({ decision }) => decision !== "create" && decision !== "drift-recreate");
   if (!existing.length) return undefined;

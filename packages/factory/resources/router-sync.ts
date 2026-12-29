@@ -14,6 +14,7 @@ type RouterSyncApi = {
 const routerSync = resource<RouterSyncApi>({
   type: "factory/router/Sync",
   provider: "@notation/factory",
+  deletes: false,
 });
 
 const routerSyncSchema = routerSync.defineSchema({

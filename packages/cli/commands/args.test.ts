@@ -13,7 +13,10 @@ import { parseFlags, wantsHelp } from "./args.ts";
 const bin = fileURLToPath(new URL("../bin/factory.ts", import.meta.url));
 
 /** What the fake `notation plan --json` prints. */
-const PLAN = JSON.stringify({ nodes: [{ id: "router-worker", type: "cloudflare/workers/WorkerScript", decision: "noop" }] });
+const PLAN = [
+  { event: "plan.resource", id: "router-worker", type: "cloudflare/workers/WorkerScript", decision: "noop" },
+  { event: "plan.finished" },
+].map((event) => JSON.stringify(event)).join("\n");
 
 /**
  * Runs the CLI in an empty hub, or with `signedIn`, in a directory with no
@@ -95,9 +98,9 @@ test("infra up and down run Notation with their flags", async (t) => {
   assert.deepEqual(
     results.map((r) => r.calls),
     [
-      "deploy --pretty",
-      "plan --credential a.b@1=A --credential c.d@2=C --pretty",
-      "destroy --pretty",
+      "deploy",
+      "plan --credential a.b@1=A --credential c.d@2=C",
+      "destroy --yes",
     ],
   );
 });

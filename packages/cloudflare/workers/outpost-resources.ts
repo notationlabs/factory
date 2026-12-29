@@ -93,7 +93,7 @@ export const outpostResources = (
     CreateParams: { Name: string };
     UpdateParams: {};
     ReadResult: {};
-  }>({ type: "cloudflare/outposts/Repo", provider, readLagsCreate: true })
+  }>({ type: "cloudflare/outposts/Repo", provider, deletes: false, readLagsCreate: true })
     .defineSchema({ Name: key, Id: assigned } as const)
     .defineOperations({
       find: async ({ Name }) => ({ Id: found(await getRepo(token, accountId, namespace, Name), `Artifacts repo ${Name}`).id }),
@@ -122,7 +122,7 @@ export const outpostResources = (
     CreateParams: { Name: string };
     UpdateParams: {};
     ReadResult: {};
-  }>({ type: "cloudflare/outposts/Worker", provider, readLagsCreate: true })
+  }>({ type: "cloudflare/outposts/Worker", provider, deletes: "containers and their unpushed work", readLagsCreate: true })
     .defineSchema({ Name: key, Tag: assigned } as const)
     .defineOperations({
       find: async ({ Name }) => ({ Tag: found(await getWorkerTag(token, accountId, Name), `Worker ${Name}`) }),
@@ -148,7 +148,7 @@ export const outpostResources = (
     CreateParams: { Worker: string; RepoId: string; Tag: string; Hash: string };
     UpdateParams: { Hash: string };
     ReadResult: { Hash: string };
-  }>({ type: "cloudflare/outposts/Source", provider })
+  }>({ type: "cloudflare/outposts/Source", provider, deletes: false })
     .defineSchema({
       Worker: { propertyType: "param", presence: "required", immutable: true, primaryKey: true, value: v.string() },
       RepoId: key,
@@ -169,7 +169,7 @@ export const outpostResources = (
     CreateParams: { Worker: string; RepoId: string; Tag: string };
     UpdateParams: {};
     ReadResult: {};
-  }>({ type: "cloudflare/outposts/Trigger", provider, readLagsCreate: true })
+  }>({ type: "cloudflare/outposts/Trigger", provider, deletes: false, readLagsCreate: true })
     .defineSchema({ Worker: key, RepoId: key, Tag: key, Id: assigned } as const)
     .defineOperations({
       find: async ({ Worker, Tag }) => ({ Id: found(await getTrigger(token, accountId, Tag), `build trigger for ${Worker}`) }),

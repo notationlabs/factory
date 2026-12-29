@@ -12,6 +12,7 @@ type ProjectApi = {
 const project = resource<ProjectApi>({
   type: "railway/projects/Project",
   provider: "@notation/factory-railway",
+  deletes: "services and their data",
 });
 
 const projectSchema = project.defineSchema({

@@ -48,6 +48,7 @@ const githubEvent = v.picklist([
 export const App = defineResource<AppApi>({
   type: "github/apps/App",
   provider: "@notation/factory-github",
+  deletes: false,
 })
   .defineSchema({
     /**

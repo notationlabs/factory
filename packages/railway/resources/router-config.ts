@@ -38,6 +38,7 @@ const operatorsEntry = v.looseObject({ provider: v.string() });
 const routerConfig = resource<RouterConfigApi>({
   type: "railway/router/RouterConfig",
   provider: "@notation/factory-railway",
+  deletes: false,
 });
 
 const routerConfigSchema = routerConfig.defineSchema({

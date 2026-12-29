@@ -22,6 +22,7 @@ type AccessApplicationApi = {
 const accessApplication = resource<AccessApplicationApi>({
   type: "cloudflare/access/AccessApplication",
   provider: "@notation/factory-cloudflare",
+  deletes: false,
 });
 
 const accessApplicationSchema = accessApplication.defineSchema({

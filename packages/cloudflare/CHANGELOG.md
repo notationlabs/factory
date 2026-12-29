@@ -1,5 +1,11 @@
 # @notation/factory-cloudflare
 
+## 0.22.0
+
+### Patch Changes
+
+- @notation/factory@0.22.0
+
 ## 0.21.0
 
 ### Minor Changes

@@ -3,6 +3,7 @@ import { parseFlags } from "./args.ts";
 import { hubFor, outpost } from "./container.ts";
 import { operatorHub } from "./hub.ts";
 import { admin } from "./operator.ts";
+import { mark, out, plain, type Style } from "./style.ts";
 
 export type JobsArgs = { repo?: string; issue?: number; hub?: string };
 
@@ -14,11 +15,12 @@ export const parseJobsArgs = (args: string[]): JobsArgs => {
 };
 
 /** What the command prints about the jobs that it paused or resumed. */
-export const describeJobs = (action: "pause" | "resume", repo: string, issue: number | undefined, jobs: PausedJob[]): string[] => {
-  const target = issue === undefined ? repo : `${repo}#${issue}`;
+export const describeJobs = (action: "pause" | "resume", repo: string, issue: number | undefined, jobs: PausedJob[], style: Style = plain): string[] => {
+  const target = style("bold", issue === undefined ? repo : `${repo}#${issue}`);
+  const done = mark(style, "done");
   const lines = [action === "pause"
-    ? `Paused the jobs of ${target}. Jobs that are queued later wait too.`
-    : `Resumed the jobs of ${target}.`];
+    ? `${done}Paused the jobs of ${target}. Jobs that are queued later wait too.`
+    : `${done}Resumed the jobs of ${target}.`];
   for (const job of jobs) {
     const notes = action === "pause"
       ? [
@@ -26,9 +28,9 @@ export const describeJobs = (action: "pause" | "resume", repo: string, issue: nu
           ...(job.locks.length ? [`it keeps the lock ${job.locks.join(", ")}, which other jobs can be waiting for`] : []),
         ]
       : job.paused ? [issue === undefined ? "still paused, since its issue is paused" : "still paused, since its repository is paused"] : [];
-    lines.push(`  #${job.issue} ${job.name}${notes.length ? `: ${notes.join("; ")}` : ""}`);
+    lines.push(`  ${style("bold", `#${job.issue} ${job.name}`)}${notes.length ? `: ${style("yellow", notes.join("; "))}` : ""}`);
   }
-  if (!jobs.length) lines.push("  No jobs are queued or running there now.");
+  if (!jobs.length) lines.push(`  ${style("dim", "No jobs are queued or running there now.")}`);
   return lines;
 };
 
@@ -40,5 +42,5 @@ export const switchJobs = async (action: "pause" | "resume", { repo: given, issu
   const hub = named ? operatorHub({ flag: named, known: [] }) : (await hubFor(repo, undefined, config)).hub;
   const body: JobsRequest = { repo, ...(issue !== undefined && { issue }) };
   const { jobs } = await admin<JobsResult>(hub, "POST", `/admin/jobs/${action}`, body);
-  for (const line of describeJobs(action, repo, issue, jobs)) console.log(line);
+  for (const line of describeJobs(action, repo, issue, jobs, out)) console.log(line);
 };

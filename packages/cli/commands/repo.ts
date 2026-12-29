@@ -7,6 +7,7 @@ import { appGrants, appSlug, appVisibility } from "@notation/factory-github/app"
 import { lackingApps } from "@notation/factory-github/needs";
 import { collectResourceGraph } from "@notation/resource";
 import { loadConfig, openBrowser, type OutpostCliConfig, output } from "./shell.ts";
+import { commands, mark, out } from "./style.ts";
 
 /** The repo's `owner/name`, from its `origin` remote on GitHub. */
 const githubRepo = async (dir: string) => {
@@ -100,13 +101,13 @@ const readStatus = async (repo: string): Promise<FactoryStatus | undefined> => {
 /** Prints the status, and sets a failed exit code if the deploy failed. */
 const report = (repo: string, status: FactoryStatus) => {
   const from = status.ref ? ` from ${status.ref.slice(0, 7)}` : "";
-  for (const warning of status.warnings ?? []) console.log(`Warning: ${warning}`);
+  for (const warning of status.warnings ?? []) console.log(`${mark(out, "warning")}${out("yellow", "Warning:")} ${warning}`);
   if (status.state === "deployed") {
-    console.log(`${repo}'s outpost is deployed${from}.`);
+    console.log(`${mark(out, "done")}${out("bold", repo)}'s outpost is deployed${from}.`);
     return;
   }
-  console.log(`${repo}'s outpost failed to deploy${from}:\n${status.error ?? "no reason given"}`);
-  if (status.fix) console.log(`Fix it on ${status.fix}`);
+  console.log(`${mark(out, "failed")}${out("bold", repo)}'s outpost failed to deploy${from}:\n${status.error ?? "no reason given"}`);
+  if (status.fix) console.log(`Fix it on ${out("cyan", status.fix)}`);
   process.exitCode = 1;
 };
 
@@ -139,7 +140,7 @@ const settle = async (repo: string, first: FactoryStatus) => {
   while (status.state === "failed" && status.fix) {
     if (status.fix !== opened) {
       opened = status.fix;
-      console.log(`${repo}'s outpost failed to deploy:\n${status.error}\nFix it on this page, and the hub deploys again:\n  ${opened}\n`);
+      console.log(`${mark(out, "failed")}${out("bold", repo)}'s outpost failed to deploy:\n${status.error}\nFix it on this page, and the hub deploys again:\n  ${out("cyan", opened)}\n`);
       openBrowser(opened);
     }
     const next = await waitForStatus(repo, new Date(status.at), deadline - Date.now());
@@ -168,7 +169,7 @@ export const repoStatus = async ({ repo: given }: { repo?: string }) => {
   const repo = await outpostRepo(await outpostDir(), given);
   const status = await readStatus(repo);
   if (!status) {
-    console.log(`The hub hasn't deployed ${repo}. Run \`factory repo install\` in it.`);
+    console.log(commands(out, `The hub hasn't deployed ${out("bold", repo)}. Run \`factory repo install\` in it.`));
     return;
   }
   report(repo, status);
@@ -208,17 +209,17 @@ export const repoInstall = async ({ repo: given }: { repo?: string }) => {
         );
       }
       const url = `https://github.com/apps/${slug}/installations/new/permissions?suggested_target_id=${owner.id}&repository_ids[]=${repoId}`;
-      console.log(`Install the GitHub App ${slug} on ${repo}:\n  ${url}`);
+      console.log(`Install the GitHub App ${out("bold", slug)} on ${out("bold", repo)}:\n  ${out("cyan", url)}`);
       openBrowser(url);
-      await prompt.question("Press Enter when it's installed. ");
+      await prompt.question(`${mark(out, "question")}Press Enter when it's installed. `);
     }
   } finally {
     prompt.close();
   }
-  console.log(`\nWaiting for the hub to deploy ${repo}…`);
+  console.log(`\n${out("dim", `Waiting for the hub to deploy ${repo}…`)}`);
   const status = await waitForStatus(repo, since);
   if (status) return settle(repo, status);
   console.log(
-    `The hub hasn't deployed ${repo} yet. GitHub only tells the hub about a new install. If the App was already installed on ${repo}, push to .factory/ on the default branch to deploy it, then run \`factory repo status\`.`,
+    mark(out, "warning") + commands(out, `The hub hasn't deployed ${out("bold", repo)} yet. GitHub only tells the hub about a new install. If the App was already installed on ${repo}, push to .factory/ on the default branch to deploy it, then run \`factory repo status\`.`),
   );
 };

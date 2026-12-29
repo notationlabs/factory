@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import type { ShellAccess } from "@notation/factory";
 import { HubError } from "./operator.ts";
+import { err, mark, printProblem } from "./style.ts";
 
 /** Renewals are at least this far apart, including retries after a failed one. */
 export const MIN_RENEW_MS = 10_000;
@@ -27,7 +28,7 @@ export const keepLease = (
   access: Pick<ShellAccess, "lease" | "leaseMs">,
   renew: (lease: string) => Promise<Pick<ShellAccess, "leaseMs">>,
   lapsed: (status: number) => void,
-  warn: (message: string) => void = (message) => console.error(`factory: ${message}`),
+  warn: (message: string) => void = (message) => printProblem(message, "warning"),
 ): LeaseKeeper => {
   const { lease } = access;
   let until = Date.now() + access.leaseMs;
@@ -135,14 +136,15 @@ const CONNECT_RETRY: ConnectRetry = { quickMs: 5_000, forMs: 30_000, waitMs: 3_0
  * 3. Releases the lease when the command exits, unless it had lapsed.
  */
 export const connect = async (access: ShellAccess, { renew, release }: LeaseCalls, retry = CONNECT_RETRY) => {
-  for (const note of access.notes ?? []) console.error(`Note: ${note}`);
+  for (const note of access.notes ?? []) console.error(`${mark(err, "warning")}${err("yellow", "Note:")} ${note}`);
   const detach = new AbortController();
   const keeper = keepLease(access, renew, (status) => {
     const why =
       status === 410
         ? "The instance no longer has this connection's lease, because it lapsed."
         : "The hub no longer renews this connection's lease, because its lease token expired or a role no longer allows it.";
-    console.error(`\nfactory: ${why} Factory detached the session. Run the command again to connect again.`);
+    console.error();
+    printProblem(`${why} Factory detached the session. Run the command again to connect again.`);
     detach.abort();
   });
   let code: number;
@@ -153,14 +155,14 @@ export const connect = async (access: ShellAccess, { renew, release }: LeaseCall
       code = await runAttached(access.argv, access.env, detach.signal);
       const quick = Date.now() - started < retry.quickMs;
       if (code !== 255 || !quick || detach.signal.aborted || Date.now() - first >= retry.forMs) break;
-      console.error("factory: The connection failed as it started, which happens while a woken instance starts taking connections. Trying again…");
+      printProblem("The connection failed as it started, which happens while a woken instance starts taking connections. Trying again…", "warning");
       await new Promise((resolve) => setTimeout(resolve, retry.waitMs));
     }
   } finally {
     await keeper.stop();
     if (!detach.signal.aborted) {
       await release(access.lease).catch((error) =>
-        console.error(`factory: Couldn't release the lease, so the instance stays awake until it lapses: ${error instanceof Error ? error.message : error}`),
+        printProblem(`Couldn't release the lease, so the instance stays awake until it lapses: ${error instanceof Error ? error.message : error}`, "warning"),
       );
     }
   }

@@ -5,6 +5,7 @@ import { infraDown, infraReplay, infraStatus, infraUp, infraUpgradeState } from 
 import { parseJobsArgs, switchJobs } from "../commands/jobs.ts";
 import { signInTo } from "../commands/operator.ts";
 import { repoInstall, repoStatus } from "../commands/repo.ts";
+import { err, out, printProblem, type Style } from "../commands/style.ts";
 import { repoUninstall } from "../commands/uninstall.ts";
 
 const usage = `Usage:
@@ -47,12 +48,18 @@ const usage = `Usage:
 
 Add --help or -h to any command to print this, without running the command.`;
 
+/** The usage with its heading and the commands' names styled. */
+const styledUsage = (style: Style) =>
+  usage
+    .replace("Usage:", (heading) => style("bold", heading))
+    .replace(/^  factory \w+ [\w-]+/gm, (name) => `  ${style(["cyan", "bold"], name.trim())}`);
+
 const argv = process.argv.slice(2);
 const [group, command, ...args] = argv;
 
 const run = async () => {
   if (wantsHelp(argv)) {
-    console.log(usage);
+    console.log(styledUsage(out));
     return;
   }
   if (group === "infra" && command === "up") {
@@ -84,13 +91,13 @@ const run = async () => {
   if (group === "container" && command === "ssh") return containerSsh(parseSshArgs(args));
   if (group === "container" && command === "resume") return containerResume(parseResumeArgs(args));
   if (group === "jobs" && (command === "pause" || command === "resume")) return switchJobs(command, parseJobsArgs(args));
-  console.error(usage);
+  console.error(styledUsage(err));
   process.exitCode = 1;
 };
 
 try {
   await run();
 } catch (error) {
-  console.error(`factory: ${error instanceof Error ? error.message : error}`);
+  printProblem(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 }

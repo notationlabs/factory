@@ -3,6 +3,7 @@ import { hubFor } from "./container.ts";
 import { adminIfSignedIn, HubError } from "./operator.ts";
 import { connectedApps, gh, outpostConfig, outpostDir, outpostRepo } from "./repo.ts";
 import { openBrowser, output } from "./shell.ts";
+import { mark, out } from "./style.ts";
 
 const POLL_MS = 3000;
 
@@ -65,19 +66,19 @@ export const repoUninstall = async ({ repo: given, hub: flag }: { repo?: string;
   const { hub } = await hubFor(repo, flag, await outpostConfig(dir));
   const { owner } = await gh<{ owner: { login: string; type: string } }>(`repos/${repo}`);
 
-  console.log(`The hub at ${hub} deletes ${repo}'s outpost, its containers and the work in them that isn't pushed, once its GitHub App is removed from the repo.\n`);
+  console.log(`${mark(out, "warning")}The hub at ${out("cyan", hub)} deletes ${out("bold", repo)}'s outpost, its containers and the work in them that isn't pushed, once its GitHub App is removed from the repo.\n`);
   for (const slug of new Set(Object.values(slugs))) {
     const page = await installationPage(slug, owner);
-    console.log(`Remove ${repo} from the repositories of the GitHub App ${slug}, or uninstall the App from ${owner.login} if no other repo uses it:\n  ${page}`);
+    console.log(`Remove ${out("bold", repo)} from the repositories of the GitHub App ${out("bold", slug)}, or uninstall the App from ${owner.login} if no other repo uses it:\n  ${out("cyan", page)}`);
     openBrowser(page);
   }
 
-  console.log("\nWaiting for the hub to delete the outpost…");
+  console.log(`\n${out("dim", "Waiting for the hub to delete the outpost…")}`);
   const path = `/admin/serves?repo=${encodeURIComponent(repo)}`;
   if (!(await waitUntilDropped(() => adminIfSignedIn<ServesResult>(hub, "GET", path)))) {
     throw new Error(`The hub still serves ${repo}. Once its GitHub App is removed from the repo, run this again to check.`);
   }
   // The variable doesn't exist if the hub never deployed the repo.
   await output("gh", ["variable", "delete", "FACTORY_STATUS", "--repo", repo]).catch(() => {});
-  console.log(`The hub no longer serves ${repo}. You can delete .factory/ from it.`);
+  console.log(`${mark(out, "done")}The hub no longer serves ${out("bold", repo)}. You can delete .factory/ from it.`);
 };

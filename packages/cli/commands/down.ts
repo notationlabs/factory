@@ -1,3 +1,5 @@
+import { type Mark, mark, plain, type Style } from "./style.ts";
+
 /** A `plan.resource` event of `notation plan --json`, as far as `factory infra down` reads it. */
 export type PlanNode = { id: string; type: string; decision: string };
 
@@ -23,19 +25,19 @@ const KEPT: Record<string, string> = {
  * hub's resources exist. `repos` are the repos with an outpost that the
  * person may see, when the hub could be asked for them.
  */
-export const downPreview = (nodes: PlanNode[], repos?: string[]): string | undefined => {
+export const downPreview = (nodes: PlanNode[], repos?: string[], style: Style = plain): string | undefined => {
   // Deploy would create the resources that don't exist, so the others are the ones that destroy finds.
   const existing = nodes.filter(({ decision }) => decision !== "create" && decision !== "drift-recreate");
   if (!existing.length) return undefined;
-  const line = ({ type, id }: { type: string; id: string }) => `  ${type}  ${id}`;
+  const line = ({ type, id }: PlanNode, kind: Mark) => `  ${mark(style, kind)}${style("dim", type)}  ${style("bold", id)}`;
   const deleted = existing.filter(({ type }) => !(type in KEPT));
   const kept = existing.filter(({ type }) => type in KEPT);
   return [
-    "This deletes the hub's resources:",
-    ...deleted.map(line),
+    style("bold", "This deletes the hub's resources:"),
+    ...deleted.map((node) => line(node, "deleted")),
     "",
-    "It also deletes the Workers and containers of every outpost, with the work in them that isn't pushed.",
-    ...(repos?.length ? ["The outposts that you have access to are in:", ...repos.map((repo) => `  ${repo}`)] : []),
-    ...(kept.length ? ["", "It doesn't delete:", ...kept.map((node) => `${line(node)}\n    ${KEPT[node.type]}`)] : []),
+    `${mark(style, "warning")}It also deletes the Workers and containers of every outpost, with the work in them that isn't pushed.`,
+    ...(repos?.length ? ["The outposts that you have access to are in:", ...repos.map((repo) => `  ${style("bold", repo)}`)] : []),
+    ...(kept.length ? ["", style("bold", "It doesn't delete:"), ...kept.map((node) => `${line(node, "warning")}\n    ${KEPT[node.type]}`)] : []),
   ].join("\n");
 };

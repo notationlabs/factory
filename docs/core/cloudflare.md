@@ -96,8 +96,10 @@ Both also take `sqlite()` from `@notation/core/config`. Don't use it in producti
 `factory infra up` doesn't upgrade an existing store. When a Factory release says that it needs a newer store, upgrade the store before you deploy the hub:
 
 1. Update the `@notation/*` packages in the hub.
-2. Run `notation state deploy`, which deploys the store's Worker from the installed packages and keeps its state.
+2. Run `factory infra upgrade-state` in the hub's repository, which deploys the store's Worker from the installed packages and keeps its state.
 3. Run `factory infra up`.
+
+`factory infra upgrade-state` upgrades the store that `notation.config.ts` names. Other hubs and Notation apps that use the same store get the new version too.
 
 ### Change the outposts' store
 

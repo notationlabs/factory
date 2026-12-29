@@ -82,6 +82,16 @@ factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
 
 `factory infra up` uses your local cloud credentials and the router's sync key, so it requires no interactive operator sign-in once initial browser prompts complete.
 
+### `factory infra upgrade-state`
+
+Upgrade the hub's [state store](./cloudflare.md#state-store-upgrade-the-store) to the version of the installed `@notation/*` packages:
+
+```sh [Terminal]
+factory infra upgrade-state
+```
+
+Run it before `factory infra up` when a Factory release says that it needs a newer store. `factory infra up` creates the store on the first deploy, but doesn't upgrade it.
+
 ### `factory infra status`
 
 Sign in and print each repository's last deploy status, container build status, and any deliveries that failed in the last 7 days. The command lists deploys only for the repos where a role grants you `deploys:read`, and failed deliveries only for the repos where a role grants you `deliveries:read`. Without such a role, the lists are empty:

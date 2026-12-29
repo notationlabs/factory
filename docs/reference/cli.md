@@ -8,7 +8,7 @@ The `factory` binary manages Notation Factory hubs from a hub repository, connec
 @pm.add("-g @notation/factory-cli")
 ```
 
-The CLI runs on Node 22.18 or later. Hub lifecycle commands (`infra up` and `infra down`) run the `notation` command that the hub's `@notation/cli` installs.
+The CLI runs on Node 22.18 or later. Hub lifecycle commands (`infra up`, `infra upgrade-state` and `infra down`) run the `notation` command that the hub's `@notation/cli` installs.
 
 Repository commands (`repo install`, `repo status` and `repo uninstall`) require GitHub CLI (`gh`) and git.
 
@@ -16,7 +16,7 @@ Container commands (`container ssh` and `container resume`) run the command that
 
 ## `factory infra`
 
-Run `factory infra up` and `factory infra down` from the directory containing `factory.infra.ts`. The other commands run from any directory.
+Run `factory infra up`, `factory infra upgrade-state` and `factory infra down` from the directory containing `factory.infra.ts`. The other commands run from any directory.
 
 `status` and `replay` call the first of `--hub <url>`, `router` in the current directory's `factory.config.ts`, `hub` in the outpost's `.factory/config.ts`, and the only hub in `~/.config/notation-factory/sessions.json`, whether or not its session has expired. No hub, or more than one in that file, is an error.
 
@@ -32,6 +32,14 @@ factory infra up [--dry-run] [--credential <id>.<credential>@<hash>=<var>]
 | :--- | :--- |
 | `--dry-run` | Runs `notation plan` instead of `notation deploy` |
 | `--credential <spec>` | Repeatable credential override passed verbatim to `notation` |
+
+### `factory infra upgrade-state`
+
+Creates or upgrades the managed state store in `notation.config.ts` by invoking `notation state deploy`, with any `loadEnv` wrapper from `factory.config.ts`. It takes no flags, and fails if `state` isn't a managed store, such as with `sqlite()`:
+
+```bash [Terminal]
+factory infra upgrade-state
+```
 
 ### `factory infra status`
 

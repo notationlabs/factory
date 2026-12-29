@@ -1,5 +1,12 @@
 # @notation/factory-cursor
 
+## 0.19.0
+
+### Patch Changes
+
+- Updated dependencies [3b61ace]
+  - @notation/factory@0.19.0
+
 ## 0.18.0
 
 ### Patch Changes

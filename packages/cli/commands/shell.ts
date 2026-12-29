@@ -2,12 +2,21 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { out, type Style } from "./style.ts";
 
 /** The `node_modules/.bin` of `dir` and of each directory above it. */
 const binDirs = (dir: string): string[] => [
   join(dir, "node_modules", ".bin"),
   ...(dirname(dir) === dir ? [] : binDirs(dirname(dir))),
 ];
+
+/**
+ * The variables that keep a command's output in colour when `style` colours
+ * Factory's own. A `loadEnv` such as `op run` pipes the output to mask the
+ * secrets in it, so the command can't tell that it ends up in a terminal.
+ */
+export const colourEnv = (style: Style): NodeJS.ProcessEnv =>
+  process.env.FORCE_COLOR === undefined && style("bold", "x") !== "x" ? { FORCE_COLOR: "1" } : {};
 
 /**
  * Runs `command` in a shell, with the terminal's input and output. As in a
@@ -23,7 +32,7 @@ export const shellOutput = (command: string, cwd = process.cwd()) => runShell(co
 
 const runShell = (command: string, cwd: string, stdout: "inherit" | "pipe") =>
   new Promise<string>((resolve, reject) => {
-    const env = { ...process.env, PATH: [...binDirs(cwd), process.env.PATH].join(delimiter) };
+    const env = { ...process.env, ...(stdout === "inherit" && colourEnv(out)), PATH: [...binDirs(cwd), process.env.PATH].join(delimiter) };
     const child = spawn(command, { cwd, env, shell: true, stdio: ["inherit", stdout, "inherit"] });
     let printed = "";
     child.stdout?.setEncoding("utf8").on("data", (text) => (printed += text));

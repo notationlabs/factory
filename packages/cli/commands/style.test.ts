@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { stripVTControlCharacters, styleText } from "node:util";
 import { downPreview } from "./down.ts";
 import { describeJobs } from "./jobs.ts";
+import { colourEnv } from "./shell.ts";
 import { commands, mark, plain, type Style } from "./style.ts";
 
 const coloured: Style = (format, text) => styleText(format, text, { validateStream: false });
@@ -24,4 +25,18 @@ test("colour doesn't change the words of the output", () => {
   assert.match(stripVTControlCharacters(preview), /- cloudflare\/workers\/WorkerScript  router-worker/);
   const jobs = [{ issue: 7, name: "change", paused: true, running: [], locks: [] }];
   assert.equal(stripVTControlCharacters(describeJobs("pause", "acme/api", 7, jobs, coloured)[1]!), "  #7 change");
+});
+
+test("a command that Factory runs is told to use colour only when Factory does", (t) => {
+  const before = process.env.FORCE_COLOR;
+  t.after(() => {
+    if (before === undefined) delete process.env.FORCE_COLOR;
+    else process.env.FORCE_COLOR = before;
+  });
+  delete process.env.FORCE_COLOR;
+  assert.deepEqual(colourEnv(coloured), { FORCE_COLOR: "1" });
+  assert.deepEqual(colourEnv(plain), {});
+  // A value that the person set stays as it is.
+  process.env.FORCE_COLOR = "0";
+  assert.deepEqual(colourEnv(coloured), {});
 });

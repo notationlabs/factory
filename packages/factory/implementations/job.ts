@@ -2,13 +2,13 @@ import type { Selector } from "../contracts/channel.ts";
 import type { Workflow } from "../contracts/job.ts";
 import type { JobEntry } from "../contracts/outpost.ts";
 import { isRepoName } from "../lib/repos.ts";
-import { declareNodes, type PullRequestOptions, runNodes } from "../workflows/reviewed-pull-request.ts";
+import { declareNodes, findMisplacedNode, type PullRequestOptions, runNodes } from "../workflows/reviewed-pull-request.ts";
 import type { Container } from "./container.ts";
 import { OutpostGroup } from "./outpost.ts";
 
 type BaseOptions = {
   event: Selector<unknown> & { jobActions: string[] };
-  /** Runs the job's agents and commands. It needs the runtime of each agent. */
+  /** Runs the steps that don't name a container of their own. It needs the runtimes of their agents. */
   container: Container;
   /**
    * The events that pause the job. An event on an issue pauses the job of that issue, and any other event pauses this
@@ -57,11 +57,6 @@ export class Job extends OutpostGroup {
     let old: Pick<JobEntry, "nodes" | "requiredChecks"> | undefined;
     if ("workflow" in options) {
       const nodes = declareNodes(options.workflow);
-      for (const { agent } of nodes) {
-        if (!container.runtimes.some((runtime) => runtime.id === agent.runtime.id)) {
-          throw new Error(`Job ${id} needs runtime ${agent.runtime.id} in container ${container.id}`);
-        }
-      }
       run = runNodes(nodes, { requiredChecks: options.requiredChecks });
       secrets = [...new Set(nodes.flatMap((node) => node.secrets ?? []))];
       old = {
@@ -72,6 +67,8 @@ export class Job extends OutpostGroup {
       ({ run, secrets = [], issueRepos = [] } = options);
       if (typeof run !== "function") throw new Error(`Job ${id} needs a run function`);
     }
+    const misplaced = findMisplacedNode(run, container);
+    if (misplaced) throw new Error(`Job ${id} needs runtime ${misplaced.agent.runtime.id} in container ${container.id} for node ${misplaced.id}`);
     if (secrets.some((secret) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(secret))) throw new Error(`Job ${id} has an invalid secret name`);
     const invalid = issueRepos.find((repo) => !isRepoName(repo));
     if (invalid !== undefined) throw new Error(`Job ${id} needs issueRepos as owner/name, and not ${invalid}`);

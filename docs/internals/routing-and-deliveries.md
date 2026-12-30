@@ -61,7 +61,7 @@ Before responding 202, the router calls `store.inbox.receive(record)`. Because `
 
 A [job](../core/jobs.md) is a workflow that the outpost's config defines. The hub doesn't know the process. It knows how to replay the workflow and how to perform each kind of step.
 
-For a matching job, the router asks the deployer for a snapshot. The snapshot has a program with the repository's `.factory/` code and the SDK, and the outpost config that the same files evaluate to. The router saves the issue, the agents' settings, the container's file mappings and the program in the repository's `JobQueue` Durable Object before answering the webhook. Jobs with the same program share its record, and the last one deletes it.
+For a matching job, the router asks the deployer for a snapshot. The snapshot has a program with the repository's `.factory/` code and the SDK, and the outpost config that the same files evaluate to. The router saves the issue, the agents' settings, the file mappings and time limits of the outpost's containers, and the program in the repository's `JobQueue` Durable Object before answering the webhook. Jobs with the same program share its record, and the last one deletes it.
 
 The queue records each delivery ID, including deliveries it ignores while the issue is active. It accepts a fresh label event for the same issue and job after the job ended, unless it merged a pull request.
 
@@ -115,6 +115,8 @@ sequenceDiagram
 2. Otherwise, it performs the open steps, and saves the outcome of those that finish.
 
 A step's value in the workflow has the step's number. Later steps refer to a value by that number, so the hub uses its own record of a commit, a change or a verdict, and never what the workflow passes back. The files of a change stay in the hub until they're published.
+
+A step refers to its container by ID, or runs in the job's container. The hub sends the run to the outpost Worker of that container, with the settings that the job was queued with. The container has to be in the outpost's current config too, and an agent's runtime has to be in the container's current `runtimes`.
 
 A job's program doesn't change while it runs, but the hub can. The messages in `packages/factory/lib/job-protocol.ts` must stay compatible with the programs of running jobs.
 

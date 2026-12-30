@@ -1,4 +1,4 @@
-import type { Agent } from "./outpost.ts";
+import type { Agent, ContainerContract } from "./outpost.ts";
 
 export type JobIssue = { number: number; title: string; body: string | null };
 
@@ -67,6 +67,11 @@ type StepOptions = {
   name?: string;
   /** Names of outpost secrets that this step gets. The job's `secrets` must list them. */
   secrets?: string[];
+  /**
+   * The container that the step runs in a new instance of. The default is the job's `container`. An agent needs one with
+   * its runtime. The step doesn't get the container's policies.
+   */
+  container?: ContainerContract;
 };
 
 type AgentOptions = StepOptions & {
@@ -111,7 +116,7 @@ export type JobContext = {
   edit(agent: Agent, options?: EditOptions): Promise<Change>;
   /** Runs an agent that evaluates a commit, and can't change it. */
   review<Verdict extends string = DefaultVerdict>(agent: Agent, options?: ReviewOptions<Verdict>): Promise<Review<Verdict>>;
-  /** Runs a shell command in the job's container, in a clean checkout. */
+  /** Runs a shell command in a clean checkout. */
   exec(command: string, options?: ExecOptions): Promise<CommandResult>;
   /** Opens a pull request with the change, or updates the pull request that the change started from. */
   publish(change: Change, options?: { title?: string; body?: string }): Promise<PullRequest>;

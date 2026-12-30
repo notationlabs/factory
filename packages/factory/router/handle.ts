@@ -1,6 +1,6 @@
 import type { JobSnapshot, Program, savedJobProgram } from "../deployer/index.ts";
 import type { JobProgress, JobReplay } from "../lib/job-protocol.ts";
-import type { JobIssue, JobQueue } from "./jobs.ts";
+import { jobConfig, type JobIssue, type JobQueue } from "./jobs.ts";
 import type { Instance, ReleaseRequest, ShellAccess, ShellRefusal, ShellRequest } from "../contracts/hub.ts";
 import type { EventEntry, OutpostConfig, TriggerEntry } from "../contracts/outpost.ts";
 import type { AccessPermission, RepoPattern, RouterConfig, ServiceEntry } from "../contracts/router.ts";
@@ -275,13 +275,11 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
           console.error(JSON.stringify({ ...summary, job: nameOfJob, error: message(error) }));
           return json(502, { error: `The hub couldn't read the workflow of job ${nameOfJob}. ${message(error)}` });
         }
-        const { containers, agents, jobs: declared } = snapshot.outpost;
-        const saved = declared?.[nameOfJob];
+        const saved = snapshot.outpost.jobs?.[nameOfJob];
         if (!saved) return json(503, { error: `The outpost that declares job ${nameOfJob} is still being deployed.` });
-        const { files, runTimeoutMs } = containers[saved.container];
         const accepted = await store.jobs.enqueue({
           delivery: id, action, connection: key, origin, repo: delivery.repo, name: nameOfJob,
-          agents, secrets: saved.secrets, container: { id: saved.container, files, runTimeoutMs },
+          ...jobConfig(saved, snapshot.outpost),
           issue: { number: issue.number, title: issue.title, body: issue.body },
           program: snapshot.program, ...(saved.nodes && { workflow: saved }),
         });

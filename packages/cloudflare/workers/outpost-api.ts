@@ -166,6 +166,9 @@ export const imageFailure = (container: string, runtime: string, waited: number,
   return `The image with \`${runtime}\` didn't reach \`${container}\` within ${CAPACITY_WAIT_MS / 60_000} minutes. Check the container rollout.`;
 };
 
+/** Whether the image can run the agent. A job's command in a container without runtimes names none, and any image can run it. */
+const hasRuntime = (runtimes: string[] | undefined, { agent }: Pick<Run, "agent">) => !agent.runtime || Boolean(runtimes?.includes(agent.runtime));
+
 /** The Worker can reach the old image during a rollout. Only retry before POST, which may queue the run even if its response is lost. */
 export const handoffRun = async (
   run: Pick<Run, "agent">,
@@ -176,7 +179,7 @@ export const handoffRun = async (
   const body = await status.text();
   if (!status.ok) throw new Error(`The runner refused the status check with status ${status.status}: ${body}`);
   const { runtimes } = JSON.parse(body) as { runtimes?: string[] };
-  if (!runtimes?.includes(run.agent.runtime)) throw new WaitingForImage();
+  if (!hasRuntime(runtimes, run)) throw new WaitingForImage();
 
   const response = await request("http://runner/runs", {
     method: "POST",
@@ -196,4 +199,4 @@ export const handoffRun = async (
 export const isOldJobRun = (run: Run) => Boolean(run.job && "node" in run.job);
 
 /** Whether the Worker can't take the run yet. An old job queue tries again until it's replaced. */
-export const mustWait = (run: Run, runtimes: string[]) => !runtimes.includes(run.agent.runtime) || isOldJobRun(run);
+export const mustWait = (run: Run, runtimes: string[]) => !hasRuntime(runtimes, run) || isOldJobRun(run);

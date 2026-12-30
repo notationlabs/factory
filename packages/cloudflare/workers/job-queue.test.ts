@@ -298,6 +298,7 @@ test("a job without work takes the current config when it's resumed, and a job w
   assert.equal(programs().length, 2);
   const run = last();
   assert.deepEqual([run.container, run.files, (run.agent as any).model, run.job!.issue.number], ["other", { "new.txt": "new" }, "new", 2]);
+  assert.deepEqual([queue.job(1)!.containers, Object.keys(queue.job(2)!.containers!)], [undefined, ["dev", "other"]]);
   assert.deepEqual([queue.job(1)!.secrets, queue.job(2)!.secrets, queue.job(1)!.container.id], [[], ["NEW"], "dev"]);
   assert.ok(old && programs().includes(old), "the first job still uses the old program");
   await queue.report(first);

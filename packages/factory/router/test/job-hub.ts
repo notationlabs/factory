@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Workflow } from "../../contracts/job.ts";
-import type { Agent, OutpostConfig } from "../../contracts/outpost.ts";
+import type { Agent, ContainerContract, OutpostConfig } from "../../contracts/outpost.ts";
 import { replay } from "../../deployer/replay.ts";
 import type { RouterStore } from "../handle.ts";
 import {
@@ -11,6 +11,7 @@ import type { ContainerBuild } from "../admin.ts";
 import type { Run, RunReport, RunResult } from "../run.ts";
 
 export const agent = (id: string) => ({ id, runtime: { id: "claude" } }) as Agent;
+export const container = (id: string, ...runtimes: string[]) => ({ id, runtimes: runtimes.map((id) => ({ id })) }) as ContainerContract;
 const agents = Object.fromEntries(["builder", "reviewer", "tester", "lead"].map((id) => [id, { runtime: "claude" }]));
 
 /** The report that a run's agent or command makes, or `undefined` while it works. */
@@ -120,6 +121,7 @@ export class JobHub {
     this.saved.push(JSON.stringify(startJob({
       repo: "acme/api", connection: "github/gh", origin: "https://router", name: "change", action: "opened", delivery: String(number),
       issue: { number, title: "Test", body: "" }, agents, secrets: ["TOKEN"], container: { id: "dev", files: {} },
+      containers: structuredClone(this.outpost.containers),
     }, this.now)));
     return number;
   }

@@ -1,5 +1,5 @@
 import type { BaseCommit, CheckResults, JobContext, PullRequest, Review, Workflow } from "../contracts/job.ts";
-import type { Agent } from "../contracts/outpost.ts";
+import type { Agent, ContainerContract } from "../contracts/outpost.ts";
 
 // This workflow uses only what `JobContext` gives to every workflow. Copy it into a repo's `.factory/` to change it.
 
@@ -10,6 +10,10 @@ export type NodeOptions = {
   secrets?: string[];
   /** Runs in a clean checkout before the agent starts, and prints a JSON array of test names and statuses. */
   check?: string;
+  /** The container for the agent and the check. The default is the job's `container`. It needs the agent's runtime. */
+  container?: ContainerContract;
+  /** A container for the check only, which doesn't need a runtime. */
+  checkContainer?: ContainerContract;
 };
 export type DeclareNode = {
   (id: string, options: NodeOptions): NodeRef;
@@ -37,7 +41,7 @@ export type FollowUp = {
 
 export type WorkflowNode = NodeOptions & { id: string; needs: string[] };
 /** A node as JSON, with its agent's ID. */
-export type SavedNode = Omit<WorkflowNode, "agent"> & { agent: string };
+export type SavedNode = Omit<WorkflowNode, "agent" | "container" | "checkContainer"> & { agent: string };
 
 type Test = { name: string; status: "passed" | "failed" | "skipped" };
 type Result = Omit<Review, "step"> & { tests?: Test[] };
@@ -50,20 +54,28 @@ const KEEP_NOTES = "The context has the notes of the earlier builds of this chan
 
 const isName = (name: string) => /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name) && !Object.hasOwn(Object.prototype, name);
 
+const hasRuntime = (container: ContainerContract, agent: Agent) => container.runtimes?.some(({ id }) => id === agent.runtime.id);
+
 /** Calls `workflow` and checks that its nodes lead from the builder to the sign-off. */
 export const declareNodes = (workflow: PullRequestOptions["workflow"]) => {
   const nodes: WorkflowNode[] = [];
   const refs = new Set<NodeRef>();
   const end = workflow((id: string, input: NodeOptions | NodeRef[], options?: NodeOptions) => {
     const dependencies = Array.isArray(input) ? input : [];
-    const { agent, secrets, check } = Array.isArray(input) ? options! : input;
+    const { agent, secrets, check, container, checkContainer } = Array.isArray(input) ? options! : input;
     if (!isName(id) || nodes.some((node) => node.id === id)) throw new Error(`Invalid or repeated node ${id}`);
     if (dependencies.some((ref) => !refs.has(ref)) || new Set(dependencies).size !== dependencies.length) {
       throw new Error(`Node ${id} must depend on distinct earlier nodes`);
     }
     if (nodes.length && !dependencies.length) throw new Error(`Node ${id} must depend on an earlier node, since only the builder comes first`);
     if (check !== undefined && (!check.trim() || !dependencies.length)) throw new Error(`Invalid check on node ${id}`);
-    nodes.push({ id, needs: dependencies.map((ref) => ref.id), agent, secrets, check });
+    if (container && !hasRuntime(container, agent)) {
+      throw new Error(`Node ${id} needs runtime ${agent.runtime.id} in container ${container.id ?? container}`);
+    }
+    if (checkContainer && (check === undefined || !checkContainer.runtimes)) {
+      throw new Error(`Node ${id} needs a check, and a Container as its checkContainer`);
+    }
+    nodes.push({ id, needs: dependencies.map((ref) => ref.id), agent, secrets, check, container, checkContainer });
     const ref = Object.freeze({ id });
     refs.add(ref);
     return ref;
@@ -79,8 +91,8 @@ const isTest = (test: Partial<Test> | null) =>
   typeof test?.name === "string" && test.name.trim() && ["passed", "failed", "skipped"].includes(test.status as string);
 
 /** Runs a node's check. Without valid results from a command that succeeded, a failed test takes their place. */
-const runCheck = async (job: JobContext, { id, check, secrets }: WorkflowNode, pull: PullRequest): Promise<Test[]> => {
-  const { code, stdout } = await job.exec(check!, { name: `${id} check`, at: pull, secrets });
+const runCheck = async (job: JobContext, { id, check, secrets, container, checkContainer = container }: WorkflowNode, pull: PullRequest): Promise<Test[]> => {
+  const { code, stdout } = await job.exec(check!, { name: `${id} check`, at: pull, secrets, container: checkContainer });
   const failed: Test = { name: code === null ? "Check timed out" : "Check command", status: "failed" };
   let tests: Test[];
   try {
@@ -124,12 +136,20 @@ export const runNodes = (nodes: WorkflowNode[], { requiredChecks = [], maxParall
   }
   if (!Number.isInteger(maxParallel) || maxParallel < 1 || maxParallel > 10) throw new Error("maxParallel must be an integer from 1 to 10");
   if (followUp && (!followUp.repo || !followUp.title?.trim() || !followUp.notes?.trim())) throw new Error("followUp needs a repo, a title and notes");
-  return async (job) => {
+  const run: Workflow = async (job) => {
     const { outcome, pull, notes } = await job.lock("jobs", { limit: maxParallel }, () => ship(job, nodes, requiredChecks, followUp));
     // The job has released its locks, so a problem with the issue can't hold up other jobs.
     return followUp && notes ? `${outcome} ${await createFollowUp(job, followUp, pull, notes)}` : outcome;
   };
+  return Object.assign(run, { nodes });
 };
+
+/**
+ * Finds a node that has no container of its own, and whose agent the job's `container` can't run. It only knows the nodes
+ * of workflows that `runNodes` returned. A deploy can then fail, before a job has built a change that it can't review.
+ */
+export const findMisplacedNode = (run: Workflow & { nodes?: WorkflowNode[] }, container: ContainerContract) =>
+  run.nodes?.find((node) => !node.container && !hasRuntime(container, node.agent));
 
 /** Creates the issue. The change is already merged, so an error doesn't stop the job. Then the notes go on the job's issue. */
 const createFollowUp = async (job: JobContext, { repo, title }: FollowUp, pull: PullRequest, notes: string) => {
@@ -168,7 +188,7 @@ const ship = async (job: JobContext, nodes: WorkflowNode[], requiredChecks: stri
     results = {};
     checks = undefined;
     const change = await job.edit(builder.agent, {
-      name: builder.id, at: pull ?? base, base, secrets: builder.secrets, context: { task: TASK, findings, notes, results: {} },
+      name: builder.id, at: pull ?? base, base, secrets: builder.secrets, container: builder.container, context: { task: TASK, findings, notes, results: {} },
       ...(followUp && { notes: notes ? `${followUp.notes}\n${KEEP_NOTES}` : followUp.notes }),
     });
     // A build that gave no answer keeps the earlier notes. An empty answer removes them.
@@ -212,7 +232,7 @@ const ship = async (job: JobContext, nodes: WorkflowNode[], requiredChecks: stri
         if (needs.includes(false) || (node === signOff && !await passCI())) return false;
         const tests = node.check ? await runCheck(job, node, current) : undefined;
         const result = await job.review(node.agent, {
-          name: node.id, at: current, secrets: node.secrets,
+          name: node.id, at: current, secrets: node.secrets, container: node.container,
           context: {
             task: "Evaluate the commit against the issue. Request fixes for any unmet requirement.",
             results: { ...results }, tests, ...(node === signOff && { passedChecks: requiredChecks }),

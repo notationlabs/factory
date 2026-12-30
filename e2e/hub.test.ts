@@ -406,6 +406,30 @@ test("an issue opened with the pause label waits until the label is removed, and
   assert.match(await until("job completion", () => replies(61)[0]), /merged/);
 });
 
+test("the steps of a job run in the containers that they name", async () => {
+  git("pull", "--ff-only", "origin", "main");
+  await pushOutpost(`${INFRA}
+import { Job } from "@notation/factory";
+const tools = new Container("tools", { files: { "~/tools.json": { from: "tools" } } });
+new Job("containers", {
+  event: issues.issue({ labels: ["containers"], from: github.collaborators() }),
+  container: dev,
+  run: async ({ exec }) => {
+    const [own, other] = await Promise.all([exec("true"), exec('cat "$HOME/tools.json"', { name: "live", container: tools })]);
+    return own.code + other.stdout;
+  },
+});`);
+  await until("job deployment", () => status().ref === github.git(REPO, "rev-parse", "main"));
+  assert.equal(status().state, "deployed", status().error);
+  github.openIssue(REPO, 62, "alice", "Use containers", "");
+  const issue = github.issue(REPO, 62);
+  issue.labels = [{ name: "containers" }];
+  await deliver(github.webhook("issues", { action: "opened", issue, sender: issue.user, repository: { full_name: REPO, default_branch: "main" } }));
+  assert.match(await until("job completion", () => replies(62)[0]), /finished\. 0\{\s*"from": "tools"\s*\}/);
+  const runs = hub.runs.filter(({ trigger }) => trigger === "containers").map(({ container, job }) => [job!.name, container]);
+  assert.deepEqual(runs.sort(), [["exec", "dev"], ["live", "tools"]]);
+});
+
 test("Factory's own README job rejects an extra file before sign-off and merges the repair", async () => {
   git("pull", "--ff-only", "origin", "main");
   cpSync(new URL("../.factory/", import.meta.url), join(work, ".factory"), { recursive: true });

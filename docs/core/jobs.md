@@ -143,7 +143,7 @@ const large = new Container("large", {
   instanceType: "standard-4",
   runtimes: [claude.runtime],
 });
-const small = new Container("small", { instanceType: "basic", runtimes: [claude.runtime] });
+const small = new Container("small", { instanceType: "standard-1", runtimes: [claude.runtime] });
 const browser = new Container("browser", { image: "./browser.Dockerfile" });
 
 new Job("feature", {

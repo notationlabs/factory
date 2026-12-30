@@ -95,6 +95,8 @@ export type JobQueue = {
   pause(repo: string, request: PauseRequest): Promise<PausedJob[] | undefined>;
 };
 
+type ContainerSettings = Partial<Pick<OutpostConfig["containers"][string], "files" | "runTimeoutMs">>;
+
 export type JobRequest = {
   repo: string;
   connection: string;
@@ -104,7 +106,9 @@ export type JobRequest = {
   action: string;
   delivery: string;
   agents: OutpostConfig["agents"];
-  container: { id: string } & Partial<Pick<OutpostConfig["containers"][string], "files" | "runTimeoutMs">>;
+  container: { id: string } & ContainerSettings;
+  /** The containers that the job's steps can ask for, by their IDs. A job from version 0.22 or earlier has only `container`. */
+  containers?: Record<string, ContainerSettings>;
   /** The outpost secrets that the job's steps can ask for. */
   secrets: string[];
 };
@@ -190,6 +194,12 @@ export const MAX_NOTES = 30_000;
 /** How often a job that waits for a lock checks that it's still configured. */
 const LOCK_POLL_MS = 5 * 60_000;
 const CHECKS_WAIT_MS = 2 * 60 * 60_000;
+
+/** The part of the outpost's config that a job keeps from when it's queued. */
+export const jobConfig = (entry: JobEntry, { agents, containers }: OutpostConfig): Pick<JobRequest, "agents" | "secrets" | "container" | "containers"> => {
+  const settings = Object.fromEntries(Object.entries(containers).map(([id, { files, runTimeoutMs }]) => [id, { files, runTimeoutMs }]));
+  return { agents, secrets: jobSecrets(entry), container: { id: entry.container, ...settings[entry.container] }, containers: settings };
+};
 
 export const startJob = (request: JobRequest, now = Date.now()): JobState => ({
   ...request,
@@ -380,11 +390,19 @@ const shorten = (text: string, limit = 16_000, what = "summary") => {
   return text.length <= limit ? text : text.slice(0, limit - cut.length).replace(/[\uD800-\uDBFF]$/, "") + cut;
 };
 
+/** The container that the step runs in, with the settings from when the job was queued. */
+const containerOf = (job: JobState, { args: { container: id = job.container.id } }: Extract<JobStep, { kind: "edit" | "review" | "exec" }>) => {
+  const settings = id === job.container.id ? job.container : job.containers?.[id];
+  return settings && { ...settings, id };
+};
+
 const dispatch = async (
-  job: JobState, step: Extract<JobStep, { kind: "edit" | "review" | "exec" }>, channel: RemoteChannel, store: RouterStore, runtimes: string[],
-  isPaused: IsPaused,
+  job: JobState, step: Extract<JobStep, { kind: "edit" | "review" | "exec" }>, channel: RemoteChannel, store: RouterStore,
+  containers: OutpostConfig["containers"], isPaused: IsPaused,
 ) => {
-  const { connection, origin, repo, issue, container } = job;
+  const { connection, origin, repo, issue } = job;
+  const container = containerOf(job, step)!;
+  const { runtimes } = containers[container.id];
   if (!store.deployer) throw new Error("The hub has no deployer.");
   const { base, candidate } = workOf(job, step);
   const { name, secrets = [] } = step.args;
@@ -403,7 +421,8 @@ const dispatch = async (
     // A command gets only the secrets that it asks for, and no agent's account.
     runtimes: agent ? [agent.runtime] : [],
     files: container.files ?? {}, timeoutMs: container.runTimeoutMs,
-    // The outpost Worker waits for an image with the agent's runtime. A command doesn't use the one that it names.
+    // The outpost Worker waits for an image with the agent's runtime. A command names any runtime of the container, which
+    // it doesn't use, or none if the container has none.
     agent: agent && step.kind !== "exec" ? { ...agent, id: step.args.agent } : { id: name, runtime: runtimes[0] ?? "" },
     conversation: { id: `job-${id}` },
     job: {
@@ -521,9 +540,9 @@ const settle = (
 /** Runs an agent or a command. Resolves to the time of the next try, or to the outcome. */
 const attempt = async (
   job: JobState, step: Extract<JobStep, { kind: "edit" | "review" | "exec" }>, watches: Map<string, JobWatch>,
-  channel: RemoteChannel, store: RouterStore, runtimes: string[], now: number, isPaused: IsPaused,
+  channel: RemoteChannel, store: RouterStore, containers: OutpostConfig["containers"], now: number, isPaused: IsPaused,
 ): Promise<number | { outcome: unknown }> => {
-  const container = job.container.id;
+  const container = step.args.container ?? job.container.id;
   const current = step.attempt!;
   const watch = watches.get(current.id);
   // A crash after the dispatch can leave `building` on an attempt that a runner has.
@@ -544,7 +563,7 @@ const attempt = async (
     }
     if (build?.state === "queued" || build?.state === "in_progress") return now + BUILD_POLL_MS;
   }
-  const result = await dispatch(job, step, channel, store, runtimes, isPaused);
+  const result = await dispatch(job, step, channel, store, containers, isPaused);
   if (result === "paused") return now;
   if (result !== "queued") {
     current.building = true;
@@ -562,14 +581,14 @@ const attempt = async (
 /** Does the hub's part of a step. Resolves to the time of the next try, or to the outcome. */
 const perform = async (
   job: JobState, step: JobStep, act: Act, watches: Map<string, JobWatch>, channel: RemoteChannel, store: RouterStore,
-  runtimes: string[], now: number, isPaused: IsPaused,
+  containers: OutpostConfig["containers"], now: number, isPaused: IsPaused,
 ): Promise<number | { outcome: unknown }> => {
   const index = job.steps.indexOf(step);
   switch (step.kind) {
     case "edit":
     case "review":
     case "exec":
-      return attempt(job, step, watches, channel, store, runtimes, now, isPaused);
+      return attempt(job, step, watches, channel, store, containers, now, isPaused);
     case "base":
       return { outcome: await readBase(act) };
     case "publish": {
@@ -696,6 +715,7 @@ const problem = (job: JobState, step: JobStep) => {
   if (step.kind === "edit" || step.kind === "review" || step.kind === "exec") {
     const missing = step.args.secrets?.filter((secret) => !job.secrets.includes(secret));
     if (missing?.length) return `Add ${missing.join(", ")} to the secrets of job ${job.name}, so that ${step.args.name} can use them.`;
+    if (!containerOf(job, step)) return `The outpost had no container ${step.args.container} when the job was queued, and ${step.args.name} needs it.`;
   }
   if (step.kind === "lock") {
     const { name, limit } = step.args;
@@ -761,10 +781,8 @@ export const refreshJob = async (job: JobState, store: RouterStore): Promise<Pro
   }
   const { program, outpost } = await store.deployer.jobSnapshot(job.repo);
   const saved = outpost.jobs?.[job.name];
-  const container = saved && outpost.containers[saved.container];
-  if (!container) throw new Error(`The outpost that declares job ${job.name} is still being deployed.`);
-  const { files, runTimeoutMs } = container;
-  Object.assign(job, { agents: outpost.agents, secrets: jobSecrets(saved), container: { id: saved.container, files, runTimeoutMs } });
+  if (!saved) throw new Error(`The outpost that declares job ${job.name} is still being deployed.`);
+  Object.assign(job, jobConfig(saved, outpost));
   delete job.stale;
   return program;
 };
@@ -821,6 +839,10 @@ export const advanceJob = async (
       stop(job, `The workflow no longer grants the required secrets to ${args.name}.`);
       return now;
     }
+    if ("container" in args && args.container && !outpost.containers[args.container]) {
+      stop(job, `The outpost no longer has the container ${args.container}, which ${args.name} needs.`);
+      return now;
+    }
   }
   if (job.replayed !== job.ended.length) {
     if (!store.deployer?.replay) throw new Error("The hub's deployer can't run workflows.");
@@ -840,7 +862,7 @@ export const advanceJob = async (
     if (step.wake !== undefined && step.wake > now && (step.errors || !ended)) return step.wake;
     if (!(step.attempt && isOut(step.attempt, watches.get(step.attempt.id))) && await isPaused()) return now;
     try {
-      const result = await perform(job, step, act, watches, channel, store, outpost.containers[job.container.id].runtimes, now, isPaused);
+      const result = await perform(job, step, act, watches, channel, store, outpost.containers, now, isPaused);
       if (typeof result === "number") {
         delete step.errors;
         return (step.wake = result);

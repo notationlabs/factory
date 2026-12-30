@@ -20,6 +20,11 @@ export interface PolicyContract extends ResourceGroup {
   readonly provider: string;
 }
 
+/** A kind of machine, with the runtimes that its image has. */
+export interface ContainerContract extends ResourceGroup {
+  readonly runtimes: Runtime[];
+}
+
 /** A machine size given as its resources, in place of one of the provider's names. */
 export type CustomInstanceType = { vcpu: number; memoryMib: number; diskMb: number };
 

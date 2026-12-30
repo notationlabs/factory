@@ -1,4 +1,4 @@
-import type { Agent } from "../contracts/outpost.ts";
+import type { Agent, ContainerContract } from "../contracts/outpost.ts";
 import type { BaseCommit, Change, CheckResults, CommandResult, CreatedIssue, JobContext, PullRequest, Review, Workflow } from "../contracts/job.ts";
 import type { JobProgress, JobReplay, StepArgs, StepKind, StepRequest } from "../lib/job-protocol.ts";
 
@@ -32,6 +32,14 @@ const message = (error: unknown) =>
 const quiet = <T>(promise: Promise<T>) => {
   promise.catch(() => {});
   return promise;
+};
+
+const containerId = (container?: ContainerContract) => {
+  // The config runs without a type check. Without this error, a step with a wrong value would run in the job's container.
+  if (container !== undefined && (typeof container?.id !== "string" || !Array.isArray(container.runtimes))) {
+    throw new Error("The `container` of a step must be a Container.");
+  }
+  return container?.id;
 };
 
 /**
@@ -68,14 +76,18 @@ const run = async (workflow: Workflow, input: JobReplay, setTime: (time: number)
     repo: input.repo,
     issue: input.issue,
     base: () => step<BaseCommit>("base", {}),
-    edit: (agent, { at, base, name = agent.id, context, secrets, notes } = {}) => quiet((async () =>
-      step<Change>("edit", { agent: agent.id, name, at: await start(at), ...(base && { base: ref(base, "`base`") }), context, secrets, notes }))()),
-    review: <V extends string>(agent: Agent, { at, name = agent.id, verdicts, context, secrets, notes }: Parameters<JobContext["review"]>[1] = {}) =>
+    edit: (agent, { at, base, name = agent.id, context, secrets, notes, container } = {}) => quiet((async () =>
+      step<Change>("edit", {
+        agent: agent.id, name, at: await start(at), ...(base && { base: ref(base, "`base`") }), context, secrets, notes,
+        container: containerId(container),
+      }))()),
+    review: <V extends string>(agent: Agent, { at, name = agent.id, verdicts, context, secrets, notes, container }: Parameters<JobContext["review"]>[1] = {}) =>
       quiet((async () => step<Review<V>>("review", {
         agent: agent.id, name, at: await start(at), verdicts: [...(verdicts ?? ["approved", "fix"])], context, secrets, notes,
+        container: containerId(container),
       }))()),
-    exec: (command, { at, name = "exec", env, secrets } = {}) => quiet((async () =>
-      step<CommandResult>("exec", { command, name, at: await start(at), env, secrets }))()),
+    exec: (command, { at, name = "exec", env, secrets, container } = {}) => quiet((async () =>
+      step<CommandResult>("exec", { command, name, at: await start(at), env, secrets, container: containerId(container) }))()),
     publish: async (change, { title, body } = {}) => step<PullRequest>("publish", { change: ref(change, "The change"), title, body }),
     checks: async (pull, names) => step<CheckResults>("checks", { pull: ref(pull, "The pull request"), names }),
     merge: async (pull, approvals) => step<boolean>("merge", {

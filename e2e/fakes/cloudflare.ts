@@ -17,6 +17,7 @@ import {
   type RemoteService,
   type RouterConfig,
   type RouterStore,
+  type Run,
   type Watch,
 } from "@notation/factory/router";
 
@@ -60,6 +61,8 @@ export class FakeCloudflare {
   readonly deliveries = new Map<string, DeliveryRecord>();
   /** What the inbox threw while it worked on a delivery. */
   readonly errors: unknown[] = [];
+  /** The runs that the runner got. It stands for the instances of every container. */
+  readonly runs: Run[] = [];
   readonly #queue = jobQueue(() => this.#store(), this.errors);
   readonly #watches = new Map<string, Watch>();
   readonly #state = new Map<string, Buffer>();
@@ -165,6 +168,7 @@ export class FakeCloudflare {
         run: async (run) => {
           const response = await fetch(`http://127.0.0.1:${runnerPort}/runs`, { method: "POST", body: JSON.stringify(run) });
           if (!response.ok) throw new Error(`The runner answered ${response.status}: ${await response.text()}`);
+          this.runs.push(run);
           return "queued";
         },
       },

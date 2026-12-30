@@ -5,6 +5,7 @@ import * as claude from "@notation/factory-claude";
 import * as codex from "@notation/factory-codex";
 import { collectOutpost } from "../deployer/collect.ts";
 import { Container } from "./container.ts";
+import { reviewedPullRequest } from "../workflows/index.ts";
 import { Job, type JobOptions, type NodeJobOptions } from "./job.ts";
 
 type Options = Partial<JobOptions> | Pick<NodeJobOptions, "workflow" | "requiredChecks">;
@@ -81,4 +82,29 @@ test("a job declared with nodes, as before 0.15, has its nodes' secrets and stil
   ]);
   await assert.rejects(collect((_, agent) => ({ workflow: (node) => node("review", [node("build", { agent })], { agent }) })), /needs runtime codex/);
   await assert.rejects(collect((agent) => ({ workflow: (node) => node("root", { agent }) })), /sign-off/);
+});
+
+test("a deploy fails if nodes that name containers can't run in them, or a check's container has no check", async () => {
+  type Declare = Parameters<typeof reviewedPullRequest>[0]["workflow"];
+  const declare = (workflow: (agents: { coder: claude.Agent; other: codex.Agent }) => Declare) =>
+    collect((coder, other) => ({ run: reviewedPullRequest({ workflow: workflow({ coder, other }) }) }));
+  const second = () => new Container("second", { runtimes: [codex.runtime] });
+
+  await declare(({ coder, other }) => (node) => node("review", [node("build", { agent: coder })], {
+    agent: other, container: second(), check: "test.sh", checkContainer: new Container("tools", {}),
+  }));
+  await assert.rejects(declare(({ coder }) => (node) => node("review", [node("build", { agent: coder })], { agent: coder, container: second() })),
+    /Node review needs runtime claude in container second/);
+  await assert.rejects(declare(({ coder, other }) => (node) => node("review", [node("build", { agent: coder })], { agent: other, check: "test.sh", checkContainer: second() })),
+    /Job resource needs runtime codex in container dev for node review/);
+  // Factory 0.22 deployed this config, so the hub must still evaluate it.
+  await declare(({ coder, other }) => (node) => node("review", [node("build", { agent: coder })], { agent: other }));
+  for (const wrong of ["dev", null, { runtimes: [claude.runtime] }] as any[]) {
+    for (const options of [{ container: wrong }, { check: "test.sh", checkContainer: wrong }]) {
+      await assert.rejects(declare(({ coder }) => (node) => node("review", [node("build", { agent: coder })], { agent: coder, ...options })),
+        /Node review needs a Container/);
+    }
+  }
+  await assert.rejects(declare(({ coder }) => (node) => node("review", [node("build", { agent: coder })], { agent: coder, checkContainer: second() })),
+    /Node review has a checkContainer but no check/);
 });

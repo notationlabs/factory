@@ -3,14 +3,16 @@ import type { JobIssue } from "../contracts/job.ts";
 // What the hub's job queue and the isolate that runs a workflow send each other. A running job keeps the program that it
 // started with, so a later version of the hub must still understand these messages. Only add to them.
 
-type AgentArgs = { agent: string; name: string; at: number; context?: Record<string, unknown>; secrets?: string[]; notes?: string };
+/** `container` is the ID of the container that the step runs in. Without it, the step runs in the job's container. */
+type RunArgs = { name: string; at: number; secrets?: string[]; container?: string };
+type AgentArgs = RunArgs & { agent: string; context?: Record<string, unknown>; notes?: string };
 
 /** The arguments of each kind of step. A number refers to the step that made a value. */
 export type StepArgs = {
   base: {};
   edit: AgentArgs & { base?: number };
   review: AgentArgs & { verdicts: string[] };
-  exec: { command: string; name: string; at: number; env?: Record<string, string>; secrets?: string[] };
+  exec: RunArgs & { command: string; env?: Record<string, string> };
   publish: { change: number; title?: string; body?: string };
   checks: { pull: number; names: string[] };
   merge: { pull: number; approvals: number[] };

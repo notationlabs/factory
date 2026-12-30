@@ -22,6 +22,7 @@ export type {
 export type {
   Agent,
   AgentEntry,
+  ContainerContract,
   ContainerEntry,
   OutpostConfig,
   PolicyContract,

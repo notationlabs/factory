@@ -54,7 +54,9 @@ const KEEP_NOTES = "The context has the notes of the earlier builds of this chan
 
 const isName = (name: string) => /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name) && !Object.hasOwn(Object.prototype, name);
 
-const hasRuntime = (container: ContainerContract, agent: Agent) => container.runtimes?.some(({ id }) => id === agent.runtime.id);
+// The config runs without a type check, so a node can have any value as its container.
+const isContainer = (value: Partial<ContainerContract> | null) => typeof value?.id === "string" && Array.isArray(value.runtimes);
+const hasRuntime = (container: ContainerContract, agent: Agent) => container.runtimes.some(({ id }) => id === agent.runtime.id);
 
 /** Calls `workflow` and checks that its nodes lead from the builder to the sign-off. */
 export const declareNodes = (workflow: PullRequestOptions["workflow"]) => {
@@ -69,12 +71,11 @@ export const declareNodes = (workflow: PullRequestOptions["workflow"]) => {
     }
     if (nodes.length && !dependencies.length) throw new Error(`Node ${id} must depend on an earlier node, since only the builder comes first`);
     if (check !== undefined && (!check.trim() || !dependencies.length)) throw new Error(`Invalid check on node ${id}`);
-    if (container && !hasRuntime(container, agent)) {
-      throw new Error(`Node ${id} needs runtime ${agent.runtime.id} in container ${container.id ?? container}`);
+    if ([container, checkContainer].some((value) => value !== undefined && !isContainer(value))) {
+      throw new Error(`Node ${id} needs a Container as its container or checkContainer`);
     }
-    if (checkContainer && (check === undefined || !checkContainer.runtimes)) {
-      throw new Error(`Node ${id} needs a check, and a Container as its checkContainer`);
-    }
+    if (container && !hasRuntime(container, agent)) throw new Error(`Node ${id} needs runtime ${agent.runtime.id} in container ${container.id}`);
+    if (checkContainer && check === undefined) throw new Error(`Node ${id} has a checkContainer but no check`);
     nodes.push({ id, needs: dependencies.map((ref) => ref.id), agent, secrets, check, container, checkContainer });
     const ref = Object.freeze({ id });
     refs.add(ref);
@@ -144,12 +145,12 @@ export const runNodes = (nodes: WorkflowNode[], { requiredChecks = [], maxParall
   return Object.assign(run, { nodes });
 };
 
-/**
- * Finds a node that has no container of its own, and whose agent the job's `container` can't run. It only knows the nodes
- * of workflows that `runNodes` returned. A deploy can then fail, before a job has built a change that it can't review.
- */
-export const findMisplacedNode = (run: Workflow & { nodes?: WorkflowNode[] }, container: ContainerContract) =>
-  run.nodes?.find((node) => !node.container && !hasRuntime(container, node.agent));
+/** The nodes of a workflow that `runNodes` returned. */
+export const nodesOf = (run: Workflow & { nodes?: WorkflowNode[] }) => run.nodes ?? [];
+
+/** Finds a node that has no container of its own, and whose agent the job's `container` can't run. */
+export const findMisplacedNode = (nodes: WorkflowNode[], container: ContainerContract) =>
+  nodes.find((node) => !node.container && !hasRuntime(container, node.agent));
 
 /** Creates the issue. The change is already merged, so an error doesn't stop the job. Then the notes go on the job's issue. */
 const createFollowUp = async (job: JobContext, { repo, title }: FollowUp, pull: PullRequest, notes: string) => {

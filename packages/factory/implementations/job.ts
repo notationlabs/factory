@@ -2,7 +2,7 @@ import type { Selector } from "../contracts/channel.ts";
 import type { Workflow } from "../contracts/job.ts";
 import type { JobEntry } from "../contracts/outpost.ts";
 import { isRepoName } from "../lib/repos.ts";
-import { declareNodes, findMisplacedNode, type PullRequestOptions, runNodes } from "../workflows/reviewed-pull-request.ts";
+import { declareNodes, findMisplacedNode, nodesOf, type PullRequestOptions, runNodes } from "../workflows/reviewed-pull-request.ts";
 import type { Container } from "./container.ts";
 import { OutpostGroup } from "./outpost.ts";
 
@@ -67,7 +67,11 @@ export class Job extends OutpostGroup {
       ({ run, secrets = [], issueRepos = [] } = options);
       if (typeof run !== "function") throw new Error(`Job ${id} needs a run function`);
     }
-    const misplaced = findMisplacedNode(run, container);
+    const nodes = nodesOf(run);
+    // The hub also evaluates outposts that an earlier version deployed. An error here would stop all of their jobs, so a
+    // `run` whose nodes name no containers still only fails when it reaches the node.
+    const checked = "workflow" in options || nodes.some((node) => node.container || node.checkContainer);
+    const misplaced = checked && findMisplacedNode(nodes, container);
     if (misplaced) throw new Error(`Job ${id} needs runtime ${misplaced.agent.runtime.id} in container ${container.id} for node ${misplaced.id}`);
     if (secrets.some((secret) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(secret))) throw new Error(`Job ${id} has an invalid secret name`);
     const invalid = issueRepos.find((repo) => !isRepoName(repo));

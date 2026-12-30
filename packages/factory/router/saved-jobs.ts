@@ -71,8 +71,8 @@ export const readOldJob = async (
     const { nodes, requiredChecks } = old.workflow as OldWorkflow;
     return { job: upgradeJob(old as OldJob, now), program: await savedProgram(nodes, requiredChecks) };
   }
-  const { program, branch, repo, connection, origin, issue, name, action, delivery, agents, container, secrets } = old as MisplacedJob;
-  const job = startJob({ repo, connection, origin, issue, name, action, delivery, agents, container, secrets }, now);
+  const { program, branch, repo, connection, origin, issue, name, action, delivery, agents, container, containers, secrets } = old as MisplacedJob;
+  const job = startJob({ repo, connection, origin, issue, name, action, delivery, agents, container, containers, secrets }, now);
   // Version 0.14 stops a job without nodes if it gets the chance to run it.
   const outcome = old.outcome ?? (program ? undefined : `Job **${name}** can't continue after the hub's upgrade. Add its label again.`);
   return { job: { ...job, branch, ...(outcome && { outcome }) }, program: program ?? { main: "", modules: {} } };

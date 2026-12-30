@@ -121,7 +121,7 @@ export class JobHub {
     this.saved.push(JSON.stringify(startJob({
       repo: "acme/api", connection: "github/gh", origin: "https://router", name: "change", action: "opened", delivery: String(number),
       issue: { number, title: "Test", body: "" }, agents, secrets: ["TOKEN"], container: { id: "dev", files: {} },
-      containers: structuredClone(this.outpost.containers),
+      containers: Object.fromEntries(Object.entries(this.outpost.containers).map(([id, { files, runTimeoutMs }]) => [id, { files, runTimeoutMs }])),
     }, this.now)));
     return number;
   }

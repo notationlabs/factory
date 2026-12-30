@@ -173,7 +173,7 @@ The container doesn't decide which credentials a step gets:
 | Outpost secret | Steps that name it in `secrets` |
 | Tokens of the container's `policies` | No step of a job |
 
-So a step in a container that triggers also use doesn't get the tokens or secrets of those triggers.
+So a step in a container that triggers also use doesn't get the tokens or secrets of those triggers. However, all instances of a container can read and change the sessions and worktrees that its triggers have saved. If you don't trust the code that a step runs, give the step a container that no trigger uses.
 
 ### Create issues in another repository
 
@@ -406,7 +406,7 @@ const test = node("test", [implement], {
 });
 ```
 
-Nodes without a `container` use the job's. The deploy of the outpost fails if a container doesn't have the runtime of its node's agent.
+Nodes without a `container` use the job's. If you name a container on any node, the deploy of the outpost fails when an agent's runtime is missing from its container. Otherwise, the job stops when it reaches that agent.
 
 ## Move from `workflow` to `run`
 

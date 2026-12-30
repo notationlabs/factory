@@ -68,7 +68,7 @@ Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, containe
 | Option | Details |
 | --- | --- |
 | `event` | GitHub issue selector with `labels` and `from`. Jobs default to `["opened", "labeled"]`. |
-| `container` | Container with the runtimes for the job's agents. |
+| `container` | Container for the steps that don't [name another one](../core/jobs.md#steps-choose-a-container-for-a-step). It needs at least one runtime, and the runtimes of the agents that use it. |
 | `secrets` | Optional names of the outpost secrets that the job's steps can ask for. |
 | `issueRepos` | Optional repositories, as `owner/name`, that the workflow can [create issues in](../core/jobs.md#steps-create-issues-in-another-repository). The hub must allow them too. |
 | `pause`, `resume` | Optional selectors of the events that [pause and resume](../core/jobs.md#pause-and-resume-jobs) the job, from any channel. An issue selector for `resume` needs `actions`. |

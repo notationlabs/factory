@@ -84,3 +84,11 @@ test("the Worker takes a job's run in today's form, and has an older queue wait 
   assert.equal(mustWait(run({ name: "build" }), ["codex"]), true);
   assert.equal(mustWait(run({ node: { id: "build" } }), ["claude"]), true);
 });
+
+test("a job's command runs in a container without runtimes", async () => {
+  const run = { agent: { id: "exec", runtime: "" }, job: { name: "exec" } } as Run;
+  assert.equal(mustWait(run, []), false);
+  const urls: string[] = [];
+  await handoffRun(run, async (url) => (urls.push(url), url.endsWith("/status") ? Response.json({ runtimes: [] }) : new Response(null, { status: 202 })), new AbortController().signal);
+  assert.deepEqual(urls, ["http://runner/status", "http://runner/runs"]);
+});

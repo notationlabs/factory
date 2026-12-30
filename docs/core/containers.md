@@ -25,7 +25,7 @@ const dev = new Container("dev", {
 | `image` | Dockerfile path relative to `.factory/`, built with `.factory/` as context |
 | `instanceType` | Machine size: a provider's size name, or `{ vcpu, memoryMib, diskMb }`; defaults to `"standard-1"` on Cloudflare |
 | `runTimeout` | Longest that an agent may take in one run, such as `"45m"` or `"4h"`, from 1 minute to 12 hours; defaults to `"2h"` |
-| `runtimes` | List of unique runtime definitions whose credentials and CLIs the container needs |
+| `runtimes` | List of unique runtime definitions whose credentials and CLIs the container needs. Without any, it can only run the [commands of jobs](./jobs.md#steps-choose-a-container-for-a-step) |
 | `policies` | List of policy objects whose short-lived tokens the container may request |
 | `files` | Map of `~/...` target paths to `.factory/` file paths or inline JSON objects |
 

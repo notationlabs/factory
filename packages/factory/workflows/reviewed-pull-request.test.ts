@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JobResponse } from "../router/jobs.ts";
-import { agent, approve, JobHub, type Work } from "../router/test/job-hub.ts";
+import { agent, approve, container, JobHub, type Work } from "../router/test/job-hub.ts";
 import { reviewedPullRequest } from "./index.ts";
 
 const workflow = (requiredChecks: string[] = ["ci"], maxParallel?: number) => reviewedPullRequest({
@@ -45,6 +45,28 @@ test("the agents run in the order of their dependencies, and the merge has every
   assert.match(hub.outcome()!, new RegExp(`finished\\. It merged #100 at ${hub.main.at(-1)}\\.$`));
   assert.deepEqual(hub.actions.map(({ kind }) => kind), ["base", "publish", "base", "checks", "checks", "merge", "notice", "notice"]);
   assert.match(threads(hub, 100)[0], /#### review \(approved\)[^]*- passed — live[^]*- passed — ci/);
+});
+
+test("a node's container runs its agent and its check, unless the check has its own", async () => {
+  const small = container("small", "claude");
+  const tools = container("tools");
+  const hub = new JobHub(reviewedPullRequest({
+    workflow: (node) => {
+      const build = node("build", { agent: agent("builder"), container: container("large", "claude") });
+      const review = node("review", [build], { agent: agent("reviewer"), container: small, check: "lint" });
+      const live = node("live", [build], { agent: agent("tester"), container: small, check: "live", checkContainer: tools });
+      const smoke = node("smoke", [build], { agent: agent("tester"), check: "smoke", checkContainer: tools });
+      return node("sign", [review, live, smoke], { agent: agent("lead") });
+    },
+  }));
+  for (const id of ["large", "small"]) hub.outpost.containers[id] = { ...hub.outpost.containers.dev };
+  hub.outpost.containers.tools = { runtimes: [], policies: [], files: {} };
+  hub.enqueue();
+  await hub.settle();
+  assert.match(hub.outcome()!, /merged/);
+  assert.deepEqual(Object.fromEntries(hub.runs.map(({ job, container }) => [job!.name, container])), {
+    build: "large", "review check": "small", review: "small", "live check": "tools", live: "small", "smoke check": "tools", smoke: "dev", sign: "dev",
+  });
 });
 
 test("the builder gets the findings of every review of the round, and the new commit is reviewed again", async () => {

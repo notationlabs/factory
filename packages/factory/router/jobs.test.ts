@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Workflow } from "../contracts/job.ts";
 import type { JobWatch } from "./jobs.ts";
-import { signalJob } from "./jobs.ts";
-import { LOST_AFTER_MS } from "./run.ts";
-import { agent, approve, JobHub } from "./test/job-hub.ts";
+import { jobConfig, signalJob } from "./jobs.ts";
+import { LOST_AFTER_MS, verifyTokenTicket } from "./run.ts";
+import { agent, approve, container, JobHub } from "./test/job-hub.ts";
 
 const builder = agent("builder");
 const reviewer = agent("reviewer");
@@ -208,6 +208,104 @@ test("a command runs in the container as it is now, and an agent whose runtime w
   });
   assert.equal(hub.runs.find(({ job }) => job!.command)!.agent.runtime, "codex");
   assert.match(hub.outcome()!, /The container dev doesn't list the runtime claude, which reviewer needs/);
+});
+
+const small = container("small", "claude");
+const tools = container("tools");
+const mixed: Workflow = async ({ edit, exec, review, publish, merge }) => {
+  const pull = await publish(await edit(builder));
+  const tests = await exec("pnpm test", { at: pull, container: tools, secrets: ["TOKEN"] });
+  const verdict = await review(reviewer, { at: pull, container: small });
+  await merge(pull, [tests, verdict]);
+};
+const withContainers = (hub: JobHub) => Object.assign(hub.outpost.containers, {
+  small: { runtimes: ["claude", "codex"], policies: ["write"], files: { "~/small": "small" }, runTimeoutMs: 60_000 },
+  tools: { runtimes: [], policies: ["write"], files: { "~/tools": "tools" }, runTimeoutMs: 120_000 },
+});
+
+test("each step runs in the container that it names, or else in the job's", async () => {
+  const hub = await run(mixed, withContainers);
+  assert.match(hub.outcome()!, /finished/);
+  assert.deepEqual(hub.runs.map(({ container, files, timeoutMs, agent }) => [container, files, timeoutMs, agent.runtime]), [
+    ["dev", {}, undefined, "claude"],
+    ["tools", { "~/tools": "tools" }, 120_000, ""],
+    ["small", { "~/small": "small" }, 60_000, "claude"],
+  ]);
+});
+
+test("a step's container gives it no policies, and no accounts or secrets that the step doesn't need", async () => {
+  const hub = await run(mixed, withContainers);
+  assert.deepEqual(hub.runs.map(({ runtimes, job, tokens, providerTokens }) => [runtimes, job!.secrets, tokens, providerTokens]), [
+    [["claude"], [], [], undefined], [[], ["TOKEN"], [], undefined], [["claude"], [], [], undefined],
+  ]);
+  for (const { container, refresh: { ticket, signature } } of hub.runs) {
+    assert.deepEqual([ticket.container, ticket.job], [container, true]);
+    assert.ok(await verifyTokenTicket("root", ticket, signature));
+  }
+});
+
+test("a job keeps the settings of its steps' containers from when it was queued", async () => {
+  const hub = await run(mixed, (hub) => {
+    withContainers(hub);
+    const { work } = hub;
+    hub.work = (run) => {
+      hub.outpost.containers.small.files = { "~/small": "new" };
+      return work(run);
+    };
+  });
+  assert.deepEqual(hub.runs.at(-1)!.files, { "~/small": "small" });
+  const { containers, container } = jobConfig(hub.outpost.jobs!.change, hub.outpost);
+  assert.deepEqual([container, containers!.tools], [{ id: "dev", files: {}, runTimeoutMs: undefined }, { files: { "~/tools": "tools" }, runTimeoutMs: 120_000 }]);
+});
+
+test("a step stops the job before it starts if its container is unknown, removed or without the agent's runtime", async () => {
+  const unknown = await run(mixed);
+  assert.match(unknown.outcome()!, /The outpost had no container tools when the job was queued, and exec needs it/);
+  const incapable = await run(async ({ review }) => { await review(reviewer, { container: tools }); }, withContainers);
+  assert.match(incapable.outcome()!, /The container tools doesn't list the runtime claude, which reviewer needs/);
+  assert.equal(incapable.runs.length, 0);
+  const removed = await run(mixed, (hub) => {
+    withContainers(hub);
+    const { work } = hub;
+    hub.work = (run) => {
+      delete hub.outpost.containers.tools;
+      return work(run);
+    };
+  });
+  assert.match(removed.outcome()!, /The outpost no longer has the container tools, which exec needs/);
+  for (const hub of [unknown, removed]) assert.deepEqual(hub.names(), ["builder"]);
+});
+
+test("a step whose container isn't a Container doesn't run in the job's container instead", async () => {
+  for (const wrong of ["small", null, { id: "small" }]) {
+    const hub = await run(async ({ exec }) => { await exec("test", { container: wrong as any }); }, withContainers);
+    assert.match(hub.outcome()!, /The `container` of a step must be a Container/);
+    assert.equal(hub.runs.length, 0);
+  }
+});
+
+test("a step waits for the build of its own container", async () => {
+  const hub = new JobHub(async ({ exec }) => { await exec("test", { container: tools }); });
+  withContainers(hub);
+  hub.result = "building";
+  hub.store.deploys!.build = async (_repo, container) => container === "tools" ? { state: "failure", ref: "main", at: "now" } : undefined;
+  hub.enqueue();
+  await hub.settle();
+  hub.now += 60_000;
+  await hub.settle();
+  assert.match(hub.outcome()!, /The build for tools failed/);
+});
+
+test("a job that was queued before steps had containers goes on in its own container", async () => {
+  const hub = new JobHub(ship);
+  hub.enqueue();
+  for (let i = 0; i < 4; i++) await hub.tick();
+  const { containers, ...job } = hub.job();
+  assert.ok(containers && job.steps.at(-1)!.attempt);
+  hub.saved[0] = JSON.stringify(job);
+  await hub.settle();
+  assert.match(hub.outcome()!, /merged/);
+  assert.deepEqual(hub.runs.map(({ container }) => container), ["dev", "dev", "dev"]);
 });
 
 test("a hub step that fails is tried again, then becomes the workflow's error", async () => {

@@ -77,7 +77,7 @@ The function's argument has the issue as `issue`, the repository's name as `repo
 
 `at` is a commit from `base()` or a pull request. The default is the default branch as it is now.
 
-`edit`, `review` and `exec` each run in a new container with a fresh checkout. They also accept a `name` for messages, and the `secrets` that they need. A step that fails throws an error, which the workflow can catch. For example, `edit` and `review` throw when the agent replies that it's blocked.
+`edit`, `review` and `exec` each run in a new container with a fresh checkout. They also accept a `name` for messages, the `secrets` that they need, and a [`container` of their own](#steps-choose-a-container-for-a-step). A step that fails throws an error, which the workflow can catch. For example, `edit` and `review` throw when the agent replies that it's blocked.
 
 Steps that don't depend on each other can run at the same time:
 
@@ -132,6 +132,48 @@ new Job("feature", {
 ```
 
 Other steps don't get the secret. Code in the checkout can read it, so grant only the access that the step needs. A missing or empty secret prevents the step from starting.
+
+### Choose a container for a step
+
+Steps run in the job's `container`, unless they name another one. For example, this job builds in a large container, reviews in a small one, and runs its live tests in one that has a browser and no agent:
+
+```ts [.factory/infra.ts]
+const large = new Container("large", {
+  image: "./Dockerfile",
+  instanceType: "standard-4",
+  runtimes: [claude.runtime],
+});
+const small = new Container("small", { instanceType: "standard-1", runtimes: [claude.runtime] });
+const browser = new Container("browser", { image: "./browser.Dockerfile" });
+
+new Job("feature", {
+  // …
+  container: large,
+  secrets: ["TEST_API_TOKEN"],
+  run: async ({ edit, exec, review, publish, merge }) => {
+    const pull = await publish(await edit(builder));
+    const [opinion, tests] = await Promise.all([
+      review(reviewer, { at: pull, container: small }),
+      exec("npm run test:live", { at: pull, container: browser, secrets: ["TEST_API_TOKEN"] }),
+    ]);
+    await merge(pull, [opinion, tests]);
+  },
+});
+```
+
+The step gets the container's image, machine size, `files` and `runTimeout`. Each step still starts with a fresh checkout, so a file that one step writes isn't there in the next one, whichever containers they use.
+
+An agent needs a container with its runtime. If the container doesn't have it, the step throws before an instance starts. A command doesn't need a runtime, so its container can leave out `runtimes`.
+
+The container doesn't decide which credentials a step gets:
+
+| Credential | Who gets it |
+| :--- | :--- |
+| Account of a runtime | An agent, only for its own runtime. A command gets no account |
+| Outpost secret | Steps that name it in `secrets` |
+| Tokens of the container's `policies` | No step of a job |
+
+So a step in a container that triggers also use doesn't get the tokens or secrets of those triggers. However, all instances of a container can read and change the sessions and worktrees that its triggers have saved. If you don't trust the code that a step runs, give the step a container that no trigger uses.
 
 ### Create issues in another repository
 
@@ -194,7 +236,7 @@ If a job stops, fix the cause and apply the label again. This starts a new job w
 A job keeps the config that it was queued with. The hub saves the workflow, the files that it imports, the agents' settings and the version of Factory's SDK, so a deploy doesn't change a running job. A job that you [pause](#pause-and-resume-jobs) before it does any work is the exception. Two things come from elsewhere:
 
 - The agents' prompts and startup files come from the commit that the step's checkout is based on.
-- If you remove the job, its container, or a runtime or secret that it uses, its running jobs stop.
+- If you remove the job, its container, or a runtime, a secret or another container that its steps use, its running jobs stop.
 
 ## Pause and resume jobs
 
@@ -259,7 +301,7 @@ const change = await lock("build", { limit: 3 }, () => edit(builder));
 
 If jobs ask for different limits, the lowest one applies. If a job needs two locks at the same time, take them in the same order in every workflow. Otherwise two jobs can wait for each other forever.
 
-Every running agent or command needs an instance of the job's container, and waits if [`maxInstances`](./containers.md) are in use. Builders can run your tests at the same time, so give anything that they create outside the container a unique name.
+Every running agent or command needs an instance of its container, and waits if [`maxInstances`](./containers.md) are in use. The limit applies to each container separately. Builders can run your tests at the same time, so give anything that they create outside the container a unique name.
 
 ## What Factory guarantees
 
@@ -351,6 +393,20 @@ new Job("feature", {
 ```
 
 The agent gets the results as `tests`. A failed or skipped test requests a repair even if the agent approves. So does a command that fails, times out or prints something else.
+
+A node can run in a [container of its own](#steps-choose-a-container-for-a-step), which its check uses too. Set `checkContainer` to run the check somewhere else:
+
+```ts
+const test = node("test", [implement], {
+  agent: tester,
+  container: small,
+  check: 'node "$FACTORY_BASE_DIR/.factory/check.mjs"',
+  checkContainer: browser,
+  secrets: ["TEST_API_TOKEN"],
+});
+```
+
+Nodes without a `container` use the job's. If you name a container on any node, the deploy of the outpost fails when an agent's runtime is missing from its container. Otherwise, the job stops when it reaches that agent.
 
 ## Move from `workflow` to `run`
 

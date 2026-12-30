@@ -105,6 +105,7 @@ import { reviewers } from "./lib/reviewers.ts";
 
 const event = github.Connection.get("gh").channel({ id: "issues" }).issue({ labels: ["build"], from: github.collaborators() });
 const container = new Container("dev", { runtimes: [claude.runtime] });
+const tools = new Container("tools", {});
 const builder = new claude.Agent("builder", { model: "claude-opus-5-5" });
 
 new Job("own", {
@@ -113,7 +114,7 @@ new Job("own", {
     if (issue.title === "network") await fetch("https://example.com");
     if (issue.title === "clock") return String(Date.now()) + " " + String(Math.random());
     const pull = await publish(await edit(builder, { at: await base() }));
-    const tests = await exec("pnpm test", { at: pull });
+    const tests = await exec("pnpm test", { at: pull, container: tools });
     return await merge(pull, [tests]) ? "Merged." : "Moved.";
   },
 });
@@ -146,6 +147,7 @@ test("a job's workflow replays in a loaded Worker, with its imports, a fixed clo
     assert.equal(end, undefined);
   }
   assert.deepEqual((await replay(results)).end, { text: "Merged." });
+  assert.deepEqual((await replay(results)).steps[3].args, { command: "pnpm test", name: "exec", at: 2, container: "tools" });
   assert.deepEqual((await replay(results)).steps.at(-1), { kind: "merge", args: { pull: 2, approvals: [3] } });
   const failed = await replay([results[0], { step: 1, at: 2_001, error: "builder was blocked" }]);
   assert.deepEqual(failed.end, { error: "builder was blocked" });

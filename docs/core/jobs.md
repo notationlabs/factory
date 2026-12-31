@@ -238,6 +238,14 @@ A job keeps the config that it was queued with. The hub saves the workflow, the 
 - The agents' prompts and startup files come from the commit that the step's checkout is based on.
 - If you remove the job, its container, or a runtime, a secret or another container that its steps use, its running jobs stop.
 
+## When an account runs out of usage
+
+If Claude Code or Codex reports that the account has reached its usage limit, Factory waits without spending a retry. The issue shows when Factory will try again. If the CLI gives no reset time, Factory tries every 30 minutes. A later limit updates the same comment.
+
+While the account is out of usage, jobs across the hub wait at steps that need it. Commands and agents on other accounts can still run, subject to the workflow's locks. You can [pause the job](#pause-and-resume-jobs) during the wait. It needs both the account to reset and the pause to end before it continues.
+
+Factory restores the interrupted step's [checkout and session](../internals/runner-execution.md) in a new container. This includes local commits and uncommitted files that Git tracks or doesn't ignore. You don't need to change your workflow.
+
 ## Pause and resume jobs
 
 You can pause the job of an issue, or all jobs of a repository, and resume them later. For example, pause the queue while you change your reviewer's prompt.

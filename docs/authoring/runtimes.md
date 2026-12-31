@@ -57,6 +57,10 @@ The container runner loads `runtimes/<id>.ts` dynamically without `node_modules`
 
 The runner writes `prompt`, or the return value of `input`, to `stdin` rather than passing it as a CLI flag so long threads never hit OS `ARG_MAX` limits.
 
+### Reporting a usage limit
+
+When a turn fails because the account has run out of usage, return `isError: true` and `usageLimit: { resetsAt }` from `parse`. Use milliseconds since the Unix epoch. Return `usageLimit: {}` if the CLI gives no reset time. Include the session ID when available so [jobs can resume](../core/jobs.md#when-an-account-runs-out-of-usage). Leave out `usageLimit` for warnings, temporary throttling and login errors.
+
 ### Compacting a session
 
 `compact` resolves to a `CompactCall`, which replaces `args`, `input` and `parse` for a run whose message begins with `/compact`:

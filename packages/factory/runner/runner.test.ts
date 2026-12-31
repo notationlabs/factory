@@ -53,7 +53,8 @@ printf '%s' "$prompt" > "${calls}.prompt"
 session="s-$(basename "$(pwd)")"
 projects="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 mkdir -p "$projects/-p-$(basename "$(pwd)")"
-echo "$prompt" >> "$projects/-p-$(basename "$(pwd)")/$session.jsonl"
+transcript="$projects/-p-$(basename "$(pwd)")/$session.jsonl"
+echo "$prompt" >> "$transcript"
 case "$prompt" in
   *"job fixture"*)
     set -e
@@ -65,14 +66,14 @@ case "$prompt" in
       *"job fixture limit"*)
         case "$*" in
           *"--resume s-job-limit"*)
-            grep -q before-limit "$projects/-p-job-limit/$session.jsonl"
+            grep -q before-limit "$transcript"
             test "$(git show HEAD:committed.txt)" = committed
             grep -q draft README.md
             grep -q draft untracked.txt
             test ! -e ignored.txt
             git add -A && git commit -qm finished ;;
           *)
-            echo before-limit >> "$projects/-p-job-limit/$session.jsonl"
+            echo before-limit >> "$transcript"
             echo committed > committed.txt
             echo /ignored.txt > .gitignore
             git add committed.txt .gitignore && git commit -qm partial
@@ -1589,6 +1590,8 @@ test("after the container sleeps, a run restores its worktree and its conversati
   assert.ok(state.has("worktrees/issue-9.bundle"));
   assert.ok(state.has("sessions/github-acme-api-9/coder.json"));
 
+  // The runner marks the message unread again if it stops before the router confirms delivery.
+  await idle();
   await sleepContainer();
   await startRunner();
 

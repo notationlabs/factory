@@ -1,5 +1,17 @@
 # @notation/factory-claude
 
+## 0.23.0
+
+### Minor Changes
+
+- 6dfbc81: Jobs wait when Claude Code or Codex reports an account usage limit. The issue shows when Factory will try again. The interrupted agent resumes with its session and checkout. Upgrade the hub and redeploy the outposts to use this behaviour.
+
+### Patch Changes
+
+- Updated dependencies [b6fadf2]
+- Updated dependencies [6dfbc81]
+  - @notation/factory@0.23.0
+
 ## 0.22.1
 
 ### Patch Changes

@@ -92,9 +92,14 @@ const count = (value: unknown) => (typeof value === "number" && Number.isFinite(
 // An earlier turn or a subagent may have hit a limit that the main turn didn't.
 const usageLimit = (events: StreamEvent[], last: StreamEvent) => {
   if (!last.is_error || (last.api_error && last.api_error !== "usage_limit_reached")) return;
-  const turn = events.slice(events.findLastIndex((e) => e.type === "result" && e !== last) + 1, events.indexOf(last));
-  const info = turn.findLast((e) => !e.parent_tool_use_id && (e.type === "rate_limit_event" || e.api_error_params?.rate_limit_info));
-  const limit = info?.rate_limit_info ?? info?.api_error_params?.rate_limit_info;
+  let limit: StreamEvent["rate_limit_info"];
+  for (let i = events.lastIndexOf(last) - 1; i >= 0; i--) {
+    const event = events[i];
+    if (event.type === "result") break;
+    if (event.parent_tool_use_id) continue;
+    limit = event.type === "rate_limit_event" ? event.rate_limit_info : event.api_error_params?.rate_limit_info;
+    if (limit) break;
+  }
   const rejected = limit?.status === "rejected" &&
     ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"].includes(limit.rateLimitType ?? "");
   if (!last.api_error && !rejected) return;

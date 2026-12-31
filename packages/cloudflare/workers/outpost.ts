@@ -55,7 +55,7 @@ type DurableObjectId = { toString(): string };
 type DurableObjectNamespace = {
   idFromName(name: string): DurableObjectId;
   idFromString(id: string): DurableObjectId;
-  get(id: DurableObjectId): Pick<OutpostContainer, "run" | "conversation" | "noteInstance" | "instances" | "running" | "shell" | "release">;
+  get(id: DurableObjectId): Pick<OutpostContainer, "run" | "previousRun" | "conversation" | "noteInstance" | "instances" | "running" | "shell" | "release">;
 };
 
 /** A run that waits for its container. `since` is when the Worker took it, and `noticed` whether it posted a waiting message. */

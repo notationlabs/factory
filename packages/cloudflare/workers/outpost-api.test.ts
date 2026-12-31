@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Run } from "@notation/factory/router";
-import { allowsState, CAPACITY_WAIT_MS, handoffRun, imageFailure, instanceName, isCapacityError, mustWait, WaitingForImage, within } from "./outpost-api.ts";
+import { allowsState, CAPACITY_WAIT_MS, handoffRun, imageFailure, instanceName, isCapacityError, mustWait, type StateRecords, WaitingForImage, within } from "./outpost-api.ts";
 
 const conversation = { id: "acme/api#42" };
 
@@ -76,13 +76,69 @@ test("only the job instance can write its archives and only its successor can re
   }
   for (const file of ["checkout.bundle", "session.tar.gz"]) {
     const key = `jobs/abc/${file}`;
-    assert.ok(allowsState(key, "GET", "id-job:def", namespace, "abc"));
-    assert.ok(!allowsState(key, "GET", "id-job:def", namespace, "other"));
-    assert.ok(!allowsState(key, "PUT", "id-job:def", namespace, "abc"));
+    assert.ok(allowsState(key, "GET", "id-job:def", namespace, { previous: "abc" }));
+    assert.ok(!allowsState(key, "GET", "id-job:def", namespace, { previous: "other" }));
+    assert.ok(!allowsState(key, "PUT", "id-job:def", namespace, { previous: "abc" }));
     assert.ok(!allowsState(key, "GET", "id-job:def", namespace));
   }
-  assert.ok(!allowsState("jobs/abc/commits.bundle", "GET", "id-job:def", namespace, "abc"));
-  assert.ok(allowsState("sessions/thread/agent.json", "GET", "id-scratch:abc", namespace));
+  assert.ok(!allowsState("jobs/abc/commits.bundle", "GET", "id-job:def", namespace, { previous: "abc" }));
+});
+
+/** The methods with which the instance `instance` may use `key`. */
+const stateMethods = (key: string, instance: string, records?: StateRecords) =>
+  ["GET", "PUT"].filter((method) => allowsState(key, method, `id-${instance}`, { idFromName: (name) => `id-${name}` }, records));
+const both = ["GET", "PUT"];
+const taken = (conversation: string, agent?: string) => ({ conversation, ...(agent && { agent }), at: 0 });
+
+test("only the instance of a branch can use the branch's saved worktree", () => {
+  for (const file of ["bundle", "tmp.tar.gz"]) {
+    const key = `worktrees/feature%2Flogin.${file}`;
+    assert.deepEqual(stateMethods(key, "worktree:feature/login"), both);
+    for (const instance of ["worktree:feature", "worktree:main", "scratch:github:acme/api#41", "job:abc"]) {
+      assert.deepEqual(stateMethods(key, instance), [], instance);
+    }
+  }
+  assert.deepEqual(stateMethods("worktrees/v1.tmp.tar.gz.bundle", "worktree:v1.tmp.tar.gz"), both);
+  assert.deepEqual(stateMethods("worktrees/main.other", "worktree:main"), []);
+});
+
+test("only the instance of a conversation can use the conversation's saved scratch worktree", () => {
+  const conversation = "github:acme/api#41";
+  for (const file of ["bundle", "tmp.tar.gz"]) {
+    const key = `scratch/github-acme-api-41.${file}`;
+    assert.deepEqual(stateMethods(key, `scratch:${conversation}`, { runs: { r1: taken(conversation, "coder") } }), both);
+    // A connection to an instance that has no record of a run.
+    assert.deepEqual(stateMethods(key, `scratch:${conversation}`, { name: `scratch:${conversation}` }), both);
+    // The conversation also has a run in a branch's worktree.
+    assert.deepEqual(stateMethods(key, "worktree:main", { name: "worktree:main", runs: { r1: taken(conversation, "coder") } }), []);
+    assert.deepEqual(stateMethods(key, "scratch:github:acme/api#42", { runs: { r1: taken("github:acme/api#42", "coder") } }), []);
+    assert.deepEqual(stateMethods(key, "job:abc"), []);
+  }
+});
+
+test("an instance can use the saved sessions of the conversations and agents that it took runs for", () => {
+  const runs = { r1: taken("github:acme/api#41", "coder"), "lease:l1": taken("github:acme/api#42", "Reviewer") };
+  for (const file of ["json", "tar.gz"]) {
+    for (const instance of ["worktree:main", "scratch:github:acme/api#41"]) {
+      assert.deepEqual(stateMethods(`sessions/github-acme-api-41/coder.${file}`, instance, { runs }), both);
+      assert.deepEqual(stateMethods(`sessions/github-acme-api-42/reviewer.${file}`, instance, { runs }), both);
+      assert.deepEqual(stateMethods(`sessions/github-acme-api-41/reviewer.${file}`, instance, { runs }), []);
+      assert.deepEqual(stateMethods(`sessions/github-acme-api-4/coder.${file}`, instance, { runs }), []);
+    }
+    assert.deepEqual(stateMethods(`sessions/github-acme-api-41/coder.${file}`, "job:abc"), []);
+  }
+});
+
+test("a run that started before an upgrade can still use the sessions of its conversation, and its worktree", () => {
+  const runs = { r1: taken("github:acme/api#41") };
+  const instance = "scratch:github:acme/api#41";
+  assert.deepEqual(stateMethods("sessions/github-acme-api-41/coder.json", instance, { runs }), both);
+  assert.deepEqual(stateMethods("scratch/github-acme-api-41.bundle", instance, { runs }), both);
+  assert.deepEqual(stateMethods("sessions/github-acme-api-410/coder.json", instance, { runs }), []);
+});
+
+test("no instance can use a key of another kind", () => {
+  assert.deepEqual(stateMethods("other/file", "worktree:main", { runs: { r1: taken("github:acme/api#41", "coder") } }), []);
 });
 
 test("the Worker takes a job's run in today's form, and has an older queue wait until the hub's upgrade reaches it", () => {

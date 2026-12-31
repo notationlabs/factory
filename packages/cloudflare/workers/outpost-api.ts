@@ -1,6 +1,7 @@
 import type { CredentialRequest, CredentialResult } from "./credentials.ts";
 import type { ShellRefusal } from "@notation/factory";
 import type { Attach, AttachResult, Run } from "@notation/factory/router";
+import type { RunConversations } from "./services.ts";
 
 /** An image build that ended without an image. `url` is its page, which has the log. */
 export type FailedBuild = { outcome: "failure" | "cancelled"; url?: string };
@@ -90,17 +91,60 @@ export const STATE_INSTANCE = "outpost";
 
 export const jobInstance = (id: string) => `job:${id}`;
 
-// The Worker gets the previous run from the signed dispatch stored for this
-// container. Even the other steps of this job can have different secrets.
+/** The runner's `slug`, which it names conversations and agents with in the state store's keys. */
+const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
+
+/**
+ * What an instance's Durable Object recorded from the hub's signed requests.
+ * `previous` is the run that a job's step continues, `name` the instance name
+ * that a connection asked for, and `runs` the runs and resumed sessions that
+ * the instance took.
+ */
+export type StateRecords = { previous?: string; name?: string; runs?: RunConversations };
+
+/**
+ * Whether the container `containerId` may use `key` of the state store, which
+ * all containers of the Worker share. An instance may use:
+ *
+ * - `worktrees/<branch>` and `scratch/<conversation>`, if it is the instance of that worktree
+ * - `sessions/<conversation>/<agent>`, if it took a run of that agent in that conversation, or someone resumed that session in it
+ * - `jobs/<run>`, to write its own files, and to read the checkpoint of the run that it continues
+ */
 export const allowsState = (
-  key: string, method: string, containerId: string, namespace: { idFromName(name: string): { toString(): string } }, previous?: string,
+  key: string,
+  method: string,
+  containerId: string,
+  namespace: { idFromName(name: string): { toString(): string } },
+  { previous, name = "", runs = {} }: StateRecords = {},
 ) => {
-  if (!key.startsWith("jobs/")) return true;
-  if (method === "GET") {
-    return Boolean(previous) && (key === `jobs/${previous}/checkout.bundle` || key === `jobs/${previous}/session.tar.gz`);
+  const isInstance = (instance: string) => namespace.idFromName(instance).toString() === containerId;
+  const [kind, id = ""] = key.split("/");
+  if (kind === "jobs") {
+    // Even the other steps of the same job can have different secrets.
+    if (method === "GET") return Boolean(previous) && (key === `jobs/${previous}/checkout.bundle` || key === `jobs/${previous}/session.tar.gz`);
+    return method === "PUT" && isInstance(jobInstance(id));
   }
-  const [, run] = key.split("/");
-  return method === "PUT" && namespace.idFromName(jobInstance(run)).toString() === containerId;
+  if (kind === "worktrees") {
+    const branch = /^worktrees\/([^/]+?)(\.bundle|\.tmp\.tar\.gz)$/.exec(key)?.[1];
+    // `/` is the only character of a branch name that the runner has to encode.
+    return branch !== undefined && isInstance(`worktree:${branch.replaceAll("%2F", "/")}`);
+  }
+  const taken = Object.values(runs);
+  if (kind === "scratch") {
+    // A slug doesn't say which conversation it came from, so this checks the conversations that the instance knows.
+    return [instanceWorktree(name)?.conversation, ...taken.map((run) => run.conversation)].some(
+      (conversation) =>
+        conversation !== undefined &&
+        isInstance(`scratch:${conversation}`) &&
+        [".bundle", ".tmp.tar.gz"].some((extension) => key === `scratch/${slug(conversation)}${extension}`),
+    );
+  }
+  return taken.some(({ conversation, agent }) => {
+    const sessions = `sessions/${slug(conversation)}/`;
+    // A record from before version 0.24 doesn't name its agent, and its run may still be in progress.
+    if (agent === undefined) return key.startsWith(sessions);
+    return [".json", ".tar.gz"].some((extension) => key === `${sessions}${slug(agent)}${extension}`);
+  });
 };
 
 /** How long a run waits for a free container instance before it fails. */

@@ -225,4 +225,19 @@ If a container fails during a run, the work up to the last save is kept. The nex
 
 ::
 
-If you rely on dependencies such as `node_modules`, have the agent run install commands or check whether dependencies are present when resuming after a sleep. Next, see [Agents](./agents.md) to configure runtimes, prompts, and per-agent isolation.
+If you rely on dependencies such as `node_modules`, have the agent run install commands or check whether dependencies are present when resuming after a sleep.
+
+### Which instance can use saved state
+
+An instance can only use the saved state that its own runs need:
+
+- The worktree and `/tmp` of its own branch or scratch worktree.
+- The sessions of the agents that ran in it, in the conversations that they ran for. Someone resuming a session in the instance counts too.
+
+Sessions are saved per conversation and agent, not per worktree. So if two triggers run the same agent in one conversation with different worktrees, both instances can use the agent's saved session in that conversation.
+
+Conversations whose runs use the same branch share an instance, so they also share its worktree, `/tmp` and sessions. Return a different branch from [`worktree`](./triggers-and-worktrees.md#branch-worktrees-vs-scratch-worktrees) for work that must stay apart.
+
+The instance of a [job's step](./jobs.md) can't use any of this state.
+
+Next, see [Agents](./agents.md) to configure runtimes, prompts, and per-agent isolation.

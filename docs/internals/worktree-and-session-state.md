@@ -22,7 +22,24 @@ sequenceDiagram
 
 Outpost containers do not hold R2 credentials. Instead, `OutpostContainer.outboundByHost` in `packages/cloudflare/workers/outpost.ts` intercepts requests to `http://state.factory/<key>` via `@cloudflare/containers`.
 
-The proxy validates keys against path traversal and forwards reads and streams to `DeployerWorker` under the `outposts/<containerId>/<key>` prefix.
+The proxy validates keys against path traversal and forwards reads and streams to `DeployerWorker` under the `outposts/<containerId>/<key>` prefix. `<containerId>` is the same for all instances of a container.
+
+### Which keys an instance can use
+
+`allowsState` in `packages/cloudflare/workers/outpost-api.ts` checks each request. It answers 403 for a key that the instance can't use.
+
+| Key | Instance that can use it |
+| :--- | :--- |
+| `worktrees/<branch>.*` | `worktree:<branch>` |
+| `scratch/<conversation>.*` | `scratch:<conversation>` |
+| `sessions/<conversation>/<agent>.*` | An instance that took a run of the agent in the conversation, or in which someone resumed the session |
+| `jobs/<run>/*` | `job:<run>` can write it. The instance that continues the run can read `checkout.bundle` and `session.tar.gz` |
+
+The check doesn't trust anything that the container sends, apart from the key. `@cloudflare/containers` gives the Worker the Durable Object ID of the container. The Worker compares it with the ID that the instance's name gives. The conversations and agents come from the hub's signed requests. The Durable Object records them under `conversations` before it hands the run or the connection to the runner.
+
+A session isn't tied to an instance, since triggers with different worktrees can run the same agent in the same conversation. The records are kept for at least 7 days after the run, so an instance of a branch can use the sessions of each conversation that recently ran on the branch.
+
+Records from before version 0.24 don't name the agent. They allow the sessions of all agents in the conversation, so that a run that is in progress during the upgrade can still save its session.
 
 ## Git bundle worktree snapshots
 

@@ -41,7 +41,7 @@ A session isn't tied to an instance, since triggers with different worktrees can
 
 A run that is in progress when the outpost Worker is upgraded can still save its state:
 
-- Cloudflare keeps a Durable Object on its old code while its container runs, but the proxy runs the new code at once. A Durable Object from before version 0.24 doesn't have `stateRecords`, so the proxy asks it for the conversation of the run in progress instead.
+- Cloudflare keeps a Durable Object on its old code while its container runs, but the proxy runs the new code at once. A Durable Object from before version 0.24 doesn't have `stateRecords`, so the proxy asks it for the conversation of the run in progress instead. The Durable Object gets that run's ID from the container, and only looks it up among the runs that it recorded. It can't name the conversation of a session that someone resumed, so that session isn't saved until the container has stopped.
 - Records from before version 0.24 don't name the agent. They allow the sessions of all agents in the conversation.
 
 ## Git bundle worktree snapshots

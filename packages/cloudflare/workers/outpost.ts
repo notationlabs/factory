@@ -157,7 +157,7 @@ const recordsFor = async (key: string, method: string, env: Env, containerId: st
   } catch (error) {
     // After a deploy, an object keeps its old code while its container runs, though this function is already new.
     // Before version 0.24, an object could only name the conversation of its run in progress.
-    console.error(JSON.stringify({ container: containerId, records: "unknown", error: message(error) }));
+    if (!message(error).includes("does not implement")) throw error;
     const conversation = await instance.conversation();
     return conversation ? { runs: { current: { conversation, at: Date.now() } } } : {};
   }

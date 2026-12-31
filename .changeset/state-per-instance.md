@@ -6,4 +6,4 @@ A container instance can only use the saved state that its own runs need: the wo
 
 Saved state stays where it is, and later messages in a thread resume their session as before. Upgrade the hub and redeploy the outposts to use this behaviour.
 
-Runs that are in progress during the upgrade continue to save their work. End any sessions that are open with `factory container resume` before you upgrade, and open them again after it, since the last part of an open session may not be saved. If you upgrade from a version before 0.13, also wait for runs to finish.
+Runs that are in progress during the upgrade continue to save their work. End any sessions that are open with `factory container resume` before you upgrade. Resume a session only after its instance has slept, since an instance that was awake during the upgrade may not save it. If you upgrade from a version before 0.13, also wait for runs to finish.

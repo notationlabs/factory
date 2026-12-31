@@ -22,7 +22,27 @@ sequenceDiagram
 
 Outpost containers do not hold R2 credentials. Instead, `OutpostContainer.outboundByHost` in `packages/cloudflare/workers/outpost.ts` intercepts requests to `http://state.factory/<key>` via `@cloudflare/containers`.
 
-The proxy validates keys against path traversal and forwards reads and streams to `DeployerWorker` under the `outposts/<containerId>/<key>` prefix.
+The proxy validates keys against path traversal and forwards reads and streams to `DeployerWorker` under the `outposts/<containerId>/<key>` prefix. `<containerId>` is the same for all instances of a container.
+
+### Which keys an instance can use
+
+`allowsState` in `packages/cloudflare/workers/outpost-api.ts` checks each request. It answers 403 for a key that the instance can't use.
+
+| Key | Instance that can use it |
+| :--- | :--- |
+| `worktrees/<branch>.*` | `worktree:<branch>` |
+| `scratch/<conversation>.*` | `scratch:<conversation>` |
+| `sessions/<conversation>/<agent>.*` | An instance that took a run of the agent in the conversation, or in which someone resumed the session |
+| `jobs/<run>/*` | `job:<run>` can write it. The instance that continues the run can read `checkout.bundle` and `session.tar.gz` |
+
+The check doesn't trust anything that the container sends, apart from the key. `@cloudflare/containers` gives the Worker the Durable Object ID of the container. The Worker compares it with the ID that the instance's name gives. The conversations and agents come from the hub's signed requests. The Durable Object records them under `conversations`, and the name of an instance that someone connects to under `name`, before it hands the run or the connection to the runner.
+
+A session isn't tied to an instance, since triggers with different worktrees can run the same agent in the same conversation. The Durable Object keeps each record for at least 7 days, and deletes older ones when it takes another run. So an instance of a branch can use the sessions of each conversation that recently ran on the branch.
+
+A run that is in progress when the outpost Worker is upgraded can still save its state:
+
+- Cloudflare keeps a Durable Object on its old code while its container runs, but the proxy runs the new code at once. A Durable Object from before version 0.24 doesn't have `stateRecords`, so the proxy asks it for the conversation of the run in progress instead. The Durable Object gets that run's ID from the container, and only looks it up among the runs that it recorded. It can't name the conversation of a session that someone resumed, so that session isn't saved until the container has stopped.
+- Records from before version 0.24 don't name the agent. They allow the sessions of all agents in the conversation.
 
 ## Git bundle worktree snapshots
 

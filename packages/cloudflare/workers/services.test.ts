@@ -23,13 +23,15 @@ test("a request from a container names its repo and container, and loses the x-f
 });
 
 test("a request names the conversation of the run that has the worktree, and a container can't name another", async () => {
-  const taken = (id: string, conversation: string, at = Date.now()) => ({ id, conversation: { id: conversation }, at });
+  const taken = (id: string, conversation: string, at = Date.now()) => ({ id, conversation: { id: conversation }, agent: { id: "coder" }, at });
   let runs = noteRun({}, taken("old", "github:acme/api#1"), Date.now() - 8 * 24 * 60 * 60 * 1000);
   for (const run of [taken("r1", "github:acme/api#42"), taken("r2", "github:acme/api#43")]) runs = noteRun(runs, run);
   assert.deepEqual(Object.keys(runs), ["r1", "r2"]);
+  assert.equal(runs.r2!.agent, "coder");
   assert.equal(runningConversation(runs, ["r2"]), "github:acme/api#43");
   assert.equal(runningConversation(runs, ["unknown"]), undefined);
   assert.equal(runningConversation(runs, []), undefined);
+  assert.equal(runningConversation(noteRun(runs, taken("lease:l1", "github:acme/api#44")), ["lease:l1"]), undefined);
   assert.equal(runningConversation(runs, ["r1", "r2"]), undefined);
 
   const forged = () => new Request("http://drafts.factory/", { headers: { "x-factory-conversation": "github:acme/other#1", "x-factory-event": "1.a" } });

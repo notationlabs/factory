@@ -173,7 +173,7 @@ The container doesn't decide which credentials a step gets:
 | Outpost secret | Steps that name it in `secrets` |
 | Tokens of the container's `policies` | No step of a job |
 
-So a step in a container that triggers also use doesn't get the tokens or secrets of those triggers. However, all instances of a container can read and change the sessions and worktrees that its triggers have saved. If you don't trust the code that a step runs, give the step a container that no trigger uses.
+So a step in a container that triggers also use doesn't get the tokens or secrets of those triggers. It also can't read or change the [sessions and worktrees that the triggers have saved](./containers.md#which-instance-can-use-saved-state).
 
 ### Create issues in another repository
 

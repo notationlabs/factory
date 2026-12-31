@@ -23,6 +23,7 @@ import {
   type OutpostShellResult,
   shellCapacityFailure,
   STATE_INSTANCE,
+  type StateRecords,
   WaitingForImage,
   within,
 } from "./outpost-api.ts";
@@ -55,7 +56,7 @@ type DurableObjectId = { toString(): string };
 type DurableObjectNamespace = {
   idFromName(name: string): DurableObjectId;
   idFromString(id: string): DurableObjectId;
-  get(id: DurableObjectId): Pick<OutpostContainer, "run" | "previousRun" | "conversation" | "noteInstance" | "instances" | "running" | "shell" | "release">;
+  get(id: DurableObjectId): Pick<OutpostContainer, "run" | "previousRun" | "stateRecords" | "conversation" | "noteInstance" | "instances" | "running" | "shell" | "release">;
 };
 
 /** A run that waits for its container. `since` is when the Worker took it, and `noticed` whether it posted a waiting message. */
@@ -76,8 +77,11 @@ const HANDOFF_TIMEOUT_MS = 60 * 1000;
 /** The prefix of each run that the Durable Object holds but hasn't handed to the runner, as a `Run` under `pending/<run id>`. */
 const PENDING = "pending/";
 
-/** The key of the conversations of the runs that the Durable Object took, as `RunConversations`. */
+/** The key of the conversations of the runs and resumed sessions that the Durable Object took, as `RunConversations`. */
 const CONVERSATIONS = "conversations";
+
+/** The key of the instance name that the last connection asked for. */
+const NAME = "name";
 
 /** The prefix of each instance that the `STATE_INSTANCE` object has a record of, as `{ id, at }` under `instance/<name>`. */
 const INSTANCES = "instance/";
@@ -142,11 +146,27 @@ const runnerSource = async (request: Request, env: Env) => {
   return new Response(source, { headers: { "content-type": "text/typescript" } });
 };
 
+/** The records of the container's Durable Object that `allowsState` needs for `key`. */
+const recordsFor = async (key: string, method: string, env: Env, containerId: string): Promise<StateRecords> => {
+  const instance = env.OUTPOSTS.get(env.OUTPOSTS.idFromString(containerId));
+  if (key.startsWith("jobs/")) return method === "GET" ? { previous: await instance.previousRun() } : {};
+  // The key of a branch worktree names its instance.
+  if (key.startsWith("worktrees/")) return {};
+  try {
+    return await instance.stateRecords();
+  } catch (error) {
+    // After a deploy, an object keeps its old code while its container runs, though this function is already new.
+    // Before version 0.24, an object could only name the conversation of its run in progress.
+    if (!message(error).includes("does not implement")) throw error;
+    const conversation = await instance.conversation();
+    return conversation ? { runs: { current: { conversation, at: Date.now() } } } : {};
+  }
+};
+
 /**
  * A container's state store: `GET` and `PUT` of objects, which the deployer
- * keeps under the id of the Worker's `STATE_INSTANCE`. So a container
- * outlives its `/data`, and reads only the objects of its Worker's
- * containers, which share them.
+ * keeps under the id of the Worker's `STATE_INSTANCE`, so that they outlive
+ * the container's `/data`. `allowsState` says which of them it may use.
  */
 const stateStore = async (request: Request, env: Env, { containerId }: { containerId: string }) => {
   const namespace = env.OUTPOSTS.idFromName(STATE_INSTANCE).toString();
@@ -154,10 +174,8 @@ const stateStore = async (request: Request, env: Env, { containerId }: { contain
   if (!/^[\w.%/-]+$/.test(key) || key.split("/").some((part) => part === "" || part === "." || part === "..")) {
     return new Response("not a key", { status: 400 });
   }
-  const previous = request.method === "GET" && key.startsWith("jobs/")
-    ? await env.OUTPOSTS.get(env.OUTPOSTS.idFromString(containerId)).previousRun()
-    : undefined;
-  if (!allowsState(key, request.method, containerId, env.OUTPOSTS, previous)) return new Response("forbidden", { status: 403 });
+  const records = await recordsFor(key, request.method, env, containerId);
+  if (!allowsState(key, request.method, containerId, env.OUTPOSTS, records)) return new Response("forbidden", { status: 403 });
   if (request.method === "GET") {
     const found = await env.DEPLOYER.getState(namespace, key);
     return found ? new Response(found) : new Response("not found", { status: 404 });
@@ -271,8 +289,6 @@ export class OutpostContainer extends Container<Env> {
     // A retried inbox alarm dispatches the same run again.
     if (await this.ctx.storage.get(`${PENDING}${run.id}`)) return;
     await this.ctx.storage.put(`${PENDING}${run.id}`, run);
-    const runs = ((await this.ctx.storage.get(CONVERSATIONS)) ?? {}) as RunConversations;
-    await this.ctx.storage.put(CONVERSATIONS, noteRun(runs, run));
     await this.noteSelf(instanceName(run));
     await heartbeat(run);
     await this.schedule(0, "deliver", { run, since: Date.now() } satisfies PendingRun);
@@ -280,6 +296,18 @@ export class OutpostContainer extends Container<Env> {
 
   async previousRun(): Promise<string | undefined> {
     return this.ctx.storage.get("previousRun");
+  }
+
+  /** What `allowsState` needs to know of this instance for the state of a conversation. */
+  async stateRecords(): Promise<StateRecords> {
+    const [name, runs] = await Promise.all([this.ctx.storage.get(NAME), this.ctx.storage.get(CONVERSATIONS)]);
+    return { name: name as string | undefined, runs: (runs ?? {}) as RunConversations };
+  }
+
+  /** Records the conversation and agent of a run or a resumed session, which lets the container use the session's saved state. */
+  private async noteConversation(run: Parameters<typeof noteRun>[1]) {
+    const runs = ((await this.ctx.storage.get(CONVERSATIONS)) ?? {}) as RunConversations;
+    await this.ctx.storage.put(CONVERSATIONS, noteRun(runs, run));
   }
 
   /**
@@ -302,6 +330,8 @@ export class OutpostContainer extends Container<Env> {
       await this.ctx.storage.delete(key);
       return;
     }
+    // Recorded here and not in `run`, so that it includes a run that an older version of the Worker took.
+    if (!run.job) await this.noteConversation(run);
     const beating = setInterval(() => void (run.job ? heartbeat(run) : this.beatPending()), HEARTBEAT_MS);
     let retrying = false;
     let started = false;
@@ -433,6 +463,10 @@ export class OutpostContainer extends Container<Env> {
       }
       await this.noteSelf(request.name);
     }
+    // The runner reads the saved state while it attaches. A renewal names no session, since the first request recorded it.
+    await this.ctx.storage.put(NAME, request.name);
+    const { session } = request.attach;
+    if (session) await this.noteConversation({ id: `lease:${request.lease}`, conversation: { id: session.conversation }, agent: session.agent });
     const attach: Attach = { ...request.attach, ...place, lease: request.lease, ...(request.renew && { renew: true }), ms: LEASE_MS, env };
     const response = await this.containerFetch("http://runner/attach", {
       method: "POST",

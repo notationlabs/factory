@@ -1,3 +1,5 @@
+import { allowsState, instanceName, jobInstance } from "../../packages/cloudflare/workers/outpost-api.ts";
+import { noteRun } from "../../packages/cloudflare/workers/services.ts";
 import { jobQueue } from "./jobs.ts";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -115,11 +117,22 @@ export class FakeCloudflare {
     this.#server.close();
   }
 
+  /** Whether the instance of one of the runs may use `key`. The fake has the same runner for all instances, so it can't tell which one asks. */
+  #allows(key: string, method: string) {
+    return this.runs.some((run) =>
+      allowsState(key, method, run.job ? jobInstance(run.id) : instanceName(run), { idFromName: (name) => name }, {
+        previous: run.job?.resume?.run,
+        runs: run.job ? {} : noteRun({}, run),
+      }),
+    );
+  }
+
   async #answer(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (!pathname.startsWith("/container/")) return handle(request, this.#store());
     const module = MODULES[pathname.slice("/container/modules/".length)];
     if (module) return new Response(readFileSync(module));
+    if (!this.#allows(pathname.slice("/container/state/".length), request.method)) throw new Error(`No run may ${request.method} ${pathname}.`);
     if (request.method === "PUT") {
       this.#state.set(pathname, Buffer.from(await request.arrayBuffer()));
       return new Response(null, { status: 204 });

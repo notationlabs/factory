@@ -98,7 +98,7 @@ Each run has its own stage, which is in the name of each of its resources, and d
 
 The outpost Worker sends each run to the Durable Object named by `instanceName` in `packages/cloudflare/workers/outpost-api.ts`. The name is `worktree:<branch>` or `scratch:<conversation id>`. Each Durable Object has one container instance.
 
-All instances of a container read and write the same saved state. The state store doesn't key state by each instance's own Durable Object ID. It uses one fixed key: the ID of the Durable Object named `outpost`. Before each worktree had its own instance, every run went to that Durable Object, so state saved then is under the same key and stays readable.
+The state of all of a container's instances is saved under the same prefix. The prefix is the ID of the Durable Object named `outpost`, not each instance's own ID. The outpost Worker [checks which keys an instance can use](./worktree-and-session-state.md#which-keys-an-instance-can-use). Before each worktree had its own instance, every run went to that Durable Object, so state saved then is under the same key and stays readable.
 
 When no instance is free, `@cloudflare/containers` retries for 5 minutes and then throws. `OutpostContainer.deliver` treats that error, and Cloudflare's rate-limit error, as a capacity error. It posts `capacityNotice` once, retries every 60 seconds, and gives up after 30 minutes with `capacityFailure`. The runner asks the router for new tokens before the run starts, so the wait doesn't need to fit within the hour that the dispatch tokens last.
 

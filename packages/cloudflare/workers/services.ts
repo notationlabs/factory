@@ -20,16 +20,21 @@ export const fromSender = (request: Request, repo: string, container: string, co
   return new Request(request, { headers });
 };
 
-/** The conversations of the runs that an instance took, by run id. `at` is when it took the run. */
-export type RunConversations = Record<string, { conversation: string; at: number }>;
+/**
+ * The conversations of the runs that an instance took, by run id, and of the
+ * sessions that someone resumed in it, by `lease:<lease>`. `at` is when it
+ * took the run or the connection. Records from before version 0.24 have no
+ * `agent`.
+ */
+export type RunConversations = Record<string, { conversation: string; agent?: string; at: number }>;
 
 /** How long an instance remembers a run's conversation, which is longer than any run waits and lasts. */
 const RUN_CONVERSATION_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** `runs` with a new run, and without the old ones. */
-export const noteRun = (runs: RunConversations, run: { id: string; conversation: { id: string } }, now = Date.now()): RunConversations => ({
+export const noteRun = (runs: RunConversations, run: { id: string; conversation: { id: string }; agent: { id: string } }, now = Date.now()): RunConversations => ({
   ...Object.fromEntries(Object.entries(runs).filter(([, { at }]) => now - at < RUN_CONVERSATION_MS)),
-  [run.id]: { conversation: run.conversation.id, at: now },
+  [run.id]: { conversation: run.conversation.id, agent: run.agent.id, at: now },
 });
 
 /**
@@ -38,7 +43,7 @@ export const noteRun = (runs: RunConversations, run: { id: string; conversation:
  * got no run for.
  */
 export const runningConversation = (runs: RunConversations, running: string[] = []) => {
-  const conversations = new Set(running.flatMap((id) => runs[id]?.conversation ?? []));
+  const conversations = new Set(running.flatMap((id) => (id.startsWith("lease:") ? [] : (runs[id]?.conversation ?? []))));
   return conversations.size === 1 ? [...conversations][0] : undefined;
 };
 

@@ -84,6 +84,7 @@ export class UpgradedJobs extends JobQueue {
       }
     };
     super(ctx, {
+      JOBS: { idFromName: () => "usage", get: () => ({ usage: async () => 0 }) },
       FACTORY_ROOT_KEY: { get: async () => "root" },
       FACTORY_KV: {
         get: async (key: string) => key === "config"

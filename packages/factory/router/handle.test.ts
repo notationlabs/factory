@@ -2002,6 +2002,7 @@ const jobsStore = (channel: RemoteChannel<FakeEvent>, events: Partial<NonNullabl
       jobs: { change: { channel: "issues", event: "issues", match: { labels: ["build"], from: {}, actions: ["opened"] }, container: "c", secrets: [], ...events } },
     } : undefined,
     jobs: {
+      usage: async () => 0,
       enqueue: async () => true,
       signal: async () => true,
       pause: async (repo, request) => {

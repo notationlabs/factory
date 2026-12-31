@@ -93,3 +93,15 @@ test("compact fails with the server's reason", async () => {
   assert.equal(quiet!.isError, true);
   assert.equal(quiet!.result, "stream lost");
 });
+
+test("exec reports the usage reset in local time on the failed turn", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 31, 2).getTime() });
+  const failed = (message: string) => codex.parse(JSON.stringify({ type: "turn.failed", error: { message } }))?.usageLimit;
+  const prefix = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits";
+  assert.deepEqual(failed(prefix + " or try again at 4:50 AM."), { resetsAt: new Date(2026, 11, 31, 4, 50).getTime() });
+  assert.deepEqual(failed(prefix + " or try again at Jan 2nd, 2027 9:50 PM."), { resetsAt: new Date(2027, 0, 2, 21, 50).getTime() });
+  assert.deepEqual(failed("You’ve hit your usage limit."), {});
+  assert.equal(failed("exceeded retry limit, last status: 429 Too Many Requests. Try again later."), undefined);
+  assert.equal(failed("401 Unauthorized"), undefined);
+  assert.equal(codex.parse(JSON.stringify({ type: "error", message: prefix })), undefined);
+});

@@ -1,8 +1,13 @@
 # Runner Execution & Prompts
 
-The following sections describe trigger runs. The agents and commands of a [job](../core/jobs.md) run in dedicated instances. The runner checks out the requested commit without restoring a worktree, temporary files or a transcript. It reads the prompt and startup files from a separate base checkout. It sends the agent's verdict, or the command's exit code and output, to the [job queue](./routing-and-deliveries.md#job-queue). Only an agent of an `edit` step also sends the files that it committed. A command's process gets the secrets that its step names, and no account of a runtime.
+The following sections describe trigger runs. The agents and commands of a [job](../core/jobs.md) run in dedicated instances. Each step starts with a fresh checkout of the requested commit. It reads the prompt and startup files from a separate base checkout. It sends the agent's verdict, or the command's exit code and output, to the [job queue](./routing-and-deliveries.md#job-queue). Only an agent of an `edit` step also sends the files that it committed. A command's process gets the secrets that its step names, and no account of a runtime.
 
-When a job agent finishes, the runner tries to save its session metadata and any available transcript in the hub's R2 bucket under `outposts/<state instance ID>/jobs/<run ID>/`. The files are `session.json` and `session.tar.gz`. If the agent of an `edit` step could not hand off its changes, the runner also tries to save local commits in `commits.bundle`. It excludes uncommitted files. Use the run ID from the logs or the issue's blocked verdict to find the files. Only the instance for that attempt can write them. Containers cannot read them. Treat the archives as sensitive because transcripts can include tool output.
+When a job agent finishes, the runner saves its session metadata and any available transcript in the hub's R2 bucket under `outposts/<state instance ID>/jobs/<run ID>/`. The files are `session.json` and `session.tar.gz`. Use the run ID from the logs or the issue's blocked verdict to find the files.
+
+- When an agent reaches a [usage limit](../core/jobs.md#when-an-account-runs-out-of-usage), the runner saves `checkout.bundle` before reporting the limit. The bundle includes local commits and a snapshot of tracked files and untracked files that Git doesn't ignore. The next attempt restores the checkout at the same path, with uncommitted files unstaged. If the runner can't restore the checkout, it logs the reason and starts the step again from the requested commit with a new session. If only the transcript fails to restore, the runner logs the reason and starts a new session with the restored checkout.
+- When an `edit` agent fails to hand off changes for another reason, the runner saves local commits in `commits.bundle`. It excludes uncommitted files.
+
+Only the instance for that attempt can write its files. The outpost Worker takes the previous run ID from the hub's signed dispatch. It lets the new instance read only that attempt's `checkout.bundle` and `session.tar.gz`. Treat both as sensitive. They may contain credentials or tool output.
 
 Notation Factory runs the container HTTP server (`packages/factory/runner/index.ts`) as PID 1 on port 8080. Rather than baking runner or plugin versions into repository Dockerfiles, the container entrypoint downloads `runner.ts` at boot from `http://runner.factory/runner.ts` and dynamically imports runtime and code-host modules per version.
 
@@ -89,7 +94,7 @@ The final result is the reply if it isn't an error, whatever the CLI's exit code
 
 When Claude Code's last turn has no text, a conversation's reply is the last message before it. The runner asks a job's agent for its verdict again instead, because the background work can change the verdict.
 
-If the CLI writes no result, or an error result, the run fails. The error gives the CLI's exit code, or the signal that stopped it, such as `SIGTERM (exit code 143)`. It then quotes the error result, or else the end of the CLI's stderr. It never quotes stdout, which is the CLI's event stream.
+If the CLI writes no result, or an error result, the run fails. The error gives the CLI's exit code, or the signal that stopped it, such as `SIGTERM (exit code 143)`. In a conversation it then quotes the error result, or else the end of the CLI's stderr. In a job it gives a short description of errors it recognizes, such as a failed login, because the issue can be public. It never quotes stdout, which is the CLI's event stream.
 
 ## Container logs
 

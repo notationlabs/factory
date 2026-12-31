@@ -134,6 +134,14 @@ An agent or command step has an attempt ID, which the queue saves before dispatc
 
 The deployer posts these runs to the outpost Worker's `/jobs` path. A Worker from before version 0.15 doesn't have it, so the hub waits for up to three hours until the deploy after its own upgrade has replaced the Worker. The result of an earlier build doesn't end the wait, since the old Worker worked in spite of it. This also applies to a failed deploy that is older than the run, so each queued job can wait for three hours until the outpost is deployed again.
 
+### Account usage limits
+
+The deployer supplies an account per runtime ID. The repository queues share a `JobQueue` object named `usage` that stores the latest retry time for each runtime. They check it before dispatch and again at claim, since a container can wait for capacity. The queue takes the runtime from the saved agent settings.
+
+When a runner reports an exhausted limit, the queue saves the report and shares the reset time. The queue accepts reset times up to seven days and an hour after the report arrived. This allows an hour of clock skew for a weekly limit. For a missing, past or later time, it waits 30 minutes from the report instead. The alarm repeats the shared write before advancing jobs in case the hub stopped between writes.
+
+The step gets a new attempt ID and keeps its retry count. The queue saves that ID and the previous run to restore before dispatch. A person can pause the job independently. The issue's wait comment has a marker per job and runtime, so the hub can update the time or recover from a lost response.
+
 ### Alarm and locks
 
 The alarm advances up to 20 jobs that are due, in the order of the queue. It makes their remote calls at the same time, then saves each job in its own transaction. Each job saves when it's due next, and the alarm is set for the earliest. An error delays only its own step.

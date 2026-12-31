@@ -20,6 +20,19 @@ const readEvent = (line: string): Event | undefined => {
   }
 };
 
+// exec --json (0.180.0) gives only the local time for a reset today.
+// A later date includes the ordinal day and year.
+const usageLimit = (message?: string) => {
+  if (!message?.startsWith("You’ve hit your usage limit.")) return;
+  const reset = /[Tt]ry again at (?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(1[0-2]|[1-9]):([0-5]\d) (AM|PM)\.$/.exec(message);
+  if (!reset) return {};
+  const [, month, day, year, hour, minute, period] = reset;
+  const date = new Date();
+  if (month) date.setFullYear(Number(year), "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ").indexOf(month), Number(day));
+  date.setHours(Number(hour) % 12 + (period === "PM" ? 12 : 0), Number(minute), 0, 0);
+  return { resetsAt: date.getTime() };
+};
+
 /** A message of the app-server's JSON-RPC protocol. */
 type ServerMessage = {
   id?: number;
@@ -204,7 +217,11 @@ const codex: RuntimeRunner = {
       const event = readEvent(line);
       if (!event) continue;
       if (event.type === "thread.started") sessionId = event.thread_id;
-      if (event.type === "turn.failed") return { sessionId, isError: true, result: event.error?.message };
+      if (event.type === "turn.failed") {
+        const result = event.error?.message;
+        const limit = usageLimit(result);
+        return { sessionId, isError: true, result, ...(limit && { usageLimit: limit }) };
+      }
       if (event.type === "turn.completed") return { sessionId, result };
       if (event.item?.phase !== "commentary") result = message(event) ?? result;
     }

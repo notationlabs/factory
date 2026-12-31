@@ -68,7 +68,11 @@ export type Compaction = { before?: number; after?: number; note?: string };
  * is a conversation's reply, but not a job's answer, since the last turn may
  * have changed the answer.
  */
-export type RuntimeOutput = { result?: string; earlier?: boolean; isError?: boolean; sessionId?: string; stats?: RunStats; compaction?: Compaction };
+export type RuntimeOutput = {
+  /** The account ran out of usage. The reset time, if known, is in milliseconds since the epoch. */
+  usageLimit?: { resetsAt?: number };
+  result?: string; earlier?: boolean; isError?: boolean; sessionId?: string; stats?: RunStats; compaction?: Compaction;
+};
 
 /**
  * How the runner has a CLI compact a session. The runner writes `input` to

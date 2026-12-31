@@ -169,3 +169,20 @@ test("compact says why the session wasn't compacted", async () => {
   assert.equal(failed!.isError, true);
   assert.equal(failed!.result, "it broke");
 });
+
+test("only a failed turn with a usage rejection exhausts the account", () => {
+  const result = { type: "result", is_error: true, api_error: "usage_limit_reached", api_error_status: 429 };
+  for (const rateLimitType of ["five_hour", "seven_day"]) {
+    const info = { status: "rejected", rateLimitType, resetsAt: 1798692592 };
+    const event = { type: "rate_limit_event", rate_limit_info: info };
+    const assistant = { type: "assistant", error: "rate_limit", api_error_params: { rate_limit_info: info } };
+    assert.deepEqual(claude.parse(lines(event, assistant, result))?.usageLimit, { resetsAt: 1798692592000 });
+    assert.deepEqual(claude.parse(lines(event, { type: "result", is_error: true }))?.usageLimit, { resetsAt: 1798692592000 });
+    assert.equal(claude.parse(lines(event, result, { type: "result", is_error: true }))?.usageLimit, undefined);
+    assert.equal(claude.parse(lines(event, { type: "result", result: "done" }))?.usageLimit, undefined);
+    assert.equal(claude.parse(lines(event, { ...result, api_error: "authentication_error" }))?.usageLimit, undefined);
+  }
+  assert.deepEqual(claude.parse(lines(result))?.usageLimit, {});
+  assert.equal(claude.parse(lines({ type: "system", subtype: "api_retry", error_status: 429 },
+    { type: "result", is_error: true, result: "You've hit your 5-hour limit" }))?.usageLimit, undefined);
+});

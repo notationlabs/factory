@@ -50,6 +50,9 @@ type StreamEvent = {
   model?: string;
   result?: string;
   is_error?: boolean;
+  api_error?: string;
+  rate_limit_info?: { status?: string; rateLimitType?: string; resetsAt?: number };
+  api_error_params?: { rate_limit_info?: StreamEvent["rate_limit_info"] };
   session_id?: string;
   parent_tool_use_id?: string | null;
   claude_code_version?: string;
@@ -84,6 +87,20 @@ const parseLine = (line: string): StreamEvent | undefined => {
 };
 
 const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+
+// Claude Code 2.1.358 repeats the rejected window on the assistant's API error.
+// An earlier turn or a subagent may have hit a limit that the main turn didn't.
+const usageLimit = (events: StreamEvent[], last: StreamEvent) => {
+  if (!last.is_error || (last.api_error && last.api_error !== "usage_limit_reached")) return;
+  const turn = events.slice(events.findLastIndex((e) => e.type === "result" && e !== last) + 1, events.indexOf(last));
+  const info = turn.findLast((e) => !e.parent_tool_use_id && (e.type === "rate_limit_event" || e.api_error_params?.rate_limit_info));
+  const limit = info?.rate_limit_info ?? info?.api_error_params?.rate_limit_info;
+  const rejected = limit?.status === "rejected" &&
+    ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"].includes(limit.rateLimitType ?? "");
+  if (!last.api_error && !rejected) return;
+  const seconds = count(limit?.resetsAt);
+  return limit?.status === "rejected" && seconds ? { resetsAt: seconds * 1000 } : {};
+};
 
 /**
  * The run's stats from Claude Code's output. The init event has the CLI's
@@ -202,7 +219,9 @@ const claude: RuntimeRunner = {
     // The turn after some background work ends can have no text, and its
     // result is then empty. The reply is the last one that the agent wrote.
     const reply = last.is_error ? last : (results.filter((e) => e.result?.trim()).at(-1) ?? last);
+    const limit = usageLimit(events, last);
     return {
+      ...(limit && { usageLimit: limit }),
       result: reply.result,
       ...(reply !== last && { earlier: true }),
       isError: reply.is_error,

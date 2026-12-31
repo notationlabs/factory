@@ -244,7 +244,7 @@ If Claude Code or Codex reports that the account has reached its usage limit, Fa
 
 While the account is out of usage, jobs across the hub wait at steps that need it. Commands and agents on other accounts can still run, subject to the workflow's locks. You can [pause the job](#pause-and-resume-jobs) during the wait. It needs both the account to reset and the pause to end before it continues.
 
-Factory restores the interrupted step's [checkout and session](../internals/runner-execution.md) in a new container. This includes local commits and uncommitted files that Git tracks or doesn't ignore. You don't need to change your workflow.
+Factory restores the interrupted step's [checkout and session](../internals/runner-execution.md) in a new container. This includes local commits and uncommitted files that Git tracks or doesn't ignore. If Factory can't restore the checkout, it starts the step over. If it can't restore the transcript, it starts a new session in the restored checkout. You don't need to change your workflow.
 
 ## Pause and resume jobs
 

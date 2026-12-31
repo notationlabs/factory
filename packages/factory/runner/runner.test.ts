@@ -59,6 +59,9 @@ case "$prompt" in
     set -e
     echo '{"type":"system","subtype":"init","session_id":"'"$session"'"}'
     case "$prompt" in
+      *"recover work"*)
+        echo done > finished.txt
+        git add -A && git commit -qm finished ;;
       *"job fixture limit"*)
         case "$*" in
           *"--resume s-job-limit"*)
@@ -709,6 +712,40 @@ test("a new container resumes the session, local commits and unfinished edits af
   });
   assert.deepEqual(resumed.files?.map(({ path }) => path), [".gitignore", "README.md", "committed.txt", "untracked.txt"]);
   assert.match(lastCall()[2], /--resume s-job-limit/);
+});
+
+test("an unreadable checkout starts the step over and an unreadable transcript keeps the checkout", async (t) => {
+  const { body, report } = await jobReply("limit-loss", { edit: true });
+  assert.ok(report?.sessionId);
+  const resume = { run: body.id, origin: body.id, sessionId: report.sessionId };
+  for (const file of ["checkout.bundle", "session.tar.gz"]) {
+    const key = `jobs/${body.id}/${file}`;
+    const saved = state.get(key)!;
+    assert.ok(saved);
+    for (const failure of ["missing", "corrupt"]) {
+      await t.test(`${failure} ${file}`, async () => {
+        await idle();
+        await sleepContainer();
+        await startRunner();
+        if (failure === "missing") state.delete(key);
+        else state.set(key, Buffer.from("broken archive"));
+        const start = output.length;
+        const { report } = await jobRun("limit-loss", { edit: true, resume, context: { task: "recover work" } });
+        assert.doesNotMatch(lastCall()[2], /--resume/);
+        const paths = report.files?.map(({ path }) => path);
+        if (file === "checkout.bundle") {
+          assert.deepEqual(paths, ["finished.txt"]);
+          assert.equal(JSON.parse(lastPrompt()).correction, undefined);
+        } else {
+          assert.deepEqual(paths, [".gitignore", "README.md", "committed.txt", "finished.txt", "untracked.txt"]);
+          assert.match(JSON.parse(lastPrompt()).correction, /Continue the interrupted assignment/);
+        }
+        const log = output.slice(start).split("\n").find((line) => line.includes(key));
+        assert.ok(log && JSON.parse(log).error);
+      });
+    }
+    state.set(key, saved);
+  }
 });
 
 test("the public failure gives the login error without the token", async () => {

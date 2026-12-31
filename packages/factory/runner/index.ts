@@ -1851,10 +1851,20 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
   await refreshTokens(run);
   const repo = await fetchRepo(run, await loadCodeHost());
   await git(["worktree", "add", "--detach", trusted, base.sha], { cwd: repo.path });
-  if (job.resume) {
-    const key = `jobs/${job.resume.run}/checkout.bundle`;
-    if (!await restoreWorktree(run, { ...worktree, key }, repo)) throw new Error("The saved checkout is missing.");
-  } else {
+  let resume = job.resume;
+  if (resume) {
+    const key = `jobs/${resume.run}/checkout.bundle`;
+    try {
+      if (!await restoreWorktree(run, { ...worktree, key }, repo)) throw new Error("The saved checkout is missing.");
+    } catch (error) {
+      log({ run: run.id, state: "job checkout restore failed", key, error: message(error) });
+      // Git may have registered the worktree before it failed to restore the files.
+      await rm(cwd, { recursive: true, force: true });
+      await git(["worktree", "prune"], { cwd: repo.path });
+      resume = undefined;
+    }
+  }
+  if (!resume) {
     await git(["worktree", "add", "--detach", cwd, revision], { cwd: repo.path });
   }
   if (job.command) {
@@ -1872,13 +1882,18 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
   });
   const own = await agentPrompt(run.agent, trusted);
   const transcripts = join(configDir, adapter.transcripts);
-  if (job.resume?.sessionId) {
-    const tarball = await getState(`jobs/${job.resume.run}/session.tar.gz`);
-    if (!tarball) throw new Error("The saved transcript is missing.");
-    await unpackTranscript(transcripts, tarball);
-    report.sessionId = job.resume.sessionId;
+  if (resume?.sessionId) {
+    const key = `jobs/${resume.run}/session.tar.gz`;
+    try {
+      const tarball = await getState(key);
+      if (!tarball) throw new Error("The saved transcript is missing.");
+      await unpackTranscript(transcripts, tarball);
+      report.sessionId = resume.sessionId;
+    } catch (error) {
+      log({ run: run.id, state: "job transcript restore failed", key, error: message(error) });
+    }
   }
-  if (edit && candidate && !job.resume) {
+  if (edit && candidate && !resume) {
     const merge = await exec("git", ["merge", "--no-commit", "--no-ff", base.sha], { cwd });
     if (merge.code !== 0 && !(await git(["ls-files", "-u"], { cwd }))) throw new Error("Cannot integrate the new base.");
   }
@@ -1888,7 +1903,7 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
   const active = credential ? AbortSignal.any([signal, credential.signal]) : signal;
   const deadline = Date.now() + (run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS);
   report.runtime = adapter.name;
-  let correction = job.resume ? "Continue the interrupted assignment in this checkout. Keep the work already done." : undefined;
+  let correction = resume ? "Continue the interrupted assignment in this checkout. Keep the work already done." : undefined;
   try {
     for (let attempt = 0; ; attempt++) {
       active.throwIfAborted();

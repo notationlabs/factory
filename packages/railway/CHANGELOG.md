@@ -1,5 +1,11 @@
 # @notation/factory-railway
 
+## 0.24.0
+
+### Patch Changes
+
+- @notation/factory@0.24.0
+
 ## 0.23.0
 
 ### Patch Changes

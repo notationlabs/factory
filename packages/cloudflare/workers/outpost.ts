@@ -146,28 +146,20 @@ const runnerSource = async (request: Request, env: Env) => {
   return new Response(source, { headers: { "content-type": "text/typescript" } });
 };
 
-/** How often, and how many times in all, the Worker asks a Durable Object for its `stateRecords`. */
-const RECORDS_RETRY_MS = 1000;
-const RECORDS_ATTEMPTS = 5;
-
-/**
- * The records of the container's Durable Object that `allowsState` needs for
- * `key`. While a new version of the Worker is deployed, the object restarts,
- * and can still run the old code for a moment. A run that can't read its
- * session starts a new one, so this asks again.
- */
+/** The records of the container's Durable Object that `allowsState` needs for `key`. */
 const recordsFor = async (key: string, method: string, env: Env, containerId: string): Promise<StateRecords> => {
-  const instance = () => env.OUTPOSTS.get(env.OUTPOSTS.idFromString(containerId));
-  if (key.startsWith("jobs/")) return method === "GET" ? { previous: await instance().previousRun() } : {};
+  const instance = env.OUTPOSTS.get(env.OUTPOSTS.idFromString(containerId));
+  if (key.startsWith("jobs/")) return method === "GET" ? { previous: await instance.previousRun() } : {};
   // The key of a branch worktree names its instance.
   if (key.startsWith("worktrees/")) return {};
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await instance().stateRecords();
-    } catch (error) {
-      if (attempt === RECORDS_ATTEMPTS) throw error;
-      await new Promise((resolve) => setTimeout(resolve, RECORDS_RETRY_MS));
-    }
+  try {
+    return await instance.stateRecords();
+  } catch (error) {
+    // After a deploy, an object keeps its old code while its container runs, though this function is already new.
+    // Before version 0.24, an object could only name the conversation of its run in progress.
+    console.error(JSON.stringify({ container: containerId, records: "unknown", error: message(error) }));
+    const conversation = await instance.conversation();
+    return conversation ? { runs: { current: { conversation, at: Date.now() } } } : {};
   }
 };
 

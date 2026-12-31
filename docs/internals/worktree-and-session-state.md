@@ -39,7 +39,10 @@ The check doesn't trust anything that the container sends, apart from the key. `
 
 A session isn't tied to an instance, since triggers with different worktrees can run the same agent in the same conversation. The Durable Object keeps each record for at least 7 days, and deletes older ones when it takes another run. So an instance of a branch can use the sessions of each conversation that recently ran on the branch.
 
-Records from before version 0.24 don't name the agent. They allow the sessions of all agents in the conversation, so that a run that is in progress during the upgrade can still save its session.
+A run that is in progress when the outpost Worker is upgraded can still save its state:
+
+- Cloudflare keeps a Durable Object on its old code while its container runs, but the proxy runs the new code at once. A Durable Object from before version 0.24 doesn't have `stateRecords`, so the proxy asks it for the conversation of the run in progress instead.
+- Records from before version 0.24 don't name the agent. They allow the sessions of all agents in the conversation.
 
 ## Git bundle worktree snapshots
 

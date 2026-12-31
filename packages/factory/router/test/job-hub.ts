@@ -94,7 +94,7 @@ export class JobHub {
       case "base": return { kind: "base", base };
       case "checks": return { kind: "checks", pending: [], failed: [] };
       case "notice":
-        if (!this.comments.has(action.marker)) this.comments.set(action.marker, { issue: action.issue, text: action.text });
+        if (action.update || !this.comments.has(action.marker)) this.comments.set(action.marker, { issue: action.issue, text: action.text });
         return { kind: "notified" };
       case "issue": {
         const { to, marker, text } = action;

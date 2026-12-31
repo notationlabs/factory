@@ -1927,10 +1927,7 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
     }
   } finally {
     const key = `jobs/${run.id}`;
-    const failedSave = (error: unknown) => {
-      if (report.usageLimit) report.usageLimit.saveFailed = true;
-      log({ run: run.id, state: "job save failed", error: message(error) });
-    };
+    const failedSave = (error: unknown) => log({ run: run.id, state: "job save failed", error: message(error) });
     await Promise.all([
       credential?.close(),
       report.sessionId && saveSession(`${key}/session`, transcripts,

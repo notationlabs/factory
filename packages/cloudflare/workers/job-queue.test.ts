@@ -819,3 +819,109 @@ test("random pauses, crashes and lost runners never start a step of a paused job
   assert.ok(totals.merged >= 0.9 * totals.jobs, JSON.stringify(totals));
   t.diagnostic(JSON.stringify(totals));
 });
+
+test("a limit survives a restart and stops new agents and unclaimed runs across queues", async (t) => {
+  const { queue, hub, wait } = start(t, async ({ edit }) => { await edit(builder); });
+  await queue.enqueue(1);
+  await queue.enqueue(2);
+  await queue.settle();
+  const first = hub.runs.find(({ job }) => job!.issue.number === 1)!;
+  const pending = hub.runs.find(({ job }) => job!.issue.number === 2)!;
+  const resetsAt = Date.now() + 7 * 24 * HOUR;
+  await queue.finish(first, { usageLimit: { resetsAt }, sessionId: "session" });
+  // The old queue dispatched this run before the hub upgraded.
+  queue.storage.set(`watch/${pending.id}`, { at: Date.now() });
+  assert.equal(await queue.signal(pending, { kind: "claim" }), false);
+  // Lose the shared write as if the hub stopped after saving the result.
+  queue.accounts.clear();
+  await queue.enqueue(3);
+  await queue.settle();
+  assert.equal(hub.runs.length, 2);
+  assert.equal(queue.alarm, resetsAt);
+  assert.equal(hub.comments.size, 3);
+  assert.match(queue.outcome(1)!, /waiting.*claude.*usage limit/);
+  assert.ok(queue.outcome(3)!.includes(new Date(resetsAt).toISOString()));
+  const next = queue.job(1)!.steps.at(-1)!.attempt!;
+  assert.equal(next.retries, 0);
+  assert.notEqual(next.id, first.id);
+  assert.equal(queue.job(2)!.steps.at(-1)!.attempt!.resume, undefined);
+
+  const other = new QueueHub(async ({ edit, exec, review }) => {
+    await Promise.all([edit(builder), exec("test"), review(reviewer)]);
+  }, queue.accounts);
+  other.hub.outpost.agents = { builder: { runtime: "claude" }, reviewer: { runtime: "other" } };
+  other.hub.outpost.containers.dev.runtimes = ["claude", "other"];
+  await other.enqueue(4);
+  await other.settle();
+  assert.deepEqual(other.hub.runs.map((run) => run.job!.name).sort(), ["exec", "reviewer"]);
+  assert.match(other.outcome(4)!, /waiting/);
+
+  wait(resetsAt - Date.now() - 1);
+  await queue.settle();
+  assert.equal(hub.runs.length, 2);
+  wait(1);
+  queue.onEffect = (effect) => {
+    if ("kind" in effect) return;
+    assert.equal(queue.job(effect.job!.issue.number)!.steps.at(-1)!.attempt!.id, effect.id);
+  };
+  await queue.settle();
+  assert.equal(hub.runs.length, 5);
+  const resumed = hub.runs.find(({ id }) => id === next.id)!;
+  assert.deepEqual(resumed.job!.resume, { run: first.id, origin: first.id, sessionId: "session" });
+  assert.equal(resumed.conversation.id, first.conversation.id);
+  await queue.finish(resumed);
+  await queue.settle();
+  assert.match(queue.outcome(1)!, /finished/);
+});
+
+test("limits during a pause and repeated limits keep the latest session without spending retries", async (t) => {
+  const { queue, hub, last, wait } = start(t, async ({ review }) => { await review(reviewer); });
+  await queue.enqueue(1);
+  await queue.settle();
+  const first = last();
+  await queue.signal(first, { kind: "claim" });
+  await queue.pause();
+  await queue.report(first, { usageLimit: {}, sessionId: "original" });
+  await queue.settle();
+  assert.equal(queue.alarm, null);
+  await queue.resume();
+  await queue.settle();
+  assert.equal(queue.alarm, Date.now() + 30 * MINUTE);
+  assert.equal(hub.runs.length, 1);
+  for (let i = 0; i < 5; i++) {
+    wait(30 * MINUTE);
+    await queue.settle();
+    assert.equal(hub.runs.length, i + 2);
+    assert.equal(last().conversation.id, first.conversation.id);
+    assert.equal(last().job!.resume!.run, hub.runs[i].id);
+    assert.equal(last().job!.resume!.sessionId, i ? String(i - 1) : "original");
+    await queue.finish(last(), { usageLimit: { resetsAt: Date.now() - 1 }, sessionId: String(i) });
+    await queue.settle();
+    assert.equal(hub.comments.size, 1);
+    assert.equal(queue.job(1)!.steps.at(-1)!.attempt!.retries, 0);
+  }
+  await queue.pause();
+  await queue.settle();
+  wait(HOUR);
+  await queue.settle();
+  assert.equal(hub.runs.length, 6);
+  await queue.resume();
+  await queue.settle();
+  assert.equal(last().job!.resume!.sessionId, "4");
+  await queue.finish(last());
+  await queue.settle();
+  assert.match(queue.outcome(1)!, /finished/);
+});
+
+test("an ordinary failure still gets three retries and reports the agent's reason", async (t) => {
+  const { queue, hub, last } = start(t, ship);
+  await queue.enqueue(1);
+  for (let i = 0; i < 4; i++) {
+    await queue.settle();
+    assert.equal(hub.runs.length, i + 1);
+    await queue.signal(last(), { kind: "claim" });
+    await queue.signal(last(), { kind: "finish", report: {}, text: "Authentication failed." });
+  }
+  await queue.settle();
+  assert.match(queue.outcome(1)!, /exhausted its retries.*Authentication failed/);
+});

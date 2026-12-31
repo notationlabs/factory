@@ -31,7 +31,7 @@ export type JobAction =
     /** When the job asked for it, in ms since the epoch. A retry looks for an issue from after it. */
     since: number;
   }
-  | { kind: "notice"; issue: number; pullRequest?: true; marker: string; text: string };
+  | { kind: "notice"; issue: number; update?: true; pullRequest?: true; marker: string; text: string };
 
 export type JobResponse =
   | { kind: "base"; base: Base }
@@ -91,6 +91,8 @@ export type PausedJob = {
 };
 
 export type JobQueue = {
+  /** When jobs can use this runtime's account again, in milliseconds since the epoch. */
+  usage(runtime: string): Promise<number>;
   enqueue(job: NewJob): Promise<boolean>;
   signal(repo: string, run: string, event: JobSignal): Promise<boolean>;
   /** Resolves to the jobs that it applied to, or to `undefined` for an event that it ignores. */
@@ -127,8 +129,37 @@ export type NewJob = JobRequest & { program: Program; workflow?: JobEntry };
  */
 export type JobPauses = { /** When the current pause began. */ since?: number; ended: { from: number; to: number }[] };
 
-export type Attempt = { id: string; since: number; /** How long the job was paused while the attempt waited to be sent. */ paused?: number; sent?: boolean; building?: boolean; /** Whether it waits for a newer Worker. */ outdated?: boolean; retries: number; /** Whether a runner claimed an earlier attempt of the step. */ ran?: boolean };
-export type JobWatch = { at: number; claimed?: boolean; end?: Extract<JobSignal, { kind: "finish" | "lost" }> };
+export type Attempt = {
+  resume?: JobRun["resume"];
+  /** The earliest time to dispatch after a usage limit, even if a person resumes the job. */
+  until?: number;
+  id: string;
+  since: number;
+  /** How long the job was paused while the attempt waited to be sent. */
+  paused?: number;
+  sent?: boolean;
+  building?: boolean;
+  /** Whether it waits for a newer Worker. */
+  outdated?: boolean;
+  retries: number;
+  /** Whether a runner claimed an earlier attempt of the step. */
+  ran?: boolean;
+};
+export type JobWatch = {
+  at: number;
+  runtime?: string;
+  claimed?: boolean;
+  end?: Extract<JobSignal, { kind: "finish" | "lost" }> | { kind: "deferred"; until: number };
+};
+
+/** Uses the time the report arrived, so replaying a report after a crash never extends the wait. */
+export const usageUntil = ({ end, at }: JobWatch) => {
+  if (end?.kind === "deferred") return end.until;
+  if (end?.kind !== "finish" || !end.report?.usageLimit || end.report.job || end.report.command) return;
+  const { resetsAt } = end.report.usageLimit;
+  return resetsAt && Number.isSafeInteger(resetsAt) && resetsAt > at && Number.isFinite(new Date(resetsAt).getTime())
+    ? resetsAt : at + 30 * 60_000;
+};
 
 /** The commit that a step works on. */
 type Target = { base: Base; candidate?: Candidate; branch?: string };
@@ -176,6 +207,8 @@ export type JobState = JobRequest & {
   outcome?: string;
   /** What a job from version 0.14 did before the hub's upgrade, and the comments that it still had to post. */
   old?: OldProgress;
+  /** The wait already announced on this issue for each account. */
+  announced?: Record<string, number>;
   notices?: { issue: number; marker: string; text: string }[];
   errors: number;
   /** When the queue advances the job again, unless something happens first. */
@@ -413,7 +446,7 @@ const dispatch = async (
   if (agent && !runtimes.includes(agent.runtime)) {
     throw new StepError(`The container ${container.id} doesn't list the runtime ${agent.runtime}, which ${name} needs.`);
   }
-  const { id } = step.attempt!;
+  const { id, resume } = step.attempt!;
   const key = await store.rootKey();
   const expires = Date.now() + REPLY_TTL_MS;
   const ticket = { connection, run: id, job: repo, thread: { repo, issue: issue.number }, expires };
@@ -426,9 +459,9 @@ const dispatch = async (
     // The outpost Worker waits for an image with the agent's runtime. A command names any runtime of the container, which
     // it doesn't use, or none if the container has none.
     agent: agent && step.kind !== "exec" ? { ...agent, id: step.args.agent } : { id: name, runtime: runtimes[0] ?? "" },
-    conversation: { id: `job-${id}` },
+    conversation: { id: `job-${resume?.origin ?? id}` },
     job: {
-      name, secrets, issue, base, candidate,
+      name, secrets, issue, base, candidate, ...(resume && { resume }),
       ...(step.kind === "exec" ? { command: { script: step.args.command, env: step.args.env } } : { context: step.args.context }),
       ...(step.kind !== "exec" && step.args.notes && { notes: step.args.notes }),
       ...(step.kind === "edit" && { edit: true }),
@@ -517,7 +550,7 @@ const approves = (job: JobState, step: number, head: string) => {
 
 /**
  * Reads how the runner of a step's attempt is doing. Returns the step's outcome, or when the runner counts as lost.
- * Returns "replaced" if the runner was lost and the step has a new attempt, and `undefined` if no runner has the attempt.
+ * Returns "replaced" when the step needs another attempt, and `undefined` if no runner has the attempt.
  */
 const settle = (
   job: JobState, step: Extract<JobStep, { kind: "edit" | "review" | "exec" }>, watches: Map<string, JobWatch>, now: number,
@@ -527,6 +560,15 @@ const settle = (
   const watch = watches.get(current.id);
   if (!isOut(current, watch)) return undefined;
   if (isReported(watch)) return { outcome: accept(job, step, watch.end.report!, now) };
+  const until = watch && step.kind !== "exec" ? usageUntil(watch) : undefined;
+  if (until) {
+    const report = watch?.end?.kind === "finish" ? watch.end.report : undefined;
+    const resume = report
+      ? { run: current.id, origin: current.resume?.origin ?? current.id, sessionId: report.sessionId }
+      : current.resume;
+    step.attempt = { id: crypto.randomUUID(), since: now, retries: current.retries, ran: hasRun(current, watch), until, resume };
+    return "replaced";
+  }
   const expiry = Math.max(watch?.at ?? 0, current.since) + LOST_AFTER_MS;
   // A crash can lose when the run was sent. The router refuses its heartbeats once its ticket expires.
   const expired = current.sent && now >= current.since + REPLY_TTL_MS;
@@ -535,8 +577,25 @@ const settle = (
     const error = watch?.end?.kind === "finish" ? watch.end.text : "The runner stopped responding.";
     throw new StepError(`${name} exhausted its retries on run ${current.id}. ${error.slice(0, 1000)}`);
   }
-  step.attempt = { id: crypto.randomUUID(), since: now, retries: current.retries + 1, ran: hasRun(current, watch) };
+  step.attempt = { id: crypto.randomUUID(), since: now, retries: current.retries + 1, ran: hasRun(current, watch), resume: current.resume };
   return "replaced";
+};
+
+/** Parallel steps on the same account share the comment. The marker also survives a crash before the next checkpoint. */
+const announceWait = async (job: JobState, runtime: string, until: number, act: Act, now: number) => {
+  if (job.announced?.[runtime] === until) return until;
+  (job.announced ??= {})[runtime] = until;
+  try {
+    await notify(act, {
+      issue: job.issue.number, marker: `${job.branch}:usage:${runtime}`, update: true,
+      text: `Job **${job.name}** is waiting because the \`${runtime}\` account reached its usage limit. Factory will try again at ${new Date(until).toISOString()}.`,
+    });
+    return until;
+  } catch {
+    // A locked issue must not cost the agent a retry.
+    delete job.announced[runtime];
+    return Math.min(until, now + 5 * 60_000);
+  }
 };
 
 /** Runs an agent or a command. Resolves to the time of the next try, or to the outcome. */
@@ -547,6 +606,19 @@ const attempt = async (
   const container = step.args.container ?? job.container.id;
   const current = step.attempt!;
   const watch = watches.get(current.id);
+  const runtime = step.kind !== "exec" && job.agents[step.args.agent]?.runtime;
+  if (runtime && !isOut(current, watch)) {
+    const until = Math.max(current.until ?? 0, await store.jobs?.usage(runtime) ?? 0);
+    if (until > now) {
+      current.until = until;
+      return announceWait(job, runtime, until, (action) => channel.job!(job.repo, action), now);
+    }
+    if (current.until) {
+      current.since = now;
+      delete current.until;
+      delete current.paused;
+    }
+  }
   // A crash after the dispatch can leave `building` on an attempt that a runner has.
   if (current.building && !watch?.claimed && now - current.since - (current.paused ?? 0) >= BUILD_WAIT_MS) {
     throw new StepError(current.outdated

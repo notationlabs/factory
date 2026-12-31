@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Program } from "@notation/factory/deployer";
 import {
-  advanceJob, applyPauses, grantLocks, hasMerged, isDue, jobActivity, jobAttempts, refreshJob, retryDelay, signalJob, startJob,
+  advanceJob, applyPauses, grantLocks, hasMerged, isDue, jobActivity, jobAttempts, refreshJob, retryDelay, signalJob, startJob, usageUntil,
   isOldJob, type JobPauses, type JobRequest, type JobSignal, type JobState, type JobWatch, type NewJob, type OldJob, type PausedJob,
   type PauseRequest, readOldJob,
   type RouterStore, startOldJob,
@@ -58,6 +58,11 @@ const isCovered = async (tx: DurableObjectTransaction, { issue, name }: Pick<Job
  * has applied the pause, even if the job is resumed already.
  */
 const isPaused = async (storage: Pick<DurableObjectTransaction, "get">, job: string) => Boolean(await storage.get(pausesKey(job)));
+
+const runtimeFor = (job: JobState, id: string) => {
+  const step = job.steps.find((step) => step.attempt?.id === id);
+  return step && (step.kind === "edit" || step.kind === "review") ? job.agents[step.args.agent]?.runtime : "";
+};
 
 const loadWatches = async (tx: DurableObjectTransaction, job: JobState) => {
   const watches = new Map<string, JobWatch>();
@@ -170,21 +175,63 @@ export class JobQueue extends DurableObject<RouterEnv> {
     });
   }
 
+  // All repositories on this hub use the same account for a runtime. A separate
+  // object in JOBS keeps its deadline even if the reporting job ends.
+  async usage(runtime: string, until = 0): Promise<number> {
+    const key = `usage/${runtime}`;
+    const previous = await this.ctx.storage.get(key) ?? 0;
+    if (until > previous) await this.ctx.storage.put(key, until);
+    return Math.max(previous, until);
+  }
+
+  private accounts() {
+    return this.env.JOBS.get(this.env.JOBS.idFromName("usage"));
+  }
+
+  /** Watches from before the upgrade don't say which account the runner is about to use. */
+  private async oldRuntime(run: string) {
+    const storage = this.ctx.storage;
+    for (const [key, record] of await storage.list({ prefix: "pending/" }) as Map<string, SavedJob | OldJob | number>) {
+      const job = await load(storage, key, record);
+      if (!isOldJob(job) && jobAttempts(job).some(({ id }) => id === run)) return runtimeFor(job, run);
+    }
+  }
+
   async signal(run: string, event: JobSignal) {
-    return this.ctx.storage.transaction(async (tx: DurableObjectTransaction) => {
-      const key = `watch/${run}`;
+    const key = `watch/${run}`;
+    // A container can wait for capacity while another run exhausts its account.
+    let until = 0;
+    if (event.kind === "claim") {
+      const watch = await this.ctx.storage.get(key) as JobWatch | number | undefined;
+      if (watch && typeof watch !== "number" && !watch.claimed && !watch.end) {
+        const runtime = watch.runtime ?? await this.oldRuntime(run);
+        if (runtime) until = await this.accounts().usage(runtime);
+      }
+    }
+    const result = await this.ctx.storage.transaction(async (tx: DurableObjectTransaction) => {
       const record = await tx.get(key) as JobWatch | number | undefined;
       if (!record) return false;
       const watch = await load(tx, key, record);
       const ended = watch.end;
       // The run waited for a container when a person paused its job. The alarm gives the step a new run.
       if (event.kind === "claim" && await this.isRunPaused(tx, run)) return false;
+      if (event.kind === "claim" && !watch.claimed && !ended && until > Date.now()) {
+        watch.end = { kind: "deferred", until };
+        await save(tx, key, watch);
+        await tx.setAlarm(Date.now());
+        return false;
+      }
       if (!signalJob(watch, event, Date.now())) return false;
       if (ended) return true;
       await save(tx, key, watch);
-      if (watch.end) await tx.setAlarm(Date.now());
-      return true;
+      if (!watch.end) return true;
+      await tx.setAlarm(Date.now());
+      return watch;
     });
+    if (typeof result === "boolean") return result;
+    const reset = usageUntil(result);
+    if (result.runtime && reset) await this.accounts().usage(result.runtime, reset);
+    return true;
   }
 
   /** Whether the job that the run belongs to is paused. See `isPaused`. */
@@ -231,6 +278,17 @@ export class JobQueue extends DurableObject<RouterEnv> {
     for (const [name, watch] of await storage.list({ prefix: "watch/" })) {
       watches.set(name.slice(6), await load<JobWatch>(storage, name, watch));
     }
+    // A crash can separate saving a report from sharing the limit. Publish it
+    // before any job dispatches, including for watches saved before the upgrade.
+    for (const { job } of queue) {
+      for (const step of job.steps) {
+        if (!step.attempt || (step.kind !== "edit" && step.kind !== "review")) continue;
+        const watch = watches.get(step.attempt.id);
+        const until = watch && usageUntil(watch);
+        const runtime = job.agents[step.args.agent]?.runtime;
+        if (runtime && until && until > Date.now()) await this.accounts().usage(runtime, until);
+      }
+    }
     const now = Date.now();
     grantLocks(queue.map(({ job }) => job), now);
     const due = queue.filter((queued) => !failed.has(queued) && isDue(queued.job, watches, now));
@@ -260,7 +318,9 @@ export class JobQueue extends DurableObject<RouterEnv> {
       const kept = new Set(jobAttempts(applied).map(({ id }) => id));
       // Without its watch, a run can't be claimed any more.
       for (const { id } of before) if (!kept.has(id)) await save(tx, `watch/${id}`);
-      for (const { id, since } of jobAttempts(applied)) if (!await tx.get(`watch/${id}`)) await tx.put(`watch/${id}`, { at: since });
+      for (const { id, since } of jobAttempts(applied)) {
+        if (!await tx.get(`watch/${id}`)) await tx.put(`watch/${id}`, { at: since, runtime: runtimeFor(applied, id) });
+      }
       if (pauses.since === undefined) await tx.delete(pausesKey(key));
       else await tx.put(pausesKey(key), { since: pauses.since, ended: [] } satisfies JobPauses);
       await save(tx, key, applied);
@@ -350,7 +410,7 @@ export class JobQueue extends DurableObject<RouterEnv> {
       for (const [id, attempt] of active) {
         const name = `watch/${id}`;
         const current = await tx.get(name) as JobWatch | number | undefined;
-        if (!current) await tx.put(name, { at: attempt.since });
+        if (!current) await tx.put(name, { at: attempt.since, runtime: runtimeFor(job, id) });
         else if ((typeof current === "number" || current.end) && !watches.get(id)?.end) job.wake = Date.now();
       }
       const wake = job.wake;

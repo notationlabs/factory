@@ -152,12 +152,15 @@ export type JobWatch = {
   end?: Extract<JobSignal, { kind: "finish" | "lost" }> | { kind: "deferred"; until: number };
 };
 
+// Allow an hour of clock skew on a weekly limit. A bad date would otherwise block every repo on the hub.
+const MAX_USAGE_WAIT_MS = (7 * 24 + 1) * 60 * 60_000;
+
 /** Uses the time the report arrived, so replaying a report after a crash never extends the wait. */
 export const usageUntil = ({ end, at }: JobWatch) => {
   if (end?.kind === "deferred") return end.until;
   if (end?.kind !== "finish" || !end.report?.usageLimit || end.report.job || end.report.command) return;
   const { resetsAt } = end.report.usageLimit;
-  return resetsAt && Number.isSafeInteger(resetsAt) && resetsAt > at && Number.isFinite(new Date(resetsAt).getTime())
+  return resetsAt && Number.isSafeInteger(resetsAt) && resetsAt > at && resetsAt <= at + MAX_USAGE_WAIT_MS
     ? resetsAt : at + 30 * 60_000;
 };
 

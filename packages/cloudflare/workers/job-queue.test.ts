@@ -874,6 +874,28 @@ test("a limit survives a restart and stops new agents and unclaimed runs across 
   assert.match(queue.outcome(1)!, /finished/);
 });
 
+test("an implausible reset time delays the account for only 30 minutes, even after a restart", async (t) => {
+  const { queue, hub, last, wait } = start(t, ship);
+  await queue.enqueue(1);
+  await queue.settle();
+  const retry = Date.now() + 30 * MINUTE;
+  await queue.finish(last(), { usageLimit: { resetsAt: Date.UTC(3000, 0, 1) } });
+  assert.equal(queue.accounts.get("usage/claude"), retry);
+  queue.accounts.clear();
+  wait(5 * MINUTE);
+  await queue.settle();
+  assert.equal(queue.accounts.get("usage/claude"), retry);
+  assert.equal(queue.alarm, retry);
+  assert.ok(queue.outcome(1)!.includes(new Date(retry).toISOString()));
+  wait(25 * MINUTE);
+  await queue.settle();
+  assert.equal(hub.runs.length, 2);
+  const weekly = Date.now() + (7 * 24 + 1) * HOUR;
+  await queue.finish(last(), { usageLimit: { resetsAt: weekly } });
+  await queue.settle();
+  assert.equal(queue.alarm, weekly);
+});
+
 test("limits during a pause and repeated limits keep the latest session without spending retries", async (t) => {
   const { queue, hub, last, wait } = start(t, async ({ review }) => { await review(reviewer); });
   await queue.enqueue(1);

@@ -240,7 +240,7 @@ A job keeps the config that it was queued with. The hub saves the workflow, the 
 
 ## When an account runs out of usage
 
-If Claude Code or Codex reports that the account has reached its usage limit, Factory waits without spending a retry. The issue shows when Factory will try again. If the CLI gives no reset time, Factory tries every 30 minutes. A later limit updates the same comment.
+If Claude Code or Codex reports that the account has reached its usage limit, Factory waits without spending a retry. The issue shows when Factory will try again. If the CLI gives no reset time, a time in the past or a time more than seven days and an hour ahead, Factory tries again in 30 minutes. A later limit updates the same comment.
 
 While the account is out of usage, jobs across the hub wait at steps that need it. Commands and agents on other accounts can still run, subject to the workflow's locks. You can [pause the job](#pause-and-resume-jobs) during the wait. It needs both the account to reset and the pause to end before it continues.
 

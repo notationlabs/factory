@@ -43,7 +43,7 @@ export const noteRun = (runs: RunConversations, run: { id: string; conversation:
  * got no run for.
  */
 export const runningConversation = (runs: RunConversations, running: string[] = []) => {
-  const conversations = new Set(running.flatMap((id) => runs[id]?.conversation ?? []));
+  const conversations = new Set(running.flatMap((id) => (id.startsWith("lease:") ? [] : (runs[id]?.conversation ?? []))));
   return conversations.size === 1 ? [...conversations][0] : undefined;
 };
 

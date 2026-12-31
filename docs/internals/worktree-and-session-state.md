@@ -35,9 +35,9 @@ The proxy validates keys against path traversal and forwards reads and streams t
 | `sessions/<conversation>/<agent>.*` | An instance that took a run of the agent in the conversation, or in which someone resumed the session |
 | `jobs/<run>/*` | `job:<run>` can write it. The instance that continues the run can read `checkout.bundle` and `session.tar.gz` |
 
-The check doesn't trust anything that the container sends, apart from the key. `@cloudflare/containers` gives the Worker the Durable Object ID of the container. The Worker compares it with the ID that the instance's name gives. The conversations and agents come from the hub's signed requests. The Durable Object records them under `conversations` before it hands the run or the connection to the runner.
+The check doesn't trust anything that the container sends, apart from the key. `@cloudflare/containers` gives the Worker the Durable Object ID of the container. The Worker compares it with the ID that the instance's name gives. The conversations and agents come from the hub's signed requests. The Durable Object records them under `conversations`, and the name of an instance that someone connects to under `name`, before it hands the run or the connection to the runner.
 
-A session isn't tied to an instance, since triggers with different worktrees can run the same agent in the same conversation. The records are kept for at least 7 days after the run, so an instance of a branch can use the sessions of each conversation that recently ran on the branch.
+A session isn't tied to an instance, since triggers with different worktrees can run the same agent in the same conversation. The Durable Object keeps each record for at least 7 days, and deletes older ones when it takes another run. So an instance of a branch can use the sessions of each conversation that recently ran on the branch.
 
 Records from before version 0.24 don't name the agent. They allow the sessions of all agents in the conversation, so that a run that is in progress during the upgrade can still save its session.
 

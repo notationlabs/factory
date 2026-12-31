@@ -77,7 +77,7 @@ const HANDOFF_TIMEOUT_MS = 60 * 1000;
 /** The prefix of each run that the Durable Object holds but hasn't handed to the runner, as a `Run` under `pending/<run id>`. */
 const PENDING = "pending/";
 
-/** The key of the conversations of the runs that the Durable Object took, as `RunConversations`. */
+/** The key of the conversations of the runs and resumed sessions that the Durable Object took, as `RunConversations`. */
 const CONVERSATIONS = "conversations";
 
 /** The key of the instance name that the last connection asked for. */
@@ -297,7 +297,6 @@ export class OutpostContainer extends Container<Env> {
     // A retried inbox alarm dispatches the same run again.
     if (await this.ctx.storage.get(`${PENDING}${run.id}`)) return;
     await this.ctx.storage.put(`${PENDING}${run.id}`, run);
-    await this.noteConversation(run);
     await this.noteSelf(instanceName(run));
     await heartbeat(run);
     await this.schedule(0, "deliver", { run, since: Date.now() } satisfies PendingRun);
@@ -339,6 +338,8 @@ export class OutpostContainer extends Container<Env> {
       await this.ctx.storage.delete(key);
       return;
     }
+    // Recorded here and not in `run`, so that it includes a run that an older version of the Worker took.
+    if (!run.job) await this.noteConversation(run);
     const beating = setInterval(() => void (run.job ? heartbeat(run) : this.beatPending()), HEARTBEAT_MS);
     let retrying = false;
     let started = false;

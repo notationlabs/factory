@@ -1,5 +1,13 @@
 # @notation/factory-droid
 
+## 0.23.0
+
+### Patch Changes
+
+- Updated dependencies [b6fadf2]
+- Updated dependencies [6dfbc81]
+  - @notation/factory@0.23.0
+
 ## 0.22.1
 
 ### Patch Changes

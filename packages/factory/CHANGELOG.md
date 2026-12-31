@@ -1,5 +1,15 @@
 # @notation/factory
 
+## 0.23.0
+
+### Minor Changes
+
+- b6fadf2: The steps of a job can run in different containers. `edit`, `review` and `exec` accept a `container`, and a step without one runs in the job's `container` as before. A command can use a container without runtimes. The nodes of `reviewedPullRequest` accept `container`, and `checkContainer` for their check.
+
+  Upgrade the hub before an outpost uses these. An older hub ignores `container` on a step, and runs the step in the job's container. The job queue can run the old version for some minutes after the upgrade, so wait for a few minutes before you push the change to the outpost.
+
+- 6dfbc81: Jobs wait when Claude Code or Codex reports an account usage limit. The issue shows when Factory will try again. The interrupted agent resumes with its session and checkout. Upgrade the hub and redeploy the outposts to use this behaviour.
+
 ## 0.22.1
 
 ## 0.22.0

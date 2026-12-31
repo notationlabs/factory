@@ -43,6 +43,8 @@ export type JobResponse =
 
 /** What the runner needs for a step of a job. It runs `command`, or else the run's agent. */
 export type JobRun = {
+  /** The last interrupted attempt and the original run whose checkout path the CLI knows. */
+  resume?: { run: string; origin: string; sessionId?: string };
   name: string;
   secrets: string[];
   issue: JobIssue;

@@ -59,6 +59,29 @@ case "$prompt" in
     set -e
     echo '{"type":"system","subtype":"init","session_id":"'"$session"'"}'
     case "$prompt" in
+      *"job fixture limit"*)
+        case "$*" in
+          *"--resume s-job-limit"*)
+            grep -q before-limit "$projects/-p-job-limit/$session.jsonl"
+            test "$(git show HEAD:committed.txt)" = committed
+            grep -q draft README.md
+            grep -q draft untracked.txt
+            test ! -e ignored.txt
+            git add -A && git commit -qm finished ;;
+          *)
+            echo before-limit >> "$projects/-p-job-limit/$session.jsonl"
+            echo committed > committed.txt
+            echo /ignored.txt > .gitignore
+            git add committed.txt .gitignore && git commit -qm partial
+            echo draft >> README.md
+            echo draft > untracked.txt
+            echo secret > ignored.txt
+            echo '{"type":"result","is_error":true,"api_error":"usage_limit_reached","result":"private"}'
+            exit 1 ;;
+        esac ;;
+      *"job fixture badlogin"*)
+        echo '{"type":"result","is_error":true,"result":"401 Unauthorized: invalid token abc123 @everyone"}'
+        exit 1 ;;
       *"job fixture build"*)
         case "$prompt" in
           *"Commit intended changes"*) git add resource.txt && git commit -qm resource ;;
@@ -653,7 +676,7 @@ const toolLogs = (runId: string) =>
 const lastCall = () => readFileSync(calls, "utf8").trim().split("\n").slice(-3);
 const lastPrompt = () => readFileSync(`${calls}.prompt`, "utf8");
 
-const jobRun = async (scenario: string, step: Partial<NonNullable<Run["job"]>>, files: Run["files"] = {}) => {
+const jobReply = async (scenario: string, step: Partial<NonNullable<Run["job"]>>, files: Run["files"] = {}) => {
   const sha = sh(join(root, "work"), "rev-parse", "HEAD");
   const body = run({ id: `job-${scenario}` }, {
     worktree: undefined, files,
@@ -663,11 +686,37 @@ const jobRun = async (scenario: string, step: Partial<NonNullable<Run["job"]>>, 
   body.reply.ticket.run = body.id;
   body.reply.ticket.job = body.repo;
   assert.equal((await post(body)).status, 202);
-  const { report, text } = await nextReply();
+  return { ...await nextReply(), sha, body };
+};
+
+const jobRun = async (...args: Parameters<typeof jobReply>) => {
+  const { report, text, sha, body } = await jobReply(...args);
   assert.ok(report?.job ?? report?.command, text);
   assert.equal(report!.commit, sha);
   return { report: report!, job: report!.job!, key: `jobs/${body.id}` };
 };
+
+test("a new container resumes the session, local commits and unfinished edits after a limit", async () => {
+  const { body, report, text } = await jobReply("limit", { edit: true });
+  assert.deepEqual(report?.usageLimit, {});
+  assert.doesNotMatch(text, /private/);
+  assert.equal(report?.sessionId, "s-job-limit");
+  await idle();
+  await sleepContainer();
+  await startRunner();
+  const { report: resumed } = await jobRun("limit", {
+    edit: true, resume: { run: body.id, origin: body.id, sessionId: report.sessionId },
+  });
+  assert.deepEqual(resumed.files?.map(({ path }) => path), [".gitignore", "README.md", "committed.txt", "untracked.txt"]);
+  assert.match(lastCall()[2], /--resume s-job-limit/);
+});
+
+test("the public failure gives the login error without the token", async () => {
+  const { text, report } = await jobReply("badlogin", { verdicts: ["approved"] });
+  assert.match(text, /Authentication failed/);
+  assert.doesNotMatch(text, /abc123|@everyone/);
+  assert.equal(report?.usageLimit, undefined);
+});
 
 test("the builder corrects a missing verdict and commits its original work in the same session", async () => {
   const { report, job, key } = await jobRun("build", { edit: true });

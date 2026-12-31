@@ -154,7 +154,10 @@ const stateStore = async (request: Request, env: Env, { containerId }: { contain
   if (!/^[\w.%/-]+$/.test(key) || key.split("/").some((part) => part === "" || part === "." || part === "..")) {
     return new Response("not a key", { status: 400 });
   }
-  if (!allowsState(key, request.method, containerId, env.OUTPOSTS)) return new Response("forbidden", { status: 403 });
+  const previous = request.method === "GET" && key.startsWith("jobs/")
+    ? await env.OUTPOSTS.get(env.OUTPOSTS.idFromString(containerId)).previousRun()
+    : undefined;
+  if (!allowsState(key, request.method, containerId, env.OUTPOSTS, previous)) return new Response("forbidden", { status: 403 });
   if (request.method === "GET") {
     const found = await env.DEPLOYER.getState(namespace, key);
     return found ? new Response(found) : new Response("not found", { status: 404 });
@@ -260,6 +263,7 @@ export class OutpostContainer extends Container<Env> {
     if (run.job) {
       // Schedule before acknowledging. If scheduling is repeated, the hub grants a single runner claim.
       if (await this.ctx.storage.get("scheduled")) return;
+      if (run.job.resume) await this.ctx.storage.put("previousRun", run.job.resume.run);
       await this.schedule(0, "deliver", { run, since: Date.now() } satisfies PendingRun);
       await this.ctx.storage.put("scheduled", true);
       return;
@@ -272,6 +276,10 @@ export class OutpostContainer extends Container<Env> {
     await this.noteSelf(instanceName(run));
     await heartbeat(run);
     await this.schedule(0, "deliver", { run, since: Date.now() } satisfies PendingRun);
+  }
+
+  async previousRun(): Promise<string | undefined> {
+    return this.ctx.storage.get("previousRun");
   }
 
   /**

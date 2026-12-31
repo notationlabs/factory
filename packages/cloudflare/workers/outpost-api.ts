@@ -90,12 +90,15 @@ export const STATE_INSTANCE = "outpost";
 
 export const jobInstance = (id: string) => `job:${id}`;
 
-// Transcripts may include output from steps with different secrets. Only the
-// container that ran the attempt may save its files. Operators read them in R2.
+// The Worker gets the previous run from the signed dispatch stored for this
+// container. Even the other steps of this job can have different secrets.
 export const allowsState = (
-  key: string, method: string, containerId: string, namespace: { idFromName(name: string): { toString(): string } },
+  key: string, method: string, containerId: string, namespace: { idFromName(name: string): { toString(): string } }, previous?: string,
 ) => {
   if (!key.startsWith("jobs/")) return true;
+  if (method === "GET") {
+    return Boolean(previous) && (key === `jobs/${previous}/checkout.bundle` || key === `jobs/${previous}/session.tar.gz`);
+  }
   const [, run] = key.split("/");
   return method === "PUT" && namespace.idFromName(jobInstance(run)).toString() === containerId;
 };

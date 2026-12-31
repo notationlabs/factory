@@ -65,7 +65,7 @@ test("a lost handoff response isn't mistaken for a pending rollout", async () =>
   await assert.rejects(handoffRun({ agent: { id: "bot", runtime: "droid" } }, request, new AbortController().signal), /connection lost/);
 });
 
-test("only the job instance may write its archives and containers cannot read them", () => {
+test("only the job instance can write its archives and only its successor can read the checkpoint", () => {
   const namespace = { idFromName: (name: string) => `id-${name}` };
   for (const file of ["session.json", "session.tar.gz", "commits.bundle"]) {
     const key = `jobs/abc/${file}`;
@@ -74,6 +74,14 @@ test("only the job instance may write its archives and containers cannot read th
     assert.ok(!allowsState(key, "GET", "id-job:abc", namespace));
     assert.ok(!allowsState(key, "GET", "id-scratch:abc", namespace));
   }
+  for (const file of ["checkout.bundle", "session.tar.gz"]) {
+    const key = `jobs/abc/${file}`;
+    assert.ok(allowsState(key, "GET", "id-job:def", namespace, "abc"));
+    assert.ok(!allowsState(key, "GET", "id-job:def", namespace, "other"));
+    assert.ok(!allowsState(key, "PUT", "id-job:def", namespace, "abc"));
+    assert.ok(!allowsState(key, "GET", "id-job:def", namespace));
+  }
+  assert.ok(!allowsState("jobs/abc/commits.bundle", "GET", "id-job:def", namespace, "abc"));
   assert.ok(allowsState("sessions/thread/agent.json", "GET", "id-scratch:abc", namespace));
 });
 

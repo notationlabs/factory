@@ -57,6 +57,8 @@ export type Relay = {
  * run took.
  */
 export type RunReport = {
+  /** A job that has to wait for the account. Reset times are in milliseconds since the epoch. */
+  usageLimit?: { resetsAt?: number; saveFailed?: boolean };
   job?: JobVerdict;
   command?: JobCommandResult;
   files?: JobFile[];

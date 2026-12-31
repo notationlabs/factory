@@ -417,7 +417,7 @@ const worktreeOf = (run: Pick<Run, "repo" | "worktree" | "conversation">): Workt
  * Returns the snapshot's tree and parent, and skips the upload if they are
  * `previous`, which an earlier save returned.
  */
-const saveWorktree = (worktree: Worktree, previous?: string) =>
+const saveWorktree = (worktree: Worktree, previous?: string, merge?: string) =>
   withTempDir(async (dir) => {
     const cwd = worktree.path;
     // A copy of the worktree's index, so git only reads the files that
@@ -429,7 +429,7 @@ const saveWorktree = (worktree: Worktree, previous?: string) =>
     const head = await git(["rev-parse", "HEAD"], { cwd });
     const snapshot = `${tree} ${head}`;
     if (snapshot === previous) return snapshot;
-    const commit = await git(["commit-tree", tree, "-p", head, "-m", "Factory snapshot"], { cwd });
+    const commit = await git(["commit-tree", tree, "-p", head, ...(merge ? ["-p", merge] : []), "-m", "Factory snapshot"], { cwd });
     await git(["update-ref", worktree.ref, commit], { cwd });
     const bundle = join(dir, "bundle");
     await git(["bundle", "create", "--quiet", bundle, worktree.ref, "--not", "--remotes=origin"], { cwd });
@@ -455,6 +455,10 @@ const restoreWorktree = (run: Pick<Run, "repo">, worktree: Worktree, repo: { pat
     await git(["worktree", "add", "--force", ...target, worktree.path, head], { cwd: repo.path });
     await git(["read-tree", "-u", "--reset", worktree.ref], { cwd: worktree.path });
     await git(["reset", "--quiet"], { cwd: worktree.path });
+    if (worktree.key.startsWith("jobs/") && await hasRef(worktree.path, `${worktree.ref}^2`)) {
+      // An edit can stop while the builder is resolving the merge with the new base.
+      await git(["update-ref", "MERGE_HEAD", `${worktree.ref}^2`], { cwd: worktree.path });
+    }
     return true;
   });
 
@@ -917,20 +921,22 @@ const saver = (
   };
 };
 
+const unpackTranscript = async (transcripts: string, tarball: Buffer) => {
+  await mkdir(transcripts, { recursive: true });
+  await withTempDir(async (dir) => {
+    await writeFile(join(dir, "session.tar.gz"), tarball);
+    const result = await exec("tar", ["-xzf", join(dir, "session.tar.gz"), "-C", transcripts]);
+    if (result.code !== 0) throw new Error(`tar failed: ${result.stderr.trim()}`);
+  });
+};
+
 /** Restores the conversation's session from the state store, if this container doesn't have it. */
 const restoreSession = async (run: SessionOwner, transcripts: string) => {
   if (existsSync(sessionPath(run))) return;
   const session = await getState(`${sessionKey(run)}.json`);
   if (!session) return;
   const tarball = await getState(`${sessionKey(run)}.tar.gz`);
-  if (tarball) {
-    await mkdir(transcripts, { recursive: true });
-    await withTempDir(async (dir) => {
-      await writeFile(join(dir, "session.tar.gz"), tarball);
-      const result = await exec("tar", ["-xzf", join(dir, "session.tar.gz"), "-C", transcripts]);
-      if (result.code !== 0) throw new Error(`tar failed: ${result.stderr.trim()}`);
-    });
-  }
+  if (tarball) await unpackTranscript(transcripts, tarball);
   await mkdir(dirname(sessionPath(run)), { recursive: true });
   await writeFile(sessionPath(run), session);
 };
@@ -1240,7 +1246,7 @@ const runAgent = async (
   progress: Progress,
   onSession: (id: string) => void,
   signal: AbortSignal,
-): Promise<{ text: string; sessionId?: string; stats?: RunStats; error?: string }> => {
+): Promise<{ text: string; sessionId?: string; stats?: RunStats; error?: string; usageLimit?: RunReport["usageLimit"] }> => {
   await mkdir(configDir, { recursive: true });
   const context = { cwd, prompt, systemPrompt: instructions ?? await systemPrompt(run, cwd), dataDir: DATA, configDir };
   const call: CompactCall =
@@ -1312,6 +1318,13 @@ const runAgent = async (
     const what = result.timedOut
       ? `${adapter.name} ran for longer than ${duration(timeout)}, so Factory stopped it`
       : `${adapter.name} ${exitReason(result)}`;
+    if (run.job) {
+      const reason = result.timedOut ? "" : jobFailure(detail);
+      return {
+        text: "", sessionId: output?.sessionId, usageLimit: !result.timedOut && output?.isError ? output.usageLimit : undefined,
+        error: reason ? `${what}. ${reason}` : `${what}.`,
+      };
+    }
     const error = detail ? `${what}: ${detail}` : `${what}.`;
     return { text: "", sessionId: output?.sessionId, stats: output?.stats, error };
   }
@@ -1709,6 +1722,20 @@ let runningNotes: string[] | undefined;
 /** What a skipped run posts in place of the message that the router posted while the run waited for its container. */
 const SKIPPED_NOTE = "> An earlier run already read these messages, so this run had nothing new to do.";
 
+// CLI errors can quote credentials, prompts and tool output. Only publish reasons we can name ourselves.
+const jobFailure = (detail: string) => {
+  if (/unauthorized|authentication|invalid (?:api key|token)|not (?:logged|signed) in|\b401\b/i.test(detail)) return "Authentication failed.";
+  if (/permission denied|forbidden|\b403\b/i.test(detail)) return "Access was denied.";
+  if (/context (?:length|window)|prompt is too long|too many tokens/i.test(detail)) return "The prompt exceeded the model's context window.";
+  if (/model.*(?:not found|unavailable|not supported|does not exist)|unknown model/i.test(detail)) return "The requested model is unavailable.";
+  if (/rate limit|too many requests|\b429\b/i.test(detail)) return "The provider rate limited the request.";
+  if (/insufficient credits|billing|credit balance/i.test(detail)) return "The provider reported a billing problem.";
+  if (/overloaded|internal server error|service unavailable|\b50[0234]\b/i.test(detail)) return "The provider could not serve the request.";
+  if (/timed? out|timeout/i.test(detail)) return "The request timed out.";
+  if (/connection|network|fetch failed/i.test(detail)) return "The connection failed.";
+  return "";
+};
+
 const JOB_MIB = 4;
 const jobInstructions = ({ name, edit, verdicts = [], notes }: JobRun) => `You are the ${name} agent in an unattended job. Nobody can answer questions.
 Your input is JSON with the issue and the context of your assignment.
@@ -1818,12 +1845,18 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
   const job = run.job!;
   const { base, candidate, issue, edit, verdicts = [] } = job;
   const revision = candidate?.head ?? base.sha;
-  const cwd = worktreeOf(run).path;
+  const worktree = worktreeOf(run);
+  const { path: cwd } = worktree;
   const trusted = `${cwd}-base`;
   await refreshTokens(run);
   const repo = await fetchRepo(run, await loadCodeHost());
   await git(["worktree", "add", "--detach", trusted, base.sha], { cwd: repo.path });
-  await git(["worktree", "add", "--detach", cwd, revision], { cwd: repo.path });
+  if (job.resume) {
+    const key = `jobs/${job.resume.run}/checkout.bundle`;
+    if (!await restoreWorktree(run, { ...worktree, key }, repo)) throw new Error("The saved checkout is missing.");
+  } else {
+    await git(["worktree", "add", "--detach", cwd, revision], { cwd: repo.path });
+  }
   if (job.command) {
     await writeFiles([run.files], { worktree: trusted, configDir: HOME });
     const command = await jobCommand(run, cwd, trusted, signal);
@@ -1838,7 +1871,14 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
     worktree: trusted, configDir, prefix: `~/${adapter.configDir}/`, moved: adapter.configEnv ? (adapter.homeFiles ?? []) : [],
   });
   const own = await agentPrompt(run.agent, trusted);
-  if (edit && candidate) {
+  const transcripts = join(configDir, adapter.transcripts);
+  if (job.resume?.sessionId) {
+    const tarball = await getState(`jobs/${job.resume.run}/session.tar.gz`);
+    if (!tarball) throw new Error("The saved transcript is missing.");
+    await unpackTranscript(transcripts, tarball);
+    report.sessionId = job.resume.sessionId;
+  }
+  if (edit && candidate && !job.resume) {
     const merge = await exec("git", ["merge", "--no-commit", "--no-ff", base.sha], { cwd });
     if (merge.code !== 0 && !(await git(["ls-files", "-u"], { cwd }))) throw new Error("Cannot integrate the new base.");
   }
@@ -1848,7 +1888,7 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
   const active = credential ? AbortSignal.any([signal, credential.signal]) : signal;
   const deadline = Date.now() + (run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS);
   report.runtime = adapter.name;
-  let correction: string | undefined;
+  let correction = job.resume ? "Continue the interrupted assignment in this checkout. Keep the work already done." : undefined;
   try {
     for (let attempt = 0; ; attempt++) {
       active.throwIfAborted();
@@ -1860,7 +1900,11 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
       }, progress, (id) => { report.sessionId = id; }, active);
       report.sessionId = result.sessionId ?? report.sessionId;
       active.throwIfAborted();
-      if (result.error) throw new Error(`${adapter.name} failed to return a result.`);
+      if (result.usageLimit) {
+        report.usageLimit = result.usageLimit;
+        return `${adapter.name} reached its account usage limit.`;
+      }
+      if (result.error) throw new Error(result.error);
       if (!edit && (await git(["rev-parse", "HEAD"], { cwd }) !== revision ||
           await git(["status", "--porcelain", "--untracked-files=no"], { cwd }))) {
         throw new Error("The agent changed the reviewed checkout.");
@@ -1883,12 +1927,23 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
     }
   } finally {
     const key = `jobs/${run.id}`;
-    const failedSave = (error: unknown) => log({ run: run.id, state: "job save failed", error: message(error) });
+    const failedSave = (error: unknown) => {
+      if (report.usageLimit) report.usageLimit.saveFailed = true;
+      log({ run: run.id, state: "job save failed", error: message(error) });
+    };
     await Promise.all([
       credential?.close(),
-      report.sessionId && saveSession(`${key}/session`, join(configDir, adapter.transcripts),
-        { id: report.sessionId, cwd, seen: {} }, undefined, adapter.transcriptPaths).catch(failedSave),
-      edit && !report.files && saveBuilderCommits(`${key}/commits.bundle`, cwd).catch(failedSave),
+      report.sessionId && saveSession(`${key}/session`, transcripts,
+        { id: report.sessionId, cwd, seen: {} }, undefined, async (dir, id) => {
+          const paths = await (adapter.transcriptPaths ?? projectTranscripts)(dir, id);
+          // A CLI can reject the first request before creating its transcript.
+          if (!paths.length && report.usageLimit) delete report.sessionId;
+          return paths;
+        }).catch(failedSave),
+      report.usageLimit
+        ? saveWorktree({ ...worktree, key: `${key}/checkout.bundle` }, undefined,
+          edit && candidate && await hasRef(cwd, "MERGE_HEAD") ? "MERGE_HEAD" : undefined).catch(failedSave)
+        : edit && !report.files && saveBuilderCommits(`${key}/commits.bundle`, cwd).catch(failedSave),
     ]);
   }
 };

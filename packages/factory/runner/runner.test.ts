@@ -53,12 +53,39 @@ printf '%s' "$prompt" > "${calls}.prompt"
 session="s-$(basename "$(pwd)")"
 projects="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 mkdir -p "$projects/-p-$(basename "$(pwd)")"
-echo "$prompt" >> "$projects/-p-$(basename "$(pwd)")/$session.jsonl"
+transcript="$projects/-p-$(basename "$(pwd)")/$session.jsonl"
+echo "$prompt" >> "$transcript"
 case "$prompt" in
   *"job fixture"*)
     set -e
     echo '{"type":"system","subtype":"init","session_id":"'"$session"'"}'
     case "$prompt" in
+      *"recover work"*)
+        echo done > finished.txt
+        git add -A && git commit -qm finished ;;
+      *"job fixture limit"*)
+        case "$*" in
+          *"--resume s-job-limit"*)
+            grep -q before-limit "$transcript"
+            test "$(git show HEAD:committed.txt)" = committed
+            grep -q draft README.md
+            grep -q draft untracked.txt
+            test ! -e ignored.txt
+            git add -A && git commit -qm finished ;;
+          *)
+            echo before-limit >> "$transcript"
+            echo committed > committed.txt
+            echo /ignored.txt > .gitignore
+            git add committed.txt .gitignore && git commit -qm partial
+            echo draft >> README.md
+            echo draft > untracked.txt
+            echo secret > ignored.txt
+            echo '{"type":"result","is_error":true,"api_error":"usage_limit_reached","result":"private"}'
+            exit 1 ;;
+        esac ;;
+      *"job fixture badlogin"*)
+        echo '{"type":"result","is_error":true,"result":"401 Unauthorized: invalid token abc123 @everyone"}'
+        exit 1 ;;
       *"job fixture build"*)
         case "$prompt" in
           *"Commit intended changes"*) git add resource.txt && git commit -qm resource ;;
@@ -653,7 +680,7 @@ const toolLogs = (runId: string) =>
 const lastCall = () => readFileSync(calls, "utf8").trim().split("\n").slice(-3);
 const lastPrompt = () => readFileSync(`${calls}.prompt`, "utf8");
 
-const jobRun = async (scenario: string, step: Partial<NonNullable<Run["job"]>>, files: Run["files"] = {}) => {
+const jobReply = async (scenario: string, step: Partial<NonNullable<Run["job"]>>, files: Run["files"] = {}) => {
   const sha = sh(join(root, "work"), "rev-parse", "HEAD");
   const body = run({ id: `job-${scenario}` }, {
     worktree: undefined, files,
@@ -663,11 +690,71 @@ const jobRun = async (scenario: string, step: Partial<NonNullable<Run["job"]>>, 
   body.reply.ticket.run = body.id;
   body.reply.ticket.job = body.repo;
   assert.equal((await post(body)).status, 202);
-  const { report, text } = await nextReply();
+  return { ...await nextReply(), sha, body };
+};
+
+const jobRun = async (...args: Parameters<typeof jobReply>) => {
+  const { report, text, sha, body } = await jobReply(...args);
   assert.ok(report?.job ?? report?.command, text);
   assert.equal(report!.commit, sha);
   return { report: report!, job: report!.job!, key: `jobs/${body.id}` };
 };
+
+test("a new container resumes the session, local commits and unfinished edits after a limit", async () => {
+  const { body, report, text } = await jobReply("limit", { edit: true });
+  assert.deepEqual(report?.usageLimit, {});
+  assert.doesNotMatch(text, /private/);
+  assert.equal(report?.sessionId, "s-job-limit");
+  await idle();
+  await sleepContainer();
+  await startRunner();
+  const { report: resumed } = await jobRun("limit", {
+    edit: true, resume: { run: body.id, origin: body.id, sessionId: report.sessionId },
+  });
+  assert.deepEqual(resumed.files?.map(({ path }) => path), [".gitignore", "README.md", "committed.txt", "untracked.txt"]);
+  assert.match(lastCall()[2], /--resume s-job-limit/);
+});
+
+test("an unreadable checkout starts the step over and an unreadable transcript keeps the checkout", async (t) => {
+  const { body, report } = await jobReply("limit-loss", { edit: true });
+  assert.ok(report?.sessionId);
+  const resume = { run: body.id, origin: body.id, sessionId: report.sessionId };
+  for (const file of ["checkout.bundle", "session.tar.gz"]) {
+    const key = `jobs/${body.id}/${file}`;
+    const saved = state.get(key)!;
+    assert.ok(saved);
+    for (const failure of ["missing", "corrupt"]) {
+      await t.test(`${failure} ${file}`, async () => {
+        await idle();
+        await sleepContainer();
+        await startRunner();
+        if (failure === "missing") state.delete(key);
+        else state.set(key, Buffer.from("broken archive"));
+        const start = output.length;
+        const { report } = await jobRun("limit-loss", { edit: true, resume, context: { task: "recover work" } });
+        assert.doesNotMatch(lastCall()[2], /--resume/);
+        const paths = report.files?.map(({ path }) => path);
+        if (file === "checkout.bundle") {
+          assert.deepEqual(paths, ["finished.txt"]);
+          assert.equal(JSON.parse(lastPrompt()).correction, undefined);
+        } else {
+          assert.deepEqual(paths, [".gitignore", "README.md", "committed.txt", "finished.txt", "untracked.txt"]);
+          assert.match(JSON.parse(lastPrompt()).correction, /Continue the interrupted assignment/);
+        }
+        const log = output.slice(start).split("\n").find((line) => line.includes(key));
+        assert.ok(log && JSON.parse(log).error);
+      });
+    }
+    state.set(key, saved);
+  }
+});
+
+test("the public failure gives the login error without the token", async () => {
+  const { text, report } = await jobReply("badlogin", { verdicts: ["approved"] });
+  assert.match(text, /Authentication failed/);
+  assert.doesNotMatch(text, /abc123|@everyone/);
+  assert.equal(report?.usageLimit, undefined);
+});
 
 test("the builder corrects a missing verdict and commits its original work in the same session", async () => {
   const { report, job, key } = await jobRun("build", { edit: true });
@@ -1503,6 +1590,8 @@ test("after the container sleeps, a run restores its worktree and its conversati
   assert.ok(state.has("worktrees/issue-9.bundle"));
   assert.ok(state.has("sessions/github-acme-api-9/coder.json"));
 
+  // The runner marks the message unread again if it stops before the router confirms delivery.
+  await idle();
   await sleepContainer();
   await startRunner();
 

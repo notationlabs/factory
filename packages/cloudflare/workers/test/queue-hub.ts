@@ -24,6 +24,7 @@ export class Crash extends Error {}
  * alarms. Each call gets a new object, so a job can't depend on what an earlier call left in memory.
  */
 export class QueueHub {
+  readonly accounts: Map<string, number>;
   readonly storage = new Map<string, unknown>();
   /** When the alarm is set for. */
   alarm: number | null = null;
@@ -39,7 +40,8 @@ export class QueueHub {
   #serial: Promise<unknown> = Promise.resolve();
   readonly #workflow: Workflow;
 
-  constructor(workflow: Workflow) {
+  constructor(workflow: Workflow, accounts = new Map<string, number>()) {
+    this.accounts = accounts;
     this.#workflow = workflow;
     this.hub = new JobHub(workflow);
   }
@@ -81,6 +83,16 @@ export class QueueHub {
     const channel = store.channel("gh")!;
     const { onEffect, onToken, snapshot } = this;
     return new this.Queue({ storage }, {
+      JOBS: {
+        idFromName: (name: string) => name,
+        get: (name: string) => {
+          if (name !== "usage") throw new Error(name);
+          return new JobQueue({ storage: {
+            get: async (key: string) => this.accounts.get(key),
+            put: async (key: string, value: number) => this.accounts.set(key, value),
+          } }, {} as never);
+        },
+      },
       FACTORY_KV: { get: async (key: string) => {
         if (key === "config") return store.config;
         await this.onOutpost();

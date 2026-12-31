@@ -237,3 +237,21 @@ test("a repo without the App gives a reason that says how to fix it", async (t) 
     kind: "blocked", reason: "The GitHub App hub isn't installed on acme/docs. https://github.com/apps/hub/installations/new",
   });
 });
+
+test("a later reset updates the existing wait comment once", async (t) => {
+  const marker = "<!-- factory-job:wait -->";
+  const ours = { id: 123, performed_via_github_app: { id: 7 }, body: marker + "\nold reset" };
+  let edits = 0;
+  t.after(mockGitHub((path, body) => {
+    if (path === "GET /issues/1/comments") return Response.json([{ ...ours, id: 2, performed_via_github_app: null }, ours]);
+    assert.equal(path, "PATCH /issues/comments/123");
+    edits++;
+    ours.body = body.body;
+    return Response.json(ours);
+  }));
+  const notice = { kind: "notice", issue: 1, marker: "wait", text: "new reset", update: true } as const;
+  await act(notice);
+  await act(notice);
+  assert.equal(edits, 1);
+  assert.equal(ours.body, marker + "\nnew reset");
+});

@@ -55,6 +55,7 @@ export const jobQueue = (store: () => RouterStore, errors: unknown[]) => {
   const queue = () => {
     const hub = store();
     return new JobQueue({ storage } as never, {
+      JOBS: { idFromName: () => "usage", get: queue },
       FACTORY_KV: { get: (key: string) => key === "config" ? hub.config : hub.outpost(key.slice("outposts/".length)) },
       FACTORY_ROOT_KEY: { get: hub.rootKey },
       FACTORY_DEPLOYER: hub.deployer,

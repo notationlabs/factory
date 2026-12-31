@@ -168,6 +168,7 @@ export const routerStore = async (env: RouterEnv, background?: (task: Promise<un
   syncKey: async () => env.FACTORY_SYNC_KEY?.get(),
   inbox: inbox(env),
   jobs: {
+    usage: (runtime) => env.JOBS.get(env.JOBS.idFromName("usage")).usage(runtime),
     enqueue: (job) => env.JOBS.get(env.JOBS.idFromName(job.repo.toLowerCase())).enqueue(job),
     signal: (repo, run, event) => env.JOBS.get(env.JOBS.idFromName(repo.toLowerCase())).signal(run, event),
     pause: (repo, request) => env.JOBS.get(env.JOBS.idFromName(repo.toLowerCase())).pause(request),

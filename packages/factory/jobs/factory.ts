@@ -34,7 +34,7 @@ export const runId = (step: string, attempt: number) => `${step.replaceAll("/", 
 
 /**
  * Runs an agent or a command in a container, and resolves to its report. A run that is lost starts again up to three
- * times. A run that the hub refused, or whose account ran out, starts again without a limit.
+ * times, and goes on with the work of a run that reached a time limit. A run that the hub refused, or whose account ran out, starts again without a limit.
  */
 async function* attempt(ports: Ports, hub: HubStep, work: Work) {
   const { step, job, repo, issue, record } = hub;
@@ -82,7 +82,7 @@ async function* attempt(ports: Ports, hub: HubStep, work: Work) {
       }
       return ports.now();
     });
-    let end: { kind: "refused" } | { kind: "lost"; reason?: string } | { kind: "finished"; report: Report };
+    let end: { kind: "refused" } | { kind: "lost"; reason?: string; saved?: { sessionId?: string } } | { kind: "finished"; report: Report };
     for (let beat = 0; ; beat++) {
       const waited = yield* run.when(`end:${n}:${beat}`, (state) => state.end, { deadline: seen + LOST_AFTER_MS });
       if (waited.status === "matched") {
@@ -102,6 +102,7 @@ async function* attempt(ports: Ports, hub: HubStep, work: Work) {
     if (end.kind === "refused") continue;
     if (end.kind === "lost") {
       if (++retries > MAX_RETRIES) throw new Error(`${work.name} exhausted its retries. ${end.reason ?? "The runner stopped responding."}`);
+      if (end.saved) resume = { run: id, origin: resume?.origin ?? id, sessionId: end.saved.sessionId };
       continue;
     }
     if (!end.report.usageLimit) return { run: id, report: end.report };

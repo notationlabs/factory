@@ -4,7 +4,7 @@ import type { RouterStore } from "./handle.ts";
 import { allowsRepo, issueRepo as allowedIssueRepo } from "../lib/repos.ts";
 import { type JobRequest, type JobSignal, MAX_NOTES, shorten } from "./jobs.ts";
 import { jobSecrets } from "./saved-jobs.ts";
-import { REPLY_TTL_MS, type Run, signTicket, signTokenTicket } from "./run.ts";
+import { replyTtl, type Run, signTicket, signTokenTicket } from "./run.ts";
 
 /** What the hub keeps about a job with a durable workflow, to start its runners. */
 export type JobSettings = Pick<JobRequest, "connection" | "origin" | "name" | "agents" | "container" | "containers">;
@@ -50,14 +50,14 @@ export const startRun = async (request: RunRequest, store: RouterStore) => {
   const channel = store.channel(store.config.connections?.[connection]?.channel ?? "");
   if (!channel) throw new Error(`The hub has no channel for ${connection}.`);
   const key = await store.rootKey();
-  const expires = Date.now() + REPLY_TTL_MS;
+  const expires = Date.now() + replyTtl(container.runTimeoutMs);
   const ticket = { connection, run: id, job: repo, thread: { repo, issue: issue.number }, expires };
   const refresh = { repo, container: container.id, job: true, expires };
   const run: Run = {
     id, repo, trigger: job, container: container.id,
     // A command gets only the secrets that it asks for, and no agent's account.
     runtimes: agent ? [agent.runtime] : [],
-    files: container.files ?? {}, timeoutMs: container.runTimeoutMs,
+    files: container.files ?? {}, timeoutMs: container.runTimeoutMs, idleTimeoutMs: container.idleTimeoutMs,
     // The outpost Worker waits for an image with the agent's runtime. A command names one too, and doesn't use it.
     agent: agent ? { ...agent, id: request.agent! } : { id: name, runtime: runtimes[0] ?? "" },
     conversation: { id: `job-${resume?.origin ?? id}` },
@@ -99,8 +99,11 @@ export const runSignal = (event: JobSignal, now = Date.now()): Signal => {
   // The outpost sends this when no runner could start.
   if (!report) return { kind: "lost", unclaimed: true, reason: event.text.slice(0, 1000) };
   // The runner reports a run that failed, such as an agent that crashed, without a result.
-  if (!report.job && !report.command && !report.usageLimit) return { kind: "lost", reason: event.text.slice(0, 1000) };
   const { usageLimit, sessionId } = report;
+  const session = typeof sessionId === "string" && { sessionId };
+  if (!report.job && !report.command && !usageLimit) {
+    return { kind: "lost", reason: event.text.slice(0, 1000), ...(report.timedOut === true && { saved: { ...session } }) };
+  }
   const commit = typeof report.commit === "string" ? report.commit : "";
   // A report with a wrong type has no result, so the step fails.
   const job = typeof report.job?.verdict === "string" && typeof report.job.summary === "string" ? report.job : undefined;
@@ -118,7 +121,7 @@ export const runSignal = (event: JobSignal, now = Date.now()): Signal => {
       ...(command && { command: { code: Number.isInteger(command.code) ? command.code : null, stdout: command.stdout, stderr: command.stderr } }),
       ...(files && { files }),
       ...(usageLimit && !report.job && !report.command && { usageLimit: known ? { resetsAt } : {} }),
-      ...(typeof sessionId === "string" && { sessionId }),
+      ...session,
     },
   };
 };

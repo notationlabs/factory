@@ -24,7 +24,7 @@ type Stores = Pick<StoreClient, "store">;
 export type Signal =
   | { kind: "claim" | "heartbeat" }
   /** With `unclaimed`, no runner could start, so it changes nothing if one did. */
-  | { kind: "lost"; reason?: string; unclaimed?: boolean }
+  | { kind: "lost"; reason?: string; unclaimed?: boolean; saved?: { sessionId?: string } }
   | { kind: "finish"; report: Omit<Report, "files"> & { files?: JobFile[] } };
 
 const publicIds = new Set(Object.keys(publicWorkflows({} as Ports)));
@@ -74,7 +74,7 @@ export const signalRun = async (stores: Stores, ports: Ports, id: string, signal
   }
   if (signal.kind === "lost") {
     if (signal.unclaimed && claimed) return false;
-    await run.update((draft) => { draft.end ??= { kind: "lost", ...(signal.reason && { reason: signal.reason }) }; });
+    await run.update((draft) => { draft.end ??= { kind: "lost", ...(signal.reason && { reason: signal.reason }), ...(signal.saved && { saved: signal.saved }) }; });
     return true;
   }
   if (signal.kind === "finish") {

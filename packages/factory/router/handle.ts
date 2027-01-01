@@ -64,7 +64,7 @@ import {
   type Relay,
   type RelayResult,
   type ReplyTicket,
-  REPLY_TTL_MS,
+  replyTtl,
   type RestartTicket,
   type Run,
   type RunReport,
@@ -711,7 +711,7 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
     delivery: d.id,
     run: runId,
     ...(session && { session: session.id, container: session.container, instance: session.instance }),
-    expires: Date.now() + REPLY_TTL_MS,
+    expires: Date.now() + replyTtl(container.runTimeoutMs),
   };
   const rootKey = await store.rootKey();
   const signature = await signTicket(rootKey, ticket);
@@ -719,7 +719,7 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
   if (waiting) reply.message = { id: waiting, signature: await signMessage(rootKey, signature, waiting) };
 
   const minted = await mintTokens(store, outpost, repo, trigger.container);
-  const tokenTicket = { repo, container: trigger.container, expires: Date.now() + REPLY_TTL_MS };
+  const tokenTicket = { repo, container: trigger.container, expires: Date.now() + replyTtl(container.runTimeoutMs) };
   const refresh = { url: `${d.origin}/tokens`, ticket: tokenTicket, signature: await signTokenTicket(rootKey, tokenTicket) };
 
   const result = await deployer.run({
@@ -730,6 +730,7 @@ const dispatch = async (d: Dispatch, store: RouterStore): Promise<string | undef
     runtimes: container.runtimes,
     files: container.files ?? {},
     ...(container.runTimeoutMs && { timeoutMs: container.runTimeoutMs }),
+    ...(container.idleTimeoutMs && { idleTimeoutMs: container.idleTimeoutMs }),
     agent: { id: trigger.agent, ...agent },
     conversation: {
       id: conversation.id,

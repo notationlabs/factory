@@ -24,6 +24,7 @@ new Container(id, {
   image: "./Dockerfile",
   instanceType: "standard-1",
   runTimeout: "2h",
+  idleTimeout: "2h",
   runtimes: [claude.runtime],
   policies: [code],
   files: { "~/.npmrc": "./npmrc" },
@@ -34,7 +35,8 @@ new Container(id, {
 | :--- | :--- |
 | `image` | Optional Dockerfile path relative to `.factory/`, defaults to provider default image |
 | `instanceType` | Optional machine size: a size name for the hub provider, or `{ vcpu, memoryMib, diskMb }` |
-| `runTimeout` | Optional time limit for each run, in seconds, minutes or hours, from 1 minute to 12 hours, defaults to `"2h"` |
+| `runTimeout` | Optional time limit for each run, in seconds, minutes or hours, and at least 1 minute, defaults to `"2h"`. There is no maximum |
+| `idleTimeout` | Optional limit on how long an agent may go without any output, and at least 1 minute, defaults to `"2h"` |
 | `runtimes` | Optional `Runtime[]` array defaulting to `[]`, must not repeat runtime IDs |
 | `policies` | Optional `PolicyContract[]` array defaulting to `[]` |
 | `files` | Optional map of `~/...` targets to `.factory/` paths or JSON objects, defaults to `{}` |
@@ -63,7 +65,7 @@ new Trigger(id, {
 
 ### `Job`
 
-Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, container, secrets, issueRepos, pause, resume, run })`, or with `durable` and `stop` instead of `run`.
+Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, container, secrets, issueRepos, pause, resume, run })`, or with `durable`, `timeout` and `stop` instead of `run`.
 
 | Option | Details |
 | --- | --- |
@@ -74,6 +76,7 @@ Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, containe
 | `pause`, `resume` | Optional selectors of the events that [pause and resume](../core/jobs.md#pause-and-resume-jobs) the job, from any channel. An issue selector for `resume` needs `actions`. |
 | `run` | The `Workflow`, an async function that gets a `JobContext`. See [Steps](../core/jobs.md#steps). |
 | `durable` | A workflow of `@notation/durable`, instead of `run`. See [Jobs on Durable](../core/durable-jobs.md). |
+| `timeout` | Optional limit on how long the job may work, such as `"48h"`. It defaults to `"24h"`, and has no maximum. Only for jobs with `durable`. |
 | `stop` | Optional selector of the events that [stop the job](../core/durable-jobs.md#stop-a-job). Only for jobs with `durable`. |
 
 The options `workflow` and `requiredChecks` are deprecated. [Pass them to `reviewedPullRequest`](../core/jobs.md#move-from-workflow-to-run).

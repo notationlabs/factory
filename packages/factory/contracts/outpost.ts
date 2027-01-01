@@ -36,6 +36,8 @@ export type ContainerEntry = {
   instanceType?: string | CustomInstanceType;
   /** The longest that an agent may take in one run. An outpost deployed before this existed has none, and gets the runner's default. */
   runTimeoutMs?: number;
+  /** The longest that an agent may go without any output. An outpost deployed before this existed has none, and its agents have no such limit. */
+  idleTimeoutMs?: number;
   runtimes: string[];
   policies: string[];
   files: Record<string, string | Record<string, unknown>>;
@@ -75,6 +77,8 @@ export type EventEntry = Pick<TriggerEntry, "channel" | "event" | "match">;
 export type JobEntry = Pick<TriggerEntry, "channel" | "event" | "container"> & {
   match: { labels: string[]; from: unknown; actions: string[] };
   secrets: string[];
+  /** How long the job may work, in milliseconds. Without it, the hub uses its default. Only a job with a durable workflow can have it. */
+  timeoutMs?: number;
   /** The repos, as `owner/name`, that the job's workflow can create issues in. The hub must allow them too. */
   issueRepos?: string[];
   /** The events that pause and resume the job. */

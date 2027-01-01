@@ -7,7 +7,7 @@ import type { RemoteChannel } from "./channel.ts";
 import { BUILD_POLL_MS, BUILD_WAIT_MS } from "./deliveries.ts";
 import type { RouterStore } from "./handle.ts";
 import { acceptOldCheck, answerFromOld, jobSecrets, type OldProgress } from "./saved-jobs.ts";
-import { LOST_AFTER_MS, REPLY_TTL_MS, signTicket, signTokenTicket, type Run, type RunReport } from "./run.ts";
+import { LOST_AFTER_MS, replyTtl, signTicket, signTokenTicket, type Run, type RunReport } from "./run.ts";
 
 export type { JobIssue };
 export type JobFile = { path: string; mode: "100644" | "100755"; content: string | null };
@@ -111,7 +111,7 @@ export type JobQueue = {
   stop?(repo: string, request: { issue: number; job: string; by: string }): Promise<string[]>;
 };
 
-type ContainerSettings = Partial<Pick<OutpostConfig["containers"][string], "files" | "runTimeoutMs">>;
+type ContainerSettings = Partial<Pick<OutpostConfig["containers"][string], "files" | "runTimeoutMs" | "idleTimeoutMs">>;
 
 export type JobRequest = {
   repo: string;
@@ -129,6 +129,8 @@ export type JobRequest = {
   secrets: string[];
   /** Whether the job's workflow runs on Durable. */
   durable?: true;
+  /** How long the job may work, if its outpost says so. */
+  timeoutMs?: number;
 };
 
 /**
@@ -248,9 +250,9 @@ const LOCK_POLL_MS = 5 * 60_000;
 const CHECKS_WAIT_MS = 2 * 60 * 60_000;
 
 /** The part of the outpost's config that a job keeps from when it's queued. */
-export const jobConfig = (entry: JobEntry, { agents, containers }: OutpostConfig): Pick<JobRequest, "agents" | "secrets" | "container" | "containers" | "durable"> => {
-  const settings = Object.fromEntries(Object.entries(containers).map(([id, { files, runTimeoutMs }]) => [id, { files, runTimeoutMs }]));
-  return { ...(entry.durable && { durable: true as const }), agents, secrets: jobSecrets(entry), container: { id: entry.container, ...settings[entry.container] }, containers: settings };
+export const jobConfig = (entry: JobEntry, { agents, containers }: OutpostConfig): Pick<JobRequest, "agents" | "secrets" | "container" | "containers" | "durable" | "timeoutMs"> => {
+  const settings = Object.fromEntries(Object.entries(containers).map(([id, { files, runTimeoutMs, idleTimeoutMs }]) => [id, { files, runTimeoutMs, idleTimeoutMs }]));
+  return { ...(entry.durable && { durable: true as const }), ...(entry.timeoutMs && { timeoutMs: entry.timeoutMs }), agents, secrets: jobSecrets(entry), container: { id: entry.container, ...settings[entry.container] }, containers: settings };
 };
 
 export const startJob = (request: JobRequest, now = Date.now()): JobState => ({
@@ -465,14 +467,14 @@ const dispatch = async (
   }
   const { id, resume } = step.attempt!;
   const key = await store.rootKey();
-  const expires = Date.now() + REPLY_TTL_MS;
+  const expires = Date.now() + replyTtl(container.runTimeoutMs);
   const ticket = { connection, run: id, job: repo, thread: { repo, issue: issue.number }, expires };
   const refresh = { repo, container: container.id, job: true, expires };
   const run: Run = {
     id, repo, trigger: job.name, container: container.id,
     // A command gets only the secrets that it asks for, and no agent's account.
     runtimes: agent ? [agent.runtime] : [],
-    files: container.files ?? {}, timeoutMs: container.runTimeoutMs,
+    files: container.files ?? {}, timeoutMs: container.runTimeoutMs, idleTimeoutMs: container.idleTimeoutMs,
     // The outpost Worker waits for an image with the agent's runtime. A command names any runtime of the container, which
     // it doesn't use, or none if the container has none.
     agent: agent && step.kind !== "exec" ? { ...agent, id: step.args.agent } : { id: name, runtime: runtimes[0] ?? "" },
@@ -588,13 +590,17 @@ const settle = (
   }
   const expiry = Math.max(watch?.at ?? 0, current.since) + LOST_AFTER_MS;
   // A crash can lose when the run was sent. The router refuses its heartbeats once its ticket expires.
-  const expired = current.sent && now >= current.since + REPLY_TTL_MS;
+  const expired = current.sent && now >= current.since + replyTtl(containerOf(job, step)?.runTimeoutMs);
   if (!watch?.end && now < expiry && !expired) return expiry;
   if (current.retries >= 3) {
     const error = watch?.end?.kind === "finish" ? watch.end.text : "The runner stopped responding.";
     throw new StepError(`${name} exhausted its retries on run ${current.id}. ${error.slice(0, 1000)}`);
   }
-  step.attempt = { id: crypto.randomUUID(), since: now, retries: current.retries + 1, ran: hasRun(current, watch), resume: current.resume };
+  const stopped = watch?.end?.kind === "finish" && watch.end.report?.timedOut ? watch.end.report : undefined;
+  const resume = stopped
+    ? { run: current.id, origin: current.resume?.origin ?? current.id, sessionId: stopped.sessionId }
+    : current.resume;
+  step.attempt = { id: crypto.randomUUID(), since: now, retries: current.retries + 1, ran: hasRun(current, watch), resume };
   return "replaced";
 };
 

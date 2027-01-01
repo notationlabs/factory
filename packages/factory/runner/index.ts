@@ -178,6 +178,9 @@ const systemPrompt = async (run: Run, cwd: string) => {
 /** The most bytes of an agent's output kept. The runner keeps the end, which has the final reply. */
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
+/** A timer with a longer delay fires immediately. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ at: new Date().toISOString(), ...entry }));
@@ -202,8 +205,8 @@ const toolArgument = (input: unknown) => {
   return line.length > MAX_TOOL_ARGUMENT ? `${line.slice(0, MAX_TOOL_ARGUMENT)}…` : line;
 };
 
-/** `timedOut` is whether the command was stopped because `timeout` passed. */
-type Result = { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; timedOut: boolean };
+/** `timedOut` is the limit that the command was stopped at: `run` for `timeout`, and `idle` for `idleTimeout`. */
+type Result = { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; timedOut?: "run" | "idle" };
 
 const tail = (text: string) => (text.length > MAX_OUTPUT_BYTES ? text.slice(-MAX_OUTPUT_BYTES) : text);
 
@@ -213,9 +216,10 @@ const tail = (text: string) => (text.length > MAX_OUTPUT_BYTES ? text.slice(-MAX
  * line of its stdout as it's written. With `respond`, stdin stays open
  * after `input`. What `respond` returns for a line of stdout is written to
  * it, and null closes it. Once `signal` aborts, it stops the
- * command, as it does once `timeout` passes. The command runs in its own
- * process group, so stopping it sends SIGTERM to every process it started,
- * such as an agent's `tsc`, and SIGKILL `STOP_GRACE_MS` later.
+ * command, as it does once `timeout` passes, or once `idleTimeout` passes
+ * without any output. The command runs in its own process group, so stopping
+ * it sends SIGTERM to every process it started, such as an agent's `tsc`,
+ * and SIGKILL `STOP_GRACE_MS` later.
  */
 const exec = (
   command: string,
@@ -224,6 +228,7 @@ const exec = (
     cwd,
     env,
     timeout,
+    idleTimeout,
     input,
     respond,
     onLine,
@@ -232,6 +237,7 @@ const exec = (
     cwd?: string;
     env?: Record<string, string | undefined>;
     timeout?: number;
+    idleTimeout?: number;
     input?: string;
     respond?: (line: string) => string | null | undefined;
     onLine?: (line: string) => void;
@@ -250,12 +256,15 @@ const exec = (
       if (answer === null) child.stdin.end();
       else if (answer !== undefined && child.stdin.writable) child.stdin.write(answer);
     };
+    const started = Date.now();
+    let active = started;
     let stdout = "";
     let stderr = "";
     let line = "";
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
+      active = Date.now();
       stdout += chunk;
       // Cut only once the output is twice the limit, so each chunk isn't a copy.
       if (stdout.length > 2 * MAX_OUTPUT_BYTES) stdout = tail(stdout);
@@ -265,6 +274,7 @@ const exec = (
       for (const complete of lines) read(complete);
     });
     child.stderr.on("data", (chunk: string) => {
+      active = Date.now();
       stderr += chunk;
       if (stderr.length > 2 * MAX_OUTPUT_BYTES) stderr = tail(stderr);
     });
@@ -280,13 +290,20 @@ const exec = (
       signalGroup("SIGTERM");
       killer = setTimeout(() => signalGroup("SIGKILL"), STOP_GRACE_MS);
     };
-    let timedOut = false;
-    const timer = timeout
-      ? setTimeout(() => {
-          timedOut = true;
-          stop();
-        }, timeout)
-      : undefined;
+    let timedOut: Result["timedOut"];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const watch = () => {
+      const now = Date.now();
+      const left = timeout ? started + timeout - now : Infinity;
+      const idleLeft = idleTimeout ? active + idleTimeout - now : Infinity;
+      if (left <= 0 || idleLeft <= 0) {
+        timedOut = left <= 0 ? "run" : "idle";
+        stop();
+      } else if (timeout || idleTimeout) {
+        timer = setTimeout(watch, Math.min(left, idleLeft, MAX_TIMER_MS));
+      }
+    };
+    watch();
     if (signal?.aborted) stop();
     else signal?.addEventListener("abort", stop, { once: true });
     child.on("error", reject);
@@ -1246,7 +1263,7 @@ const runAgent = async (
   progress: Progress,
   onSession: (id: string) => void,
   signal: AbortSignal,
-): Promise<{ text: string; sessionId?: string; stats?: RunStats; error?: string; usageLimit?: RunReport["usageLimit"] }> => {
+): Promise<{ text: string; sessionId?: string; stats?: RunStats; error?: string; timedOut?: boolean; usageLimit?: RunReport["usageLimit"] }> => {
   await mkdir(configDir, { recursive: true });
   const context = { cwd, prompt, systemPrompt: instructions ?? await systemPrompt(run, cwd), dataDir: DATA, configDir };
   const call: CompactCall =
@@ -1279,6 +1296,7 @@ const runAgent = async (
       ...(adapter.credential && { [adapter.credential.env]: undefined }),
     },
     timeout,
+    idleTimeout: run.idleTimeoutMs,
     input: call.input,
     ...(call.respond && { respond: (line) => call.respond!(line) }),
     signal: AbortSignal.any([signal, finished.signal]),
@@ -1315,14 +1333,17 @@ const runAgent = async (
   if (!output || output.isError || (failed && (run.job || working))) {
     // stdout is the CLI's event stream, so only its result or its stderr can say what went wrong.
     const detail = output?.result ?? result.stderr.trim().slice(-4000);
-    const what = result.timedOut
+    const what = result.timedOut === "run"
       ? `${adapter.name} ran for longer than ${duration(timeout)}, so Factory stopped it`
-      : `${adapter.name} ${exitReason(result)}`;
+      : result.timedOut === "idle"
+        ? `${adapter.name} had no output for ${duration(run.idleTimeoutMs!)}, so Factory stopped it`
+        : `${adapter.name} ${exitReason(result)}`;
     if (run.job) {
       const reason = result.timedOut ? "" : jobFailure(detail);
       return {
         text: "", sessionId: output?.sessionId, usageLimit: !result.timedOut && output?.isError ? output.usageLimit : undefined,
         error: reason ? `${what}. ${reason}` : `${what}.`,
+        timedOut: result.timedOut !== undefined,
       };
     }
     const error = detail ? `${what}: ${detail}` : `${what}.`;
@@ -1908,7 +1929,10 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
     for (let attempt = 0; ; attempt++) {
       active.throwIfAborted();
       const timeoutMs = deadline - Date.now();
-      if (timeoutMs <= 0) throw new Error("The agent exceeded the run timeout.");
+      if (timeoutMs <= 0) {
+        report.timedOut = true;
+        throw new Error("The agent exceeded the run timeout.");
+      }
       const prompt = JSON.stringify({ ...context, correction });
       const result = await runAgent(adapter, { ...run, timeoutMs }, {
         cwd, configDir, prompt, env: {}, instructions, sessionId: report.sessionId,
@@ -1919,6 +1943,7 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
         report.usageLimit = result.usageLimit;
         return `${adapter.name} reached its account usage limit.`;
       }
+      if (result.timedOut) report.timedOut = true;
       if (result.error) throw new Error(result.error);
       if (!edit && (await git(["rev-parse", "HEAD"], { cwd }) !== revision ||
           await git(["status", "--porcelain", "--untracked-files=no"], { cwd }))) {
@@ -1942,6 +1967,8 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
     }
   } finally {
     const key = `jobs/${run.id}`;
+    // Another run goes on with this work.
+    const unfinished = report.usageLimit || report.timedOut;
     const failedSave = (error: unknown) => log({ run: run.id, state: "job save failed", error: message(error) });
     await Promise.all([
       credential?.close(),
@@ -1949,10 +1976,10 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
         { id: report.sessionId, cwd, seen: {} }, undefined, async (dir, id) => {
           const paths = await (adapter.transcriptPaths ?? projectTranscripts)(dir, id);
           // A CLI can reject the first request before creating its transcript.
-          if (!paths.length && report.usageLimit) delete report.sessionId;
+          if (!paths.length && unfinished) delete report.sessionId;
           return paths;
         }).catch(failedSave),
-      report.usageLimit
+      unfinished
         ? saveWorktree({ ...worktree, key: `${key}/checkout.bundle` }, undefined,
           edit && candidate && await hasRef(cwd, "MERGE_HEAD") ? "MERGE_HEAD" : undefined).catch(failedSave)
         : edit && !report.files && saveBuilderCommits(`${key}/commits.bundle`, cwd).catch(failedSave),

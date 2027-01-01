@@ -411,16 +411,20 @@ const runStore = (channel: RemoteChannel<FakeEvent>, deployer: Partial<RemoteDep
   },
 });
 
-test("a run gets its container's time limit, if the container has one", async () => {
-  const limitOf = async (limit: { runTimeoutMs?: number }) => {
+test("a run gets its container's time limits, and its tickets outlast them", async () => {
+  const runWith = async (limit: { runTimeoutMs?: number; idleTimeoutMs?: number }) => {
     const runs: Run[] = [];
     const s = runStore(accepted(), { run: async (run) => (runs.push(run), "queued" as const) });
     s.outpost = async () => ({ ...runOutpost, containers: { dev: { ...runOutpost.containers.dev!, ...limit } } });
     await call(s);
-    return runs[0]!.timeoutMs;
+    return runs[0]!;
   };
-  assert.equal(await limitOf({ runTimeoutMs: 60_000 }), 60_000);
-  assert.equal(await limitOf({}), undefined);
+  const hour = 60 * 60_000;
+  const long = await runWith({ runTimeoutMs: 100 * hour, idleTimeoutMs: hour });
+  assert.deepEqual([long.timeoutMs, long.idleTimeoutMs], [100 * hour, hour]);
+  for (const { expires } of [long.reply.ticket, long.refresh!.ticket]) assert.ok(expires > Date.now() + 123 * hour);
+  const plain = await runWith({});
+  assert.deepEqual([plain.timeoutMs, plain.idleTimeoutMs], [undefined, undefined]);
 });
 
 test("a run says when its conversation asks for a new session, or to compact the session", async () => {

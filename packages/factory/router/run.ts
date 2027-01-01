@@ -59,6 +59,8 @@ export type Relay = {
 export type RunReport = {
   /** A job that has to wait for the account. Reset times are in milliseconds since the epoch. */
   usageLimit?: { resetsAt?: number };
+  /** Whether the agent of a job was stopped at one of its time limits. Its work is saved, so another run can go on with it. */
+  timedOut?: boolean;
   job?: JobVerdict;
   command?: JobCommandResult;
   files?: JobFile[];
@@ -149,6 +151,8 @@ export type Run = {
   files: ContainerEntry["files"];
   /** The longest that the agent may take. */
   timeoutMs?: number;
+  /** The longest that the agent may go without any output. */
+  idleTimeoutMs?: number;
   agent: { id: string } & AgentEntry;
   /**
    * The conversation. `message` is the id of the thread's message that
@@ -202,8 +206,11 @@ export type Run = {
  */
 export type RunResult = "queued" | "building" | "outdated";
 
-/** How long a container may reply to a run, or ask for its tokens again. A run may wait in the queue behind others before it starts. */
-export const REPLY_TTL_MS = 24 * 60 * 60 * 1000;
+/** How long a run may wait in the queue behind others before it starts. */
+const QUEUE_MS = 24 * 60 * 60 * 1000;
+
+/** How long a container may reply to a run with the time limit `timeoutMs`, or ask for its tokens again. */
+export const replyTtl = (timeoutMs = 0) => QUEUE_MS + timeoutMs;
 
 const sign = async (rootKey: string, purpose: string, ticket: { expires: number }) =>
   hmacHex(await deriveKey(rootKey, purpose), JSON.stringify(ticket));

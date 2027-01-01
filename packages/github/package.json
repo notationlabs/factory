@@ -49,8 +49,8 @@
     }
   },
   "dependencies": {
-    "@notation/durable": "0.16.0",
-    "@notation/resource": "0.43.1",
+    "@notation/durable": "0.16.1",
+    "@notation/resource": "0.44.0",
     "valibot": "^1.1.0"
   },
   "peerDependencies": {

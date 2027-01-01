@@ -16,7 +16,7 @@ export type ContainerSource = {
   worker: string;
   files: Record<string, string>;
   executables: string[];
-  /** The hash of `files` and `executables`. */
+  /** The hash of what the build depends on in `files` and `executables`. */
   hash: string;
 };
 

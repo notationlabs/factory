@@ -355,8 +355,12 @@ export class OutpostContainer extends Container<Env> {
       if (rollout || (!started && isCapacityError(error))) {
         const waited = Date.now() - since;
         console.error(JSON.stringify({ run: run.id, waiting: true, ms: waited, error: message(error) }));
+        // An instance on the old image would stay on it while this run keeps it awake. So it stops once no other run
+        // or connection uses it, and the next try starts it on the new image.
+        const busy = rollout && (await this.busy());
+        if (rollout && !busy) await this.stop();
         const failure = rollout
-          ? imageFailure(run.container, run.agent.runtime, waited, await this.failedBuild(run))
+          ? imageFailure(run.container, run.agent.runtime, busy ? 0 : waited, await this.failedBuild(run))
           : run.job || waited < CAPACITY_WAIT_MS
             ? undefined
             : capacityFailure(run.container, max);
@@ -367,7 +371,7 @@ export class OutpostContainer extends Container<Env> {
           const posted = noticed ? undefined : await relay(run, notice);
           const next = posted ? { ...run, reply: { ...run.reply, message: posted } } : run;
           if (!run.job) await this.ctx.storage.put(key, next);
-          await this.schedule(CAPACITY_RETRY_S, "deliver", { run: next, since, noticed: true } satisfies PendingRun);
+          await this.schedule(CAPACITY_RETRY_S, "deliver", { run: next, since: busy ? Date.now() : since, noticed: true } satisfies PendingRun);
           retrying = true;
           return;
         }
@@ -506,19 +510,23 @@ export class OutpostContainer extends Container<Env> {
     await Promise.all([...pending.values()].map((run) => heartbeat(run)));
   }
 
+  /** Whether the runner has a run or a connection. A runner that doesn't answer counts as idle. */
+  private async busy() {
+    if (!this.ctx.container?.running) return false;
+    try {
+      const response = await this.containerFetch("http://runner/status");
+      const { active, leases = 0 } = (await response.json()) as { active: number; leases?: number };
+      return active > 0 || leases > 0;
+    } catch (error) {
+      console.error(JSON.stringify({ status: message(error) }));
+      return false;
+    }
+  }
+
   // A run can last longer than `sleepAfter` without a request to the object,
   // and an SSH connection makes no request to it.
   override async onActivityExpired() {
-    if (this.ctx.container?.running) {
-      try {
-        const response = await this.containerFetch("http://runner/status");
-        const { active, leases = 0 } = (await response.json()) as { active: number; leases?: number };
-        if (active > 0 || leases > 0) return;
-      } catch (error) {
-        console.error(JSON.stringify({ status: message(error) }));
-      }
-    }
-    await super.onActivityExpired();
+    if (!(await this.busy())) await super.onActivityExpired();
   }
 }
 

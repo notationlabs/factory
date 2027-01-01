@@ -127,8 +127,9 @@ GitHub only sends an `installation` webhook for a brand-new installation. If the
 
 | Default-branch change | Effect |
 | :--- | :--- |
-| Infra config added or updated | Evaluates config, updates routing rules, and rebuilds changed container images |
-| Prompt or Dockerfile edited | Rebuilds container images whose source hash changed |
+| Infra config added or updated | Evaluates config, updates routing rules, and rebuilds [changed container images](./containers.md#image-builds-and-commit-checks) |
+| Prompt or workflow edited | Uses the new file from the next run or job, without a build |
+| Dockerfile edited, or a file that it copies | Rebuilds the images of the containers that use it |
 | Infra config removed | Deletes the repository's outpost config and tears down its outpost Workers |
 | Evaluation failure | Preserves the previous outpost config and records the error in `FACTORY_STATUS` |
 | Failed check | Does the same, for a policy that can't get a token. See [Deploy checks](#deploying-and-checking-status-deploy-checks) |

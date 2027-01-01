@@ -123,7 +123,7 @@ The value is in MiB. It applies to each Node process separately, so leave room f
 
 ## Lost runs
 
-When Cloudflare stops a container during a run, for example to roll out a new image, the runner stops the agent and saves the run's worktree and session. It then tells the router, which restarts the run in a new container 30 seconds later. Meanwhile the run's status message says that the container is restarting. The new run resumes the agent's session, and its progress replaces that message. If the same run's container stops 3 times in a row, the router marks the run lost instead.
+When Cloudflare stops a container during a run, the runner stops the agent and saves the run's worktree and session. It then tells the router, which restarts the run in a new container 30 seconds later. Meanwhile the run's status message says that the container is restarting. The new run resumes the agent's session, and its progress replaces that message. If the same run's container stops 3 times in a row, the router marks the run lost instead.
 
 The router expects a heartbeat from each run every minute. If a run sends none for 5 minutes, for example because its container crashed, the router marks the run lost. The router replaces a lost run's status message with a notice that has a restart link.
 
@@ -135,7 +135,19 @@ If the container recovers, the runner stops the old run so that it doesn't hold 
 
 ## Image builds and commit checks
 
-When a deploy changes a container's source – `.factory/` files, the default Dockerfile, or the outpost Worker bundle – the deployer pushes a root commit to a Cloudflare Artifacts repository and triggers Workers Builds.
+A deploy builds a container's image again when one of these changes:
+
+- The container's Dockerfile, or a file in `.factory/` that the Dockerfile copies.
+- The container's `runtimes`, `image` or `instanceType`.
+- The hub's settings for containers, or the version of Factory that the hub runs.
+
+Other changes in `.factory/`, such as a new prompt or an edited workflow, take effect without a build.
+
+Factory reads the sources of `COPY` and `ADD` to find the files that an image depends on. To avoid builds that you don't need, copy only the files that the image uses. With `COPY . .`, every change in `.factory/` builds the image again. Factory can't see the `ONBUILD` instructions of a base image, so it doesn't notice changes to files that only those copy.
+
+A build also installs the latest version of each runtime's CLI and of the image's packages. To get newer versions without another change, edit a comment in the Dockerfile.
+
+When a container's image needs a build, the deployer pushes a root commit to a Cloudflare Artifacts repository and triggers Workers Builds.
 
 Each container build reports progress on the pushed GitHub commit as a check named `factory/build <container>`, such as `factory/build dev`:
 
@@ -155,7 +167,13 @@ After each build, the deployer deletes the container's old images from Cloudflar
 
 If an event triggers a run before the outpost Worker has deployed with the requested runtime, the router posts `> Booting container \`<container>\`...` on the thread and polls every 30 seconds for up to 3 hours before failing.
 
-Cloudflare can still route requests to the previous image after the build check succeeds. If the running image lacks the requested runtime, the Worker posts a waiting message and checks again every minute for up to 30 minutes. If the image's build failed or was cancelled, it stops waiting and replies with a link to the build's log. Runs that need a runtime already in the image can start immediately.
+### Rollouts
+
+Cloudflare starts to replace a container's instances once the new image is built. It leaves an instance alone for the first 13 hours after the instance starts, which is longer than any run can take. So a run in a new instance, such as a step of a job, finishes on the image that it started with. An instance that has been awake for longer can be replaced during a run, and the run then [resumes in a new container](#lost-runs).
+
+An instance that stays awake keeps its old image. It gets the new one after it sleeps and wakes.
+
+Cloudflare can also start an instance on the previous image for a while after the build check succeeds. If the running image lacks the requested runtime, the Worker posts a waiting message. It stops the instance once no other run or connection uses it, and tries again every minute for up to 30 minutes. If the image's build failed or was cancelled, it stops waiting and replies with a link to the build's log. Runs that need a runtime already in the image can start immediately.
 
 ## GitHub policies and token refresh
 

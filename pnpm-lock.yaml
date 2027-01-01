@@ -52,7 +52,7 @@ importers:
         version: 24.19.2
       pok-plugins:
         specifier: github:djgrant/pok-plugins
-        version: https://codeload.github.com/djgrant/pok-plugins/tar.gz/8397bd4fc790a1924fa5e9030b7a8a777471ad8a(@pokit/core@1.0.4)
+        version: https://codeload.github.com/djgrant/pok-plugins/tar.gz/e1d2323778b7d5645947f3a50bed33d71ee46e29(@pokit/core@1.0.4)
       pokit:
         specifier: ^0.5.4
         version: 0.5.4
@@ -3593,8 +3593,8 @@ packages:
     resolution: {integrity: sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow==}
     engines: {node: '>=14.19.0'}
 
-  pok-plugins@https://codeload.github.com/djgrant/pok-plugins/tar.gz/8397bd4fc790a1924fa5e9030b7a8a777471ad8a:
-    resolution: {gitHosted: true, integrity: sha512-h81WErWO3JgujtDp9hksgfzg1/n6sfgK8r1V9FRmzxX1N2xRKa7g1goNl9JGPYIz0CMdFztal4ZhWij796mCzA==, tarball: https://codeload.github.com/djgrant/pok-plugins/tar.gz/8397bd4fc790a1924fa5e9030b7a8a777471ad8a}
+  pok-plugins@https://codeload.github.com/djgrant/pok-plugins/tar.gz/e1d2323778b7d5645947f3a50bed33d71ee46e29:
+    resolution: {gitHosted: true, tarball: https://codeload.github.com/djgrant/pok-plugins/tar.gz/e1d2323778b7d5645947f3a50bed33d71ee46e29}
     version: 0.1.0
     peerDependencies:
       '@pokit/core': '>=0.13.0'
@@ -7511,7 +7511,7 @@ snapshots:
   pngjs@7.0.0:
     optional: true
 
-  pok-plugins@https://codeload.github.com/djgrant/pok-plugins/tar.gz/8397bd4fc790a1924fa5e9030b7a8a777471ad8a(@pokit/core@1.0.4):
+  pok-plugins@https://codeload.github.com/djgrant/pok-plugins/tar.gz/e1d2323778b7d5645947f3a50bed33d71ee46e29(@pokit/core@1.0.4):
     dependencies:
       '@pokit/core': 1.0.4
       bumpp: 10.4.1

@@ -146,7 +146,7 @@ export type RemoteDeployer = {
   /** Calls the worktree function of the repo's trigger with `payload`, in the isolate that evaluates configs. */
   worktree(repo: string, trigger: string, payload: unknown): Promise<string | undefined>;
   /** The program of the repo's workflows, and the outpost config that it belongs to. */
-  jobSnapshot?(repo: string): Promise<JobSnapshot>;
+  jobSnapshot?(repo: string, job?: string): Promise<JobSnapshot>;
   /** The program that continues a job from version 0.14. */
   savedJobProgram?(...workflow: Parameters<typeof savedJobProgram>): Promise<Program>;
   /** Runs a job's workflow in the isolate until it waits for a step that hasn't ended. */
@@ -270,7 +270,7 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
         // The agents and the container must come from the same files as the workflow.
         let snapshot: JobSnapshot;
         try {
-          snapshot = await store.deployer.jobSnapshot(delivery.repo);
+          snapshot = await store.deployer.jobSnapshot(delivery.repo, nameOfJob);
         } catch (error) {
           console.error(JSON.stringify({ ...summary, job: nameOfJob, error: message(error) }));
           return json(502, { error: `The hub couldn't read the workflow of job ${nameOfJob}. ${message(error)}` });
@@ -314,7 +314,7 @@ const webhook = async (request: Request, key: string, store: RouterStore) => {
 const switchJobs = async (
   outpost: OutpostConfig, provider: string, name: string, channel: RemoteChannel, delivery: Delivery<unknown>, store: RouterStore,
 ) => {
-  const names: { resumed?: string[]; paused?: string[] } = {};
+  const names: { resumed?: string[]; paused?: string[]; stopped?: string[] } = {};
   const { issue } = (delivery.payload ?? {}) as { issue?: { number: number; pull_request?: unknown } };
   // An event on a pull request isn't for an issue, and must not pause the job for all issues.
   if (provider === "github" && (!issue || issue.pull_request)) return names;
@@ -324,7 +324,13 @@ const switchJobs = async (
     const match = await channel.match(selector.match, delivery, [], command);
     return match?.result === "allowed" ? { at: match.at ?? delivery.at } : undefined;
   };
+  const { sender } = (delivery.payload ?? {}) as { sender?: { login: string } };
   for (const [id, job] of Object.entries(outpost.jobs ?? {})) {
+    // The person needs the same access as for a pause.
+    if (job.stop && issue && await commanded("pause", job.stop)) {
+      const stopped = await store.jobs?.stop?.(delivery.repo, { issue: issue.number, by: sender?.login ?? "A person" });
+      if (stopped?.length) (names.stopped ??= []).push(...stopped);
+    }
     const pause = await commanded("pause", job.pause);
     const resume = await commanded("resume", job.resume);
     if (!pause && !resume) continue;

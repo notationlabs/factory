@@ -1,9 +1,11 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { join, resolve } from "node:path";
 import { rolldown } from "rolldown";
 import {
   SDK_COLLECT,
   SDK_PACKAGES,
+  SDK_SANDBOX,
 } from "../packages/factory/deployer/sdk.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -20,6 +22,8 @@ const packageDirs = Object.fromEntries(
 
 /** The file that `specifier` resolves to under the `factory-outpost` condition, or by default. */
 const outpostEntry = (specifier: string) => {
+  // A package from npm. This module re-exports it.
+  if (specifier === "@notation/durable") return join(deployerDir, "durable.ts");
   const [scope, name, ...path] = specifier.split("/");
   const dir = packageDirs[`${scope}/${name}`];
   if (!dir) throw new Error(`${specifier} isn't in a workspace package`);
@@ -33,6 +37,7 @@ const input = {
     Object.entries(SDK_PACKAGES).map(([name, module]) => [module, outpostEntry(name)]),
   ),
   [SDK_COLLECT]: join(deployerDir, "collect.ts"),
+  [SDK_SANDBOX]: join(deployerDir, "sandbox.ts"),
 };
 
 // One build with shared chunks, so that the config and the collector use the
@@ -43,7 +48,9 @@ const bundle = await rolldown({
   // The root tsconfig maps each package to its full entry, which would win over
   // the `factory-outpost` condition.
   tsconfig: false,
-  external: [/^node:/],
+  external: [/^node:/, "cloudflare:workers"],
+  // A Worker that the loader starts resolves a name without `node:` as a path.
+  plugins: [{ name: "node-builtins", resolveId: (id) => isBuiltin(id) && !id.startsWith("node:") ? { id: `node:${id}`, external: true } : undefined }],
   resolve: {
     conditionNames: ["factory-outpost", "import", "default"],
     mainFields: ["module", "main"],

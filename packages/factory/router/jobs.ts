@@ -18,12 +18,20 @@ export type Candidate = { head: string; pull: number; base: string };
 
 export type JobAction =
   | { kind: "base" }
-  | { kind: "checks"; head: string; names: string[] }
+  | {
+    kind: "checks"; head: string; names: string[];
+    /** The pull request of `head`. With it, the answer says if a conflict can keep the checks from starting. */
+    pull?: number;
+  }
   | {
     kind: "publish"; base: Base; branch: string; issue: JobIssue; summary: string; title?: string; body?: string;
     previous?: Candidate; files: JobFile[]; date: string;
   }
   | { kind: "merge"; base: Base; branch: string; candidate: Candidate }
+  /** Merges `base`, a newer commit of the default branch, into the pull request. */
+  | { kind: "update"; base: Base; branch: string; candidate: Candidate }
+  /** Closes the job's pull request, unless it was merged or someone pushed to it after `candidate`. */
+  | { kind: "close"; branch: string; candidate: Candidate }
   | {
     kind: "issue"; to: string; marker: string; title: string; /** Untrusted markdown. */ text: string;
     /** The job's issue, and the pull request that it made. */
@@ -35,10 +43,12 @@ export type JobAction =
 
 export type JobResponse =
   | { kind: "base"; base: Base }
-  | { kind: "checks"; pending: string[]; failed: string[] }
+  | { kind: "checks"; pending: string[]; failed: string[]; conflict?: true }
+  /** The base of an `update` can't be merged without a decision about its conflicts. */
+  | { kind: "conflict" }
   | { kind: "published"; candidate: Candidate }
   | { kind: "created"; issue: CreatedIssue }
-  | { kind: "merged" | "notified" }
+  | { kind: "merged" | "notified" | "closed" }
   | { kind: "blocked"; reason: string };
 
 /** What the runner needs for a step of a job. It runs `command`, or else the run's agent. */
@@ -97,6 +107,8 @@ export type JobQueue = {
   signal(repo: string, run: string, event: JobSignal): Promise<boolean>;
   /** Resolves to the jobs that it applied to, or to `undefined` for an event that it ignores. */
   pause(repo: string, request: PauseRequest): Promise<PausedJob[] | undefined>;
+  /** Stops the jobs of an issue that have a durable workflow. Resolves to their IDs. */
+  stop?(repo: string, request: { issue: number; by: string }): Promise<string[]>;
 };
 
 type ContainerSettings = Partial<Pick<OutpostConfig["containers"][string], "files" | "runTimeoutMs">>;
@@ -115,6 +127,8 @@ export type JobRequest = {
   containers?: Record<string, ContainerSettings>;
   /** The outpost secrets that the job's steps can ask for. */
   secrets: string[];
+  /** Whether the job's workflow runs on Durable. */
+  durable?: true;
 };
 
 /**
@@ -234,9 +248,9 @@ const LOCK_POLL_MS = 5 * 60_000;
 const CHECKS_WAIT_MS = 2 * 60 * 60_000;
 
 /** The part of the outpost's config that a job keeps from when it's queued. */
-export const jobConfig = (entry: JobEntry, { agents, containers }: OutpostConfig): Pick<JobRequest, "agents" | "secrets" | "container" | "containers"> => {
+export const jobConfig = (entry: JobEntry, { agents, containers }: OutpostConfig): Pick<JobRequest, "agents" | "secrets" | "container" | "containers" | "durable"> => {
   const settings = Object.fromEntries(Object.entries(containers).map(([id, { files, runTimeoutMs }]) => [id, { files, runTimeoutMs }]));
-  return { agents, secrets: jobSecrets(entry), container: { id: entry.container, ...settings[entry.container] }, containers: settings };
+  return { ...(entry.durable && { durable: true as const }), agents, secrets: jobSecrets(entry), container: { id: entry.container, ...settings[entry.container] }, containers: settings };
 };
 
 export const startJob = (request: JobRequest, now = Date.now()): JobState => ({
@@ -423,7 +437,7 @@ const workOf = (job: JobState, step: Extract<JobStep, { kind: "edit" | "review" 
 };
 
 /** Keeps long texts usable in later prompts and GitHub comments. */
-const shorten = (text: string, limit = 16_000, what = "summary") => {
+export const shorten = (text: string, limit = 16_000, what = "summary") => {
   const cut = `\n… (${what} truncated)`;
   return text.length <= limit ? text : text.slice(0, limit - cut.length).replace(/[\uD800-\uDBFF]$/, "") + cut;
 };

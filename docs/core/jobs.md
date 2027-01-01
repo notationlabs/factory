@@ -4,6 +4,8 @@ A `Job` runs a workflow for a labelled GitHub issue, without a person in the loo
 
 Factory runs each step of the function and saves its result. It doesn't decide the order of the steps, how many reviews a change needs, or when to give up. If you don't want to write that yourself, use the [workflow that Factory includes](#use-the-included-workflow).
 
+Factory also has a new engine, which will replace the one on this page. See [Jobs on Durable](./durable-jobs.md).
+
 ## Write a workflow
 
 This job builds an issue, tests and reviews the result, sends problems back to the builder, and merges the pull request:

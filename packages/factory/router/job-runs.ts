@@ -1,0 +1,90 @@
+import type { Signal } from "../jobs/index.ts";
+import { Refusal, type RunRequest } from "../jobs/ports.ts";
+import type { RouterStore } from "./handle.ts";
+import { issueRepo as allowedIssueRepo } from "../lib/repos.ts";
+import { type JobRequest, type JobSignal, MAX_NOTES, shorten } from "./jobs.ts";
+import { REPLY_TTL_MS, type Run, signTicket, signTokenTicket } from "./run.ts";
+
+/** What the hub keeps about a job with a durable workflow, to start its runners. */
+export type JobSettings = Pick<JobRequest, "connection" | "origin" | "name" | "agents" | "container">;
+
+// Allow an hour of clock skew on a weekly limit. A bad date would otherwise block every repo on the hub.
+const MAX_USAGE_WAIT_MS = (7 * 24 + 1) * 60 * 60_000;
+
+/** Hands an agent or a command of a job to its container. Throws if the container can't take it yet. */
+export const startRun = async (request: RunRequest, store: RouterStore) => {
+  const { id, repo, issue, name, base, candidate, secrets, command, env, edit, verdicts, context, notes, resume } = request;
+  const { connection, origin, name: job, agents, container } = request.settings as JobSettings;
+  if (!store.deployer) throw new Error("The hub has no deployer.");
+  const runtimes = (await store.outpost(repo))?.containers[container.id]?.runtimes;
+  if (!runtimes) throw new Refusal(`The outpost has no container ${container.id}.`);
+  const agent = request.agent === undefined ? undefined : agents[request.agent];
+  if (request.agent !== undefined && !agent) throw new Refusal(`The outpost has no agent ${request.agent}.`);
+  if (agent && !runtimes.includes(agent.runtime)) {
+    throw new Refusal(`The container ${container.id} doesn't list the runtime ${agent.runtime}, which ${name} needs.`);
+  }
+  const channel = store.channel(store.config.connections?.[connection]?.channel ?? "");
+  if (!channel) throw new Error(`The hub has no channel for ${connection}.`);
+  const key = await store.rootKey();
+  const expires = Date.now() + REPLY_TTL_MS;
+  const ticket = { connection, run: id, job: repo, thread: { repo, issue: issue.number }, expires };
+  const refresh = { repo, container: container.id, job: true, expires };
+  const run: Run = {
+    id, repo, trigger: job, container: container.id,
+    // A command gets only the secrets that it asks for, and no agent's account.
+    runtimes: agent ? [agent.runtime] : [],
+    files: container.files ?? {}, timeoutMs: container.runTimeoutMs,
+    // The outpost Worker waits for an image with the agent's runtime. A command names one too, and doesn't use it.
+    agent: agent ? { ...agent, id: request.agent! } : { id: name, runtime: runtimes[0] ?? "" },
+    conversation: { id: `job-${resume?.origin ?? id}` },
+    job: {
+      name, secrets, issue, base, ...(candidate && { candidate }), ...(resume && { resume }),
+      ...(command === undefined ? { context } : { command: { script: command, ...(env && { env }) } }),
+      ...(notes && { notes }),
+      ...(edit && { edit: true }),
+      ...(verdicts && { verdicts }),
+    },
+    cloneToken: await channel.token(repo, { contents: "read" }), tokens: [],
+    reply: { url: `${origin}/relay`, ticket, signature: await signTicket(key, ticket), heartbeat: `${origin}/heartbeat` },
+    refresh: { url: `${origin}/tokens`, ticket: refresh, signature: await signTokenTicket(key, refresh) },
+  };
+  const result = await store.deployer.run(run);
+  if (result === "outdated") throw new Error(`The Worker of container ${container.id} is from an older version of Factory. Deploy the outpost again.`);
+  if (result !== "queued") throw new Error(`The image for ${container.id} did not finish building.`);
+};
+
+/** The name of the repo `to`, if the outpost's current config and the hub both let the job create issues in it. */
+export const issueTarget = async (repo: string, { name }: JobSettings, to: string, store: RouterStore) => {
+  const declared = (await store.outpost(repo))?.jobs?.[name]?.issueRepos ?? [];
+  if (!declared.some((each) => each.toLowerCase() === to.toLowerCase())) {
+    throw new Refusal(`Add ${to} to the issueRepos of job ${name}, so that it can create issues there.`);
+  }
+  const target = allowedIssueRepo(store.config.codeHost?.issueRepos, repo, to);
+  if (!target) throw new Refusal(`The hub doesn't let ${repo} create issues in ${to}. Add it to the issueRepos of the hub's code host.`);
+  return target;
+};
+
+/** Turns a runner's signal into the one that the durable jobs take. A runner can send anything in its report. */
+export const runSignal = (event: JobSignal, now = Date.now()): Signal => {
+  if (event.kind !== "finish") return event;
+  const { report } = event;
+  // The outpost sends this when no runner could start.
+  if (!report) return { kind: "lost", unclaimed: true, reason: event.text.slice(0, 1000) };
+  const { commit = "", job, command, files, usageLimit, sessionId } = report;
+  const resetsAt = usageLimit?.resetsAt;
+  const known = Number.isSafeInteger(resetsAt) && resetsAt! > now && resetsAt! <= now + MAX_USAGE_WAIT_MS;
+  const summary = job?.summary;
+  return {
+    kind: "finish",
+    report: {
+      commit,
+      ...(job && { verdict: job.verdict }),
+      ...(summary !== undefined && { summary: shorten(summary) }),
+      ...(typeof job?.notes === "string" && { notes: shorten(job.notes.trim(), MAX_NOTES, "notes") }),
+      ...(command && { command }),
+      ...(files && { files }),
+      ...(usageLimit && !job && !command && { usageLimit: known ? { resetsAt } : {} }),
+      ...(sessionId !== undefined && { sessionId }),
+    },
+  };
+};

@@ -16,7 +16,8 @@
     },
     "./app": "./lib/app.ts",
     "./needs": "./lib/needs.ts",
-    "./router": "./router/index.ts"
+    "./router": "./router/index.ts",
+    "./steps": "./steps/index.ts"
   },
   "files": [
     "dist"
@@ -40,10 +41,15 @@
       "./router": {
         "types": "./dist/router/index.d.ts",
         "default": "./dist/router/index.js"
+      },
+      "./steps": {
+        "types": "./dist/steps/index.d.ts",
+        "default": "./dist/steps/index.js"
       }
     }
   },
   "dependencies": {
+    "@notation/durable": "0.15.0",
     "@notation/resource": "0.43.0",
     "valibot": "^1.1.0"
   },

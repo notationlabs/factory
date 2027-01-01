@@ -29,7 +29,10 @@ export type SecretsStoreSecret = { get(): Promise<string> };
 export type R2Bucket = {
   get(key: string): Promise<{ body: ReadableStream } | null>;
   /** A stream must have a known length, such as a request's body with `content-length`. */
-  put(key: string, value: ReadableStream | null): Promise<unknown>;
+  put(key: string, value: ReadableStream | string | null): Promise<unknown>;
+  /** At most 1,000 objects. */
+  list(options: { prefix: string }): Promise<{ objects: { key: string }[] }>;
+  delete(keys: string[]): Promise<void>;
 };
 
 type LoadedWorker = {

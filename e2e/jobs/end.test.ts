@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { workflow } from "@notation/durable";
+import { JobRecord, RepoQueue } from "@notation/factory/jobs";
+import { lock } from "@notation/factory/steps";
+import shipIssue from "./workflow.ts";
+import { memoryHub, REPO, until } from "./memory-hub.ts";
+import stuck from "./repos/stuck.ts";
+import { approve, type Report } from "./world.ts";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+const hubFor = (t: TestContext, others?: Record<string, any>) => {
+  let clock = 1_800_000_000_000;
+  const hub = memoryHub(shipIssue, { now: () => clock, others });
+  t.after(() => hub.stop());
+  const queue = async () => (await hub.stores.store(RepoQueue, REPO).get()).state;
+  return {
+    ...hub, queue, now: () => clock,
+    wait: (ms: number) => { clock += ms; },
+    ended: async (issue: number) => !(`job-${issue}` in (await queue()).jobs),
+    waits: async (issue: number) => (await hub.stores.store(JobRecord, `job-${issue}`).get()).state.waits.open,
+  };
+};
+
+test("a job whose workflow never ends loses its lock after 24 hours, and the next job merges", async (t) => {
+  const hub = hubFor(t, { "job-1": stuck });
+  await hub.start(1);
+  await until(async () => (await hub.queue()).locks.merge?.[0].granted);
+  await hub.start(2);
+  await until(async () => (await hub.queue()).locks.merge?.length === 2);
+  hub.wait(23 * HOUR);
+  await settle();
+  assert.equal(await hub.ended(1), false);
+  hub.wait(HOUR);
+  assert.equal(await hub.outcome(1), "The job stopped. It reached its time limit of 24 hours.");
+  assert.match(await hub.outcome(2), /It merged/);
+});
+
+test("a pause, a wait for the account and a wait in line don't count towards the limit", async (t) => {
+  const hub = hubFor(t);
+  const { world } = hub;
+  const resetsAt = hub.now() + 100 * HOUR;
+  let limited = false;
+  world.work = (run): Report => {
+    if (run.edit && run.issue.number <= 4 && !limited) {
+      limited = true;
+      return { usageLimit: { resetsAt }, sessionId: "session-1" };
+    }
+    return approve(run);
+  };
+  for (const issue of [1, 2, 3, 4]) await hub.start(issue);
+  // The others now wait for the account, with every place to build. Job 5 waits in line.
+  await until(async () => limited && (await Promise.all([1, 2, 3, 4].map(hub.waits))).every(Boolean));
+  await hub.start(5);
+  await until(() => hub.waits(5));
+  await hub.pause(true, 1);
+  hub.wait(101 * HOUR);
+  for (const issue of [2, 3, 4, 5]) assert.match(await hub.outcome(issue), /It merged/);
+  hub.wait(100 * HOUR);
+  await settle();
+  assert.equal(await hub.ended(1), false);
+  await hub.pause(false, 1);
+  assert.match(await hub.outcome(1), /It merged/);
+});
+
+test("the time before and after a pause counts", async (t) => {
+  const hub = hubFor(t);
+  const { world } = hub;
+  world.ci = () => "pending";
+  const polls = () => world.actions.filter(({ kind }) => kind === "checks").length;
+  await hub.start(1);
+  await until(() => polls() && !world.active.size);
+  await settle();
+  hub.wait(HOUR);
+  await until(() => polls() === 2);
+  await settle();
+  await hub.pause(true);
+  hub.wait(MINUTE);
+  await until(() => hub.waits(1));
+  hub.wait(50 * HOUR);
+  await hub.pause(false);
+  await until(async () => !await hub.waits(1));
+  await settle();
+  const { at, waits } = (await hub.stores.store(JobRecord, "job-1").get()).state;
+  assert.equal(hub.now() - at - waits.total, HOUR + MINUTE);
+  hub.wait(23 * HOUR);
+  assert.match(await hub.outcome(1), /It reached its time limit/);
+});
+
+test("two jobs that wait for each other's lock reach their limit", async (t) => {
+  const both = (first: string, second: string) => workflow<any, any>(async function* (step) {
+    yield* lock(step, first, { name: first }, async function* () {
+      yield* step.delay("wait", MINUTE);
+      yield* lock(step, second, { name: second }, async function* () {});
+    });
+    return "It had both.";
+  });
+  const hub = hubFor(t, { "job-1": both("a", "b"), "job-2": both("b", "a") });
+  await hub.start(1);
+  await until(async () => (await hub.queue()).locks.a);
+  hub.wait(1000);
+  await hub.start(2);
+  await until(async () => (await hub.queue()).locks.b);
+  await settle();
+  hub.wait(MINUTE);
+  await until(async () => {
+    const { locks } = await hub.queue();
+    return locks.a?.length === 2 && locks.b?.length === 2;
+  });
+  await settle();
+  hub.wait(24 * HOUR - MINUTE - 1000);
+  assert.match(await hub.outcome(1), /time limit/);
+  assert.match(await hub.outcome(2), /It had both/);
+});
+
+test("a stop ends the job at once, and its agent is refused at its next signal", async (t) => {
+  const hub = hubFor(t);
+  const { world } = hub;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  world.work = async (run) => {
+    if (run.edit && run.issue.number === 1) await released;
+    return approve(run);
+  };
+  await hub.start(1);
+  await hub.start(2);
+  await until(() => world.active.has("build 1"));
+  const { id } = world.runs.find(({ edit, issue }) => edit && issue.number === 1)!;
+  assert.equal(await world.signal(id, { kind: "heartbeat" }), true);
+  assert.deepEqual(await hub.stopJobs(1, "@alice"), ["job-1"]);
+  assert.equal(await hub.outcome(1), "The job stopped. @alice stopped it.");
+  assert.equal(await world.signal(id, { kind: "heartbeat" }), false);
+  release();
+  assert.match(await hub.outcome(2), /It merged/);
+  await settle();
+  assert.equal(world.runs.filter(({ issue }) => issue.number === 1).length, 1, "nothing new started");
+  assert.ok(!world.actions.some((action) => action.kind === "publish" && action.issue.number === 1));
+  assert.deepEqual(await hub.stopJobs(1, "@alice"), [], "it has already ended");
+});
+
+test("a stop ends a paused job", async (t) => {
+  const hub = hubFor(t);
+  await hub.pause(true, 1);
+  await hub.start(1);
+  await until(() => hub.waits(1));
+  await hub.stopJobs(1, "@alice");
+  assert.match(await hub.outcome(1), /@alice stopped it/);
+  assert.equal(hub.world.runs.length, 0);
+});

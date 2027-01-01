@@ -6,6 +6,9 @@
 export const SDK_PACKAGES = {
   "@notation/factory": "factory",
   "@notation/factory/workflows": "factory-workflows",
+  "@notation/factory/steps": "factory-steps",
+  "@notation/factory-github/steps": "factory-github-steps",
+  "@notation/durable": "durable",
   "@notation/factory-github": "factory-github",
   "@notation/factory-claude": "factory-claude",
   "@notation/factory-codex": "factory-codex",
@@ -16,6 +19,9 @@ export const SDK_PACKAGES = {
 
 /** The SDK module that runs a config and collects its outpost config. */
 export const SDK_COLLECT = "collect";
+
+/** The SDK module that runs a job's durable workflow. */
+export const SDK_SANDBOX = "sandbox";
 
 /** The directory that SDK modules are under, among the modules evaluated. */
 export const SDK_DIR = "sdk";

@@ -7,11 +7,19 @@ type Pull = {
   number: number;
   state: string;
   draft?: boolean;
+  /** `null` while GitHub works it out. */
+  mergeable?: boolean | null;
   head: { ref: string; sha: string; repo: { full_name: string } };
   base: { ref: string };
 };
 
 const refPath = (branch: string) => branch.split("/").map(encodeURIComponent).join("/");
+
+const app = async (auth: AppAuth) => {
+  const response = await github("GET", "/app", await appJwt(auth.appId, auth.privateKey));
+  if (!response.ok) throw new Error(`GitHub GET /app failed with status ${response.status}.`);
+  return await response.json() as { slug: string };
+};
 
 /**
  * Creates an issue in another repo, unless an earlier try did. The issue starts with a marker, and only an issue by the
@@ -77,7 +85,7 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
   }
   if (action.kind === "issue") return createIssue(auth, repo, action);
   if (action.kind === "checks") {
-    const token = await repoToken(auth, repo, { checks: "read" });
+    const token = await repoToken(auth, repo, { checks: "read", ...(action.pull && { pull_requests: "read" as const }) });
     type Check = { name: string; head_sha: string; app: { slug: string }; status: string; conclusion: string | null };
     const pending: string[] = [];
     const failed: string[] = [];
@@ -89,6 +97,13 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
       const runs = check_runs.filter((c) => c.name === name && c.head_sha === action.head && c.app?.slug === "github-actions");
       if (!runs.length || total_count > check_runs.length || runs.some((c) => c.status !== "completed")) pending.push(name);
       else if (runs.some((c) => c.conclusion !== "success")) failed.push(name);
+    }
+    if (pending.length && action.pull) {
+      const response = await github("GET", `/repos/${repo}/pulls/${action.pull}`, token);
+      if (!response.ok) throw new Error(`GitHub could not read #${action.pull}.`);
+      const pr = await response.json() as Pull;
+      // GitHub doesn't start the checks of a pull request that conflicts with its base.
+      if (pr.head.sha === action.head && pr.mergeable === false) return { kind: "checks", pending, failed, conflict: true };
     }
     return { kind: "checks", pending, failed };
   }
@@ -110,6 +125,16 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
     return { branch, sha };
   };
   if (action.kind === "base") return { kind: "base", base: await baseNow() };
+  if (action.kind === "close") {
+    const { branch, candidate: { head, pull } } = action;
+    const pr = await call<Pull>(`/pulls/${pull}`);
+    if (pr.state !== "open" || pr.head.ref !== branch || pr.head.sha !== head) return { kind: "notified" };
+    // GitHub can show a pull request as open for a moment after its commit got on the base branch.
+    const { merge_base_commit: shared } = await call<{ merge_base_commit: { sha: string } }>(`/compare/${refPath(pr.base.ref)}...${head}`);
+    if (shared.sha === head) return { kind: "notified" };
+    await call(`/pulls/${pull}`, "PATCH", { state: "closed" });
+    return { kind: "closed" };
+  }
   const { base, branch } = action;
   const matches = (pr: Pull, sha: string) =>
     pr.state === "open" && !pr.draft && pr.head.sha === sha && pr.head.ref === branch &&
@@ -146,6 +171,36 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
       return updated;
     }
     return { kind: "merged" };
+  }
+  if (action.kind === "update") {
+    const { pull, head } = action.candidate;
+    type Commit = {
+      sha: string; parents: { sha: string }[]; author: { login: string } | null; commit: { verification?: { verified: boolean } };
+    };
+    const read = (sha: string) => call<Commit>(`/commits/${sha}`);
+    const updated = ({ sha, parents }: Commit): JobResponse | undefined =>
+      parents.length === 2 && parents[0].sha === head && parents[1].sha === base.sha
+        ? { kind: "published", candidate: { head: sha, pull, base: base.sha } } : undefined;
+    const blocked: JobResponse = { kind: "blocked", reason: "The job branch was changed outside Factory." };
+    const pr = await call<Pull>(`/pulls/${pull}`);
+    const current = await ref(branch);
+    if (current !== head) {
+      // An earlier try can have made the merge and lost the response. A person can push a merge with the same parents
+      // and other files, so only a commit that GitHub signed for the App counts.
+      if (!current || !matches(pr, current)) return blocked;
+      const commit = await read(current);
+      const { slug } = await app(auth);
+      const own = commit.commit.verification?.verified && commit.author?.login === `${slug}[bot]`;
+      return own && updated(commit) || blocked;
+    }
+    if (!matches(pr, head)) return blocked;
+    const response = await github("POST", `/repos/${repo}/merges`, token, {
+      body: { base: branch, head: base.sha, commit_message: `Merge ${base.branch} into ${branch}` },
+    });
+    if (response.status === 409) return { kind: "conflict" };
+    if (response.status !== 201) throw new Error(`GitHub could not merge ${base.sha} into ${branch}. It answered with status ${response.status}.`);
+    // Someone can push between the read of the branch and the merge. The parents show what GitHub merged.
+    return updated(await response.json() as Commit) ?? blocked;
   }
 
   const { issue, previous, files, date, title = issue.title } = action;

@@ -12,23 +12,26 @@ import {
   type RepoDeploy,
   type RouterConfig,
   type RouterStore,
+  runSignal,
   type SessionRecord,
   type SessionStore,
 } from "@notation/factory/router";
+import type { JobsEnv } from "./durable-jobs.ts";
 import type { DeliveryInbox } from "./inbox.ts";
 import type { JobQueue } from "./job-queue.ts";
 import type { RepoSync } from "./repo-sync.ts";
-import type { DurableObjectNamespace, Fetcher, KVNamespace, SecretsStoreSecret } from "./types.ts";
+import type { DurableObjectNamespace, Fetcher, KVNamespace, R2Bucket, SecretsStoreSecret } from "./types.ts";
 
 export type RouterEnv = {
   FACTORY_KV: KVNamespace;
+  FACTORY_BUCKET: R2Bucket;
   FACTORY_ROOT_KEY: SecretsStoreSecret;
   FACTORY_SYNC_KEY?: SecretsStoreSecret;
   FACTORY_DEPLOYER?: RemoteDeployer;
   INBOX: DurableObjectNamespace<DeliveryInbox>;
   JOBS: DurableObjectNamespace<JobQueue>;
   REPO_SYNC: DurableObjectNamespace<RepoSync>;
-} & Record<string, unknown>;
+} & JobsEnv & Record<string, unknown>;
 
 /** The KV prefix of the failed deliveries, which the inbox writes when a delivery fails. */
 export const FAILED_PREFIX = "deliveries/failed/";
@@ -150,6 +153,9 @@ const sessions = (env: RouterEnv): SessionStore => {
   };
 };
 
+/** The object of a repo's jobs that have a durable workflow. GitHub doesn't tell upper and lower case apart in a repo's name. */
+const hubOf = (env: RouterEnv, repo: string) => env.JOB_HUBS.getByName(repo.toLowerCase());
+
 /** The router's store, which the router Worker and the inbox's objects share. */
 export const routerStore = async (env: RouterEnv, background?: (task: Promise<unknown>) => void): Promise<RouterStore> => ({
   config: ((await env.FACTORY_KV.get("config", "json")) ?? {}) as Partial<RouterConfig>,
@@ -169,9 +175,19 @@ export const routerStore = async (env: RouterEnv, background?: (task: Promise<un
   inbox: inbox(env),
   jobs: {
     usage: (runtime) => env.JOBS.get(env.JOBS.idFromName("usage")).usage(runtime),
-    enqueue: (job) => env.JOBS.get(env.JOBS.idFromName(job.repo.toLowerCase())).enqueue(job),
-    signal: (repo, run, event) => env.JOBS.get(env.JOBS.idFromName(repo.toLowerCase())).signal(run, event),
-    pause: (repo, request) => env.JOBS.get(env.JOBS.idFromName(repo.toLowerCase())).pause(request),
+    enqueue: (job) => job.durable ? hubOf(env, job.repo).enqueueJob(job) : env.JOBS.get(env.JOBS.idFromName(job.repo.toLowerCase())).enqueue(job),
+    // The old queue names a run with a UUID, which has no `_`.
+    signal: (repo, run, event) => run.includes("_")
+      ? hubOf(env, repo).signal(run, runSignal(event))
+      : env.JOBS.get(env.JOBS.idFromName(repo.toLowerCase())).signal(run, event),
+    pause: async (repo, request) => {
+      const [old, jobs] = await Promise.all([
+        env.JOBS.get(env.JOBS.idFromName(repo.toLowerCase())).pause(request),
+        hubOf(env, repo).pause(repo, request),
+      ]);
+      return old && [...old, ...jobs];
+    },
+    stop: (repo, request) => hubOf(env, repo).stop(repo, request),
   },
   deploys: deploys(env),
   sessions: sessions(env),

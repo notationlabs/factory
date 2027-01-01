@@ -237,6 +237,12 @@ export class Deployer
         FACTORY_ROOT_KEY: router.rootKey.secret,
         CLOUDFLARE_BUILDS_TOKEN: this.buildsTokenSecret.secret,
         OUTPOST_SETTINGS_KEY: json(settingsKey),
+        OUTPOST_CONTAINERS: json({
+          sleepAfter,
+          maxInstances,
+          ...(regions && { regions }),
+          ...(authorizedKeys?.length && { authorizedKeys }),
+        }),
         ACCOUNTS: json(
           Object.fromEntries(
             accounts.map((a) => [
@@ -263,10 +269,6 @@ export class Deployer
           routerWorker: router.worker.scriptName,
           state: state === "sqlite" ? state : { url: "url" in state ? stateOrigin(state.url) : workerUrl(router, state.name) },
           compatibilityDate: COMPATIBILITY_DATE,
-          sleepAfter,
-          maxInstances,
-          ...(regions && { regions }),
-          ...(authorizedKeys?.length && { authorizedKeys }),
         },
       }),
     );

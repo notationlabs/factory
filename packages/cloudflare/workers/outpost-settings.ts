@@ -13,6 +13,20 @@ export const AuthorizedKeySchema = v.object({
 export type AuthorizedKey = v.InferOutput<typeof AuthorizedKeySchema>;
 
 /**
+ * The settings of outpost containers, which the deployer's Worker has as a
+ * binding. KV can return an old value for a minute after a write, and the
+ * hub's deploy has the outposts deployed again at once.
+ */
+export const OutpostContainersSchema = v.object({
+  sleepAfter: v.string(),
+  /** How many containers each outpost Worker runs at once. */
+  maxInstances: v.number(),
+  regions: v.optional(v.array(v.string())),
+  /** The keys that may connect to outpost containers over SSH. */
+  authorizedKeys: v.optional(v.array(AuthorizedKeySchema)),
+});
+
+/**
  * How the deployer builds outpost Workers. `cloudflare.Deployer` writes it
  * to KV rather than binding it, since it holds the deployer Worker's
  * generated name.
@@ -32,18 +46,12 @@ export const OutpostSettingsSchema = v.object({
   /** The Notation state store of outposts, or "sqlite" for the deployer's own storage. */
   state: v.union([v.literal("sqlite"), v.object({ url: v.string() })]),
   compatibilityDate: v.string(),
-  sleepAfter: v.string(),
-  /** How many containers each outpost Worker runs at once. */
-  maxInstances: v.number(),
-  regions: v.optional(v.array(v.string())),
-  /** The keys that may connect to outpost containers over SSH. */
-  authorizedKeys: v.optional(v.array(AuthorizedKeySchema)),
 });
 
-export type OutpostSettings = v.InferOutput<typeof OutpostSettingsSchema>;
+export type OutpostSettings = v.InferOutput<typeof OutpostSettingsSchema> & v.InferOutput<typeof OutpostContainersSchema>;
 
-export const settingsOf = async (env: { FACTORY_KV: KVNamespace; OUTPOST_SETTINGS_KEY: string }): Promise<OutpostSettings> => {
+export const settingsOf = async (env: { FACTORY_KV: KVNamespace; OUTPOST_SETTINGS_KEY: string; OUTPOST_CONTAINERS: unknown }): Promise<OutpostSettings> => {
   const settings = await env.FACTORY_KV.get(env.OUTPOST_SETTINGS_KEY, "json");
   if (!settings) throw new Error(`The deployer has no outpost settings in KV ${env.OUTPOST_SETTINGS_KEY}. Run \`factory infra up\`.`);
-  return v.parse(OutpostSettingsSchema, settings);
+  return { ...v.parse(OutpostSettingsSchema, settings), ...v.parse(OutpostContainersSchema, env.OUTPOST_CONTAINERS) };
 };

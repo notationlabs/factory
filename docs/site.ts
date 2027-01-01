@@ -38,6 +38,7 @@ export default {
             { label: "Agents", slug: "core/agents" },
             { label: "Triggers & Worktrees", slug: "core/triggers-and-worktrees" },
             { label: "Unattended Jobs", slug: "core/jobs" },
+            { label: "Jobs on Durable", slug: "core/durable-jobs" },
           ],
         },
         {

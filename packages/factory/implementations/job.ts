@@ -1,5 +1,6 @@
 import type { Selector } from "../contracts/channel.ts";
-import type { Workflow } from "../contracts/job.ts";
+import type { WorkflowGenerator } from "@notation/durable/runtime";
+import type { JobIssue, Workflow } from "../contracts/job.ts";
 import type { JobEntry } from "../contracts/outpost.ts";
 import { isRepoName } from "../lib/repos.ts";
 import { declareNodes, findMisplacedNode, nodesOf, type PullRequestOptions, runNodes } from "../workflows/reviewed-pull-request.ts";
@@ -31,15 +32,30 @@ export type JobOptions = BaseOptions & {
   run: Workflow;
 };
 
+export type DurableJobOptions = BaseOptions & {
+  /** Names of the outpost secrets that the workflow's steps can ask for. */
+  secrets?: string[];
+  /**
+   * The repos, as `owner/name`, that the workflow can create issues in. The `issueRepos` of the hub's code host must
+   * allow them too.
+   */
+  issueRepos?: string[];
+  /** The events that stop the job, whatever its workflow does. */
+  stop?: Selector<unknown> & { jobActions?: string[] };
+  /** What the job does, as a workflow of `@notation/durable`. Its steps come from `@notation/factory/steps` and the code host's package. */
+  durable: WorkflowGenerator<{ repo: string; issue: JobIssue }, any, any>;
+};
+
 /** @deprecated Pass `workflow` and `requiredChecks` to `reviewedPullRequest`, and its result to the job as `run`. */
 export type NodeJobOptions = BaseOptions & Omit<PullRequestOptions, "maxParallel" | "followUp">;
 
 /** Runs a workflow for each labelled GitHub issue. */
 export class Job extends OutpostGroup {
   constructor(id: string, options: JobOptions);
+  constructor(id: string, options: DurableJobOptions);
   /** @deprecated Pass `workflow` and `requiredChecks` to `reviewedPullRequest`, and its result to the job as `run`. */
   constructor(id: string, options: NodeJobOptions);
-  constructor(id: string, options: JobOptions | NodeJobOptions) {
+  constructor(id: string, options: JobOptions | NodeJobOptions | DurableJobOptions) {
     const { event, container } = options;
     const match = event.match as { labels?: string[]; from?: unknown; actions?: string[] };
     if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(id) || Object.hasOwn(Object.prototype, id)) throw new Error(`Invalid job name ${id}`);
@@ -51,11 +67,15 @@ export class Job extends OutpostGroup {
       throw new Error(`Job ${id} supports only opened and labeled issue events`);
     }
     if (!container.runtimes.length) throw new Error(`Job ${id} needs a container with a runtime`);
-    let run: Workflow;
+    let run: Workflow | undefined;
+    const durable = "durable" in options ? options.durable : undefined;
+    const stop = "durable" in options ? options.stop : undefined;
     let secrets: string[];
     let issueRepos: string[] = [];
     let old: Pick<JobEntry, "nodes" | "requiredChecks"> | undefined;
-    if ("workflow" in options) {
+    if ("durable" in options) {
+      ({ secrets = [], issueRepos = [] } = options);
+    } else if ("workflow" in options) {
       const nodes = declareNodes(options.workflow);
       run = runNodes(nodes, { requiredChecks: options.requiredChecks });
       secrets = [...new Set(nodes.flatMap((node) => node.secrets ?? []))];
@@ -67,7 +87,7 @@ export class Job extends OutpostGroup {
       ({ run, secrets = [], issueRepos = [] } = options);
       if (typeof run !== "function") throw new Error(`Job ${id} needs a run function`);
     }
-    const nodes = nodesOf(run);
+    const nodes = run ? nodesOf(run) : [];
     // The hub also evaluates outposts that an earlier version deployed. An error here would stop all of their jobs, so a
     // `run` whose nodes name no containers still only fails when it reaches the node.
     const checked = "workflow" in options || nodes.some((node) => node.container || node.checkContainer);
@@ -81,7 +101,7 @@ export class Job extends OutpostGroup {
     if (resume?.event === "issues" && String((resume.match as { actions?: string[] }).actions) === "opened") {
       throw new Error(`Job ${id} needs an issue selector with actions for resume, such as unlabeled`);
     }
-    super("factory/Job", id, { run });
+    super("factory/Job", id, { run, durable });
     this.outpost.store.contribute({
       jobs: {
         [id]: {
@@ -95,6 +115,13 @@ export class Job extends OutpostGroup {
             pause: {
               channel: pause.channel.id, event: pause.event,
               match: pause.jobActions ? { ...pause.match as object, actions: pause.jobActions } : pause.match,
+            },
+          }),
+          ...(durable && { durable: true }),
+          ...(stop && {
+            stop: {
+              channel: stop.channel.id, event: stop.event,
+              match: stop.jobActions ? { ...stop.match as object, actions: stop.jobActions } : stop.match,
             },
           }),
           ...(resume && { resume: { channel: resume.channel.id, event: resume.event, match: resume.match } }),

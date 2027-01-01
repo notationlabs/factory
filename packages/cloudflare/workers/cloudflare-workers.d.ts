@@ -1,4 +1,7 @@
 declare module "cloudflare:workers" {
+  export const env: unknown;
+  /** The entrypoints of this Worker. */
+  export const exports: Record<string, any>;
   export class WorkerEntrypoint<Env = unknown> {
     constructor(ctx: unknown, env: Env);
     protected env: Env;

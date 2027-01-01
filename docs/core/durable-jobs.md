@@ -1,0 +1,94 @@
+# Jobs on Durable
+
+A `Job` can have its workflow run on [`@notation/durable`](https://github.com/notationlabs/durable). Pass the workflow as `durable` instead of `run`. Each job of your outpost chooses for itself, so you can move one job and leave the others as they are.
+
+This engine is new. It will replace the one in [Unattended jobs](./jobs.md), which explains the events, the agents, the secrets and the accounts. This page has the differences.
+
+## Write a workflow
+
+Put the workflow in a file of its own. This one lets four jobs build at once. The checks, the tests and the review of a change run at the same time, and jobs take turns only to merge:
+
+```ts [.factory/workflow.ts]
+import { workflow } from "@notation/durable";
+import { edit, lock, review, run } from "@notation/factory/steps";
+import * as github from "@notation/factory-github/steps";
+
+export default workflow<any, string>(async function* (step) {
+  const pull = yield* lock(step, "build", { name: "build", limit: 4 }, async function* () {
+    const main = yield* github.base(step, "main");
+    const change = yield* edit(step, "edit", { id: "builder" }, { at: main });
+    return yield* github.publish(step, "publish", change);
+  });
+
+  const [checks, tests, opinion] = yield* step.all("verify", [
+    github.checks(step, "checks", pull, ["ci"]),
+    run(step, "tests", "npm test", { at: pull }),
+    review(step, "review", { id: "reviewer" }, { at: pull }),
+  ]);
+
+  const merged = yield* lock(step, "merge", { name: "merge" }, () =>
+    github.merge(step, "merge", pull, [checks, tests, opinion]));
+  if (!merged) throw new Error("The default branch has moved.");
+  return `It merged #${pull.number}.`;
+});
+```
+
+```ts [.factory/infra.ts]
+import workflow from "./workflow.ts";
+
+new Job("feature", {
+  event: issues.issue({ labels: ["feature"], from: maintainer }),
+  stop: issues.issue({ actions: ["labeled"], labels: ["stop"], from: maintainer }),
+  container: dev,
+  durable: workflow,
+});
+```
+
+Every step takes the workflow's `step` and a key. The key must be unique in the workflow, so add the round to it in a loop, such as `edit:${round}`. [A longer workflow](https://github.com/notationlabs/factory/blob/main/e2e/jobs/workflow.ts) also repairs a change that failed, and updates a pull request when the default branch has moved.
+
+## Steps
+
+These steps come from `@notation/factory/steps`:
+
+| Step | What it does |
+| :--- | :--- |
+| `edit(step, key, agent, { at, base, context, notes })` | Runs an agent that changes the code. With `base`, it first merges that commit |
+| `review(step, key, agent, { at, verdicts, context, notes })` | Runs an agent that evaluates a commit |
+| `run(step, key, command, { at, env })` | Runs a shell command in a clean checkout |
+| `lock(step, key, { name, limit }, task)` | Runs `task` when no more than `limit` jobs have the lock |
+
+These come from `@notation/factory-github/steps`:
+
+| Step | What it does |
+| :--- | :--- |
+| `base(step, key)` | Reads the latest commit of the default branch |
+| `publish(step, key, change, { title, body })` | Opens a pull request with the change, or updates the one that it started from |
+| `checks(step, key, pull, names)` | Waits up to two hours for GitHub Actions checks |
+| `update(step, key, pull, base)` | Merges a commit of the default branch into the pull request, without an agent. Its `status` is `merged` or `conflict` |
+| `merge(step, key, pull, approvals)` | Merges the pull request's exact commit. Returns `false` if the default branch has moved |
+| `createIssue(step, key, { repo, title, body, pull })` | [Creates an issue in another repository](./jobs.md#steps-create-issues-in-another-repository) |
+| `comment(step, key, text, { on })` | Comments on the issue, or on a pull request of the job |
+
+`update` saves time when other jobs merge first. An approval of the commit before the `update` still counts, because the merge had no conflict. But the two changes can still break each other, so `merge` also needs `checks` that passed on the new commit.
+
+A workflow can also use Durable's own steps, such as `step.delay`.
+
+## Stop a job
+
+`stop` takes the events that end a job. In the example, someone adds the label `stop` to the issue. It works whatever the workflow is doing:
+
+- The job's locks go to the jobs behind it.
+- Its agents and commands have to stop, and their work isn't used.
+- The hub closes the job's pull request, unless it was merged or someone else pushed to it. Reopen it to go on with the change by hand.
+
+The same happens when a workflow throws, and when a job has worked for 24 hours. Pauses don't count towards this limit. Neither do waits for an account's usage limit, or the wait for a lock while the job has no other lock.
+
+## Isolation
+
+The hub doesn't run the workflow's code itself. Each job has its own Durable Object, and each part of the workflow runs in a new isolate without network access. The code can only ask the hub for the steps on this page. The hub checks each request against its own records, so a workflow can't make up an approval or use another job's pull request.
+
+## What is missing
+
+- All steps run in the job's `container`. They can't name [another one](./jobs.md#steps-choose-a-container-for-a-step).
+- There is no [included workflow](./jobs.md#use-the-included-workflow).
+- A paused job always continues with the config that it started with.

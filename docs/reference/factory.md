@@ -73,6 +73,8 @@ Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, containe
 | `issueRepos` | Optional repositories, as `owner/name`, that the workflow can [create issues in](../core/jobs.md#steps-create-issues-in-another-repository). The hub must allow them too. |
 | `pause`, `resume` | Optional selectors of the events that [pause and resume](../core/jobs.md#pause-and-resume-jobs) the job, from any channel. An issue selector for `resume` needs `actions`. |
 | `run` | The `Workflow`, an async function that gets a `JobContext`. See [Steps](../core/jobs.md#steps). |
+| `durable` | A workflow of `@notation/durable`, instead of `run`. See [Jobs on Durable](../core/durable-jobs.md). |
+| `stop` | Optional selector of the events that [stop the job](../core/durable-jobs.md#stop-a-job). Only for jobs with `durable`. |
 
 The options `workflow` and `requiredChecks` are deprecated. [Pass them to `reviewedPullRequest`](../core/jobs.md#move-from-workflow-to-run).
 

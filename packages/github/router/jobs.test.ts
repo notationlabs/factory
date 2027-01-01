@@ -255,3 +255,92 @@ test("a later reset updates the existing wait comment once", async (t) => {
   assert.equal(edits, 1);
   assert.equal(ours.body, marker + "\nnew reset");
 });
+
+const update = { kind: "update", branch, base: { branch: "main", sha: "newer" }, candidate: merge.candidate } as const;
+const merged = { sha: "merge", parents: [{ sha: "approved" }, { sha: "newer" }] };
+
+test("an update merges the new base into exactly the pull request's commit", async (t) => {
+  let answer = () => Response.json(merged, { status: 201 });
+  t.after(mockGitHub((path, body) => {
+    if (path === "GET /pulls/8") return Response.json(pull);
+    if (path === "GET /git/ref/heads/factory/job-1") return Response.json({ object: { sha: "approved" } });
+    if (path === "POST /merges") {
+      assert.deepEqual([body.base, body.head], [branch, "newer"]);
+      return answer();
+    }
+    throw new Error(path);
+  }));
+  assert.deepEqual(await act(update), { kind: "published", candidate: { head: "merge", pull: 8, base: "newer" } });
+  answer = () => Response.json({}, { status: 409 });
+  assert.deepEqual(await act(update), { kind: "conflict" });
+  // Someone pushed to the branch just before GitHub merged.
+  answer = () => Response.json({ ...merged, parents: [{ sha: "substituted" }, { sha: "newer" }] }, { status: 201 });
+  assert.equal((await act(update)).kind, "blocked");
+});
+
+test("a lost response of an update is reconciled only with a merge that GitHub signed for the App", async (t) => {
+  const own = { ...merged, author: { login: "factory[bot]" }, commit: { verification: { verified: true } } };
+  let commit: unknown = own;
+  t.after(mockGitHub((path) => {
+    if (path === "GET /pulls/8") return Response.json({ ...pull, head: { ...pull.head, sha: "merge" } });
+    if (path === "GET /git/ref/heads/factory/job-1") return Response.json({ object: { sha: "merge" } });
+    if (path === "GET /commits/merge") return Response.json(commit);
+    // The mock cuts the repo's path off, and this path is shorter.
+    if (path === "GET ") return Response.json({ slug: "factory" });
+    throw new Error(path);
+  }));
+  assert.equal((await act(update)).kind, "published");
+  for (const other of [
+    { ...own, author: { login: "alice" } },
+    { ...own, commit: { verification: { verified: false } } },
+    { ...own, parents: [{ sha: "approved" }] },
+    { ...own, parents: [{ sha: "approved" }, { sha: "elsewhere" }] },
+  ]) {
+    commit = other;
+    assert.equal((await act(update)).kind, "blocked");
+  }
+});
+
+test("checks that can't start because of a conflict say so", async (t) => {
+  let mergeable: boolean | null = false;
+  t.after(mockGitHub((path) => {
+    if (path === "GET /commits/approved/check-runs") return Response.json({ check_runs: [], total_count: 0 });
+    if (path === "GET /pulls/8") return Response.json({ ...pull, mergeable });
+    throw new Error(path);
+  }));
+  const checks: JobAction = { kind: "checks", head: "approved", names: ["CI"], pull: 8 };
+  assert.deepEqual(await act(checks), { kind: "checks", pending: ["CI"], failed: [], conflict: true });
+  mergeable = null;
+  assert.deepEqual(await act(checks), { kind: "checks", pending: ["CI"], failed: [] });
+});
+
+test("a stopped job's pull request is closed, unless it was merged or someone changed it", async (t) => {
+  let found = pull as any;
+  let shared = "original";
+  const closed: unknown[] = [];
+  t.after(mockGitHub((path, body) => {
+    if (path === "GET /pulls/8") return Response.json(found);
+    if (path === "GET /compare/main...approved") return Response.json({ merge_base_commit: { sha: shared } });
+    if (path === "PATCH /pulls/8") {
+      closed.push(body);
+      return Response.json({});
+    }
+    throw new Error(path);
+  }));
+  const close: JobAction = { kind: "close", branch, candidate: { head: "approved", pull: 8, base: "original" } };
+  assert.deepEqual(await act(close), { kind: "closed" });
+  assert.deepEqual(closed, [{ state: "closed" }]);
+  for (const other of [
+    { ...pull, state: "closed" },
+    { ...pull, head: { ...pull.head, sha: "from-a-person" } },
+    { ...pull, head: { ...pull.head, ref: "other" } },
+  ]) {
+    found = other;
+    assert.deepEqual(await act(close), { kind: "notified" });
+  }
+  // The commit is on the default branch, and GitHub doesn't show the merge yet.
+  found = pull;
+  shared = "approved";
+  assert.deepEqual(await act(close), { kind: "notified" });
+  assert.equal(closed.length, 1);
+});

@@ -59,6 +59,8 @@ Before responding 202, the router calls `store.inbox.receive(record)`. Because `
 
 ## Job queue
 
+This section describes jobs with `run`. For jobs with `durable`, see [Jobs on Durable](#jobs-on-durable).
+
 A [job](../core/jobs.md) is a workflow that the outpost's config defines. The hub doesn't know the process. It knows how to replay the workflow and how to perform each kind of step.
 
 For a matching job, the router asks the deployer for a snapshot. The snapshot has a program with the repository's `.factory/` code and the SDK, and the outpost config that the same files evaluate to. The router saves the issue, the agents' settings, the file mappings and time limits of the outpost's containers, and the program in the repository's `JobQueue` Durable Object before answering the webhook. Jobs with the same program share its record, and the last one deletes it.
@@ -153,6 +155,35 @@ Before that, `grantLocks` gives free locks to the jobs that wait. A job has a lo
 Before publishing a change, the queue has saved the files, parent commits, branch name and commit date. It splits large records across storage keys and saves the parts in the same transaction. The hub can recreate the same commit and find an existing pull request after an interrupted API call. The GitHub channel checks the branch before merging and uses a non-forced update to the exact approved commit. Hidden markers identify each comment. After a lost response the hub checks for an existing comment from its App before posting again.
 
 An issue in another repository also starts with a marker. Before the hub creates it, it lists the issues that the App's bot account created there since the step began, and uses the one with the marker. Another account can copy a marker, so its issues don't count. The GitHub channel mints the token for this, and it can only write that repository's issues. `packages/github/router/untrusted.ts` makes the agent's text safe to post.
+
+## Jobs on Durable
+
+A job with [`durable`](../core/durable-jobs.md) doesn't use the `JobQueue`. `packages/cloudflare/workers/durable-jobs.ts` has its classes:
+
+| Class | Role |
+| :--- | :--- |
+| `JobHub` | A Durable Object for each repository. It has the hub's records of the jobs, their pauses and their locks, and performs their steps |
+| `JobInstance` | A Durable Object for each job. It runs the repository's workflow with Durable, and the hub deletes it when the job ends |
+| `JobUsage` | A Durable Object for the whole hub. It has the times until which accounts are out of usage |
+
+```mermaid [A step of a job]
+sequenceDiagram
+  participant W as Workflow in an isolate
+  participant I as JobInstance
+  participant H as JobHub
+  participant R as Runner or GitHub
+  W->>I: asks for a step
+  I->>H: request with the step's parameters
+  Note over H: check the parameters against the job's record
+  H->>R: perform the step
+  R-->>H: outcome
+  H->>I: answer
+  I->>W: the step's result
+```
+
+The repository's code can change everything in the `JobInstance`, so the hub doesn't trust what comes from there. A step refers to a commit, a change or an approval by its ID, and the hub looks up the ID in its own record of that job.
+
+Calls between the two objects are safe to repeat, and are made again if either of them restarts.
 
 ## Alarm loop and build waiting
 

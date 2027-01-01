@@ -21,7 +21,10 @@ jobs:
         with:
           install: pnpm install --frozen-lockfile --filter '!@notation/factory-docs-site'
       - run: pnpm typecheck
-      - run: pnpm test
+      # GitHub raises the OOM score of its jobs, and a test needs the default.
+      - run: |
+          echo 0 | sudo tee /proc/$$/oom_score_adj
+          pnpm test
 
   publish:
     needs: test

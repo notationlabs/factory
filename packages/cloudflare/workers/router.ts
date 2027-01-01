@@ -1,7 +1,11 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { handle } from "@notation/factory/router";
+import { connectWorld } from "./durable-jobs.ts";
 import { type RouterEnv, routerStore } from "./router-store.ts";
+import { routerWorld } from "./router-world.ts";
 import { forwardToService } from "./services.ts";
+
+connectWorld(routerWorld);
 
 type Context = { waitUntil(task: Promise<unknown>): void };
 
@@ -25,3 +29,4 @@ export class ServiceGateway extends WorkerEntrypoint<RouterEnv> {
 export { DeliveryInbox } from "./inbox.ts";
 export { RepoSync } from "./repo-sync.ts";
 export { JobQueue } from "./job-queue.ts";
+export { DispatcherConnection, InstanceWorkflows, JobHub, JobInstance } from "./durable-jobs.ts";

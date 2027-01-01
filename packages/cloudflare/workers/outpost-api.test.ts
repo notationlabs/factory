@@ -20,6 +20,7 @@ test("runs in a scratch worktree go to their conversation's container", () => {
 test("Cloudflare's errors for no free instance are capacity errors, and others aren't", () => {
   assert.ok(isCapacityError(new Error("There is no Container instance that can be provided to this Durable Object")));
   assert.ok(isCapacityError(new Error("You are requesting too many containers per second")));
+  assert.ok(isCapacityError(new Error("Maximum number of running container instances exceeded. Try again later, or try configuring a higher value for max_instances")));
   assert.ok(!isCapacityError(new Error("The runner refused the run with status 500: boom")));
 });
 

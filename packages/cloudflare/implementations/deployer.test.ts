@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { inspect } from "node:util";
 import { sqlite } from "@notation/core/config";
 import { collectResourceGraph, resolveOutputRefs } from "@notation/resource";
 import { sources } from "@notation/std/resources";
@@ -29,6 +30,26 @@ test("the deployer finds a state store by name on the router's workers.dev domai
   assert.deepEqual(await stateSetting({ name: "my-state" }), { url: "https://my-state.acme.workers.dev" });
   assert.deepEqual(await stateSetting({ url: "https://state.example.com/" }), { url: "https://state.example.com" });
   assert.equal(await stateSetting(undefined), "sqlite");
+});
+
+test("the deployer's Worker gets the settings of containers as a binding, since KV can return old ones", async () => {
+  process.env.CLOUDFLARE_ACCOUNT_ID ??= "acc";
+  const { resources } = await collectResourceGraph(
+    () => {
+      const vault = new cloudflare.Vault("vault");
+      const router = new cloudflare.Router("router", { vault });
+      router.codeHost = { runner: "" } as typeof router.codeHost;
+      new cloudflare.Deployer("deployer", { router, vault, state: sqlite(), maxInstances: 15, sleepAfter: "30s", regions: ["WEUR"] });
+    },
+    { scope: { app: "factory", stage: "test" } },
+  );
+  const settings = resources.find(({ id }) => id.includes("deployer-outpost-settings"))!;
+  const { Value: inKv } = settings.config as { Value: Record<string, unknown> };
+  assert.ok(!("maxInstances" in inKv) && !("sleepAfter" in inKv));
+  const worker = resources.find(({ id }) => id.endsWith("cloudflare:worker:deployer"))!;
+  const bindings = inspect(worker.config, { depth: 10 });
+  assert.match(bindings, /OUTPOST_CONTAINERS/);
+  assert.match(bindings, /maxInstances\W+15/);
 });
 
 test("the router's sync waits for the deployer's settings and Worker, since the deploys it starts read them", async () => {

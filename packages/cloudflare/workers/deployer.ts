@@ -76,8 +76,8 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
     return worktree(repo, trigger, payload, this.#context());
   }
 
-  jobSnapshot(repo: string) {
-    return jobSnapshot(repo, this.#context());
+  jobSnapshot(repo: string, job?: string) {
+    return jobSnapshot(repo, this.#context(), job);
   }
 
   async savedJobProgram(...workflow: Parameters<typeof savedJobProgram>) {

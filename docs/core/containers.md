@@ -33,7 +33,7 @@ const dev = new Container("dev", {
 
 Each worktree gets its own instance of the container, so work on different worktrees happens in parallel. Within one worktree, the runner handles one run at a time and queues the rest.
 
-`maxInstances` on `cloudflare.Deployer` limits how many instances of a container can be awake at once. It defaults to `5`. An instance with no active run sleeps after `sleepAfter`, which defaults to `"10m"`. Sleeping instances don't count towards the limit.
+`maxInstances` on `cloudflare.Deployer` limits how many instances of a container can be awake at once. It defaults to `5`. An instance with no active run sleeps after `sleepAfter`, which defaults to `"10m"`. The instance of a job's step stops as soon as the step's run ends. Sleeping instances don't count towards the limit.
 
 A new instance starts with an empty disk. It clones the repo and restores the worktree and the agent's session from saved state. See [Persistence across container sleep](#persistence-across-container-sleep).
 

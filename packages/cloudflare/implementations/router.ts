@@ -22,6 +22,7 @@ import {
   type Bindings,
   type Worker,
   worker,
+  workerLoader,
 } from "@notation/cloudflare/workers";
 import {
   ROUTER_CONFIG_KEY,
@@ -126,6 +127,10 @@ export class Router extends ResourceGroup implements RouterContract {
         // stand-in: Notation reads only its name, and the router's bundle
         // exports the real one.
         JOBS: $durableObject({ id: `${id}-jobs`, class: class JobQueue {} }),
+        // The jobs with a durable workflow. The loader runs each delivery of a repo's workflow in an isolate with no network.
+        JOB_HUBS: $durableObject({ id: `${id}-job-hubs`, class: class JobHub {} }),
+        JOB_INSTANCES: $durableObject({ id: `${id}-job-instances`, class: class JobInstance {} }),
+        LOADER: workerLoader(),
         INBOX: $durableObject({ id: `${id}-inbox`, class: class DeliveryInbox {} }),
         // Deploys each repo without a request's time limit, and retries a
         // deploy that fails.

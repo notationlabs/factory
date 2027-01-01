@@ -5,7 +5,7 @@ import type { FactoryStatus, SourceFiles } from "../router/channel.ts";
 import { FACTORY_DIR } from "../router/handle.ts";
 import type { SavedNode } from "../workflows/reviewed-pull-request.ts";
 import sdk from "./sdk.gen.ts";
-import { SDK_COLLECT, SDK_DIR, SDK_PACKAGES } from "./sdk.ts";
+import { SDK_COLLECT, SDK_DIR, SDK_PACKAGES, SDK_SANDBOX } from "./sdk.ts";
 
 /**
  * ES modules by name, all JavaScript. `main` default-exports a function
@@ -138,6 +138,20 @@ export const jobProgram = (files: Record<string, string>): Program => {
   return { main: MAIN, modules };
 };
 
+/**
+ * The modules of the Worker that runs a job's durable workflow, which the Worker exports as `Workflows`. The names of
+ * jobs are checked when they're declared.
+ */
+export const sandboxProgram = (files: Record<string, string>, job: string): Program => {
+  const modules = configModules(files);
+  modules[MAIN] = [
+    `import { jobSandbox } from "./${SDK_DIR}/${SDK_SANDBOX}.js";`,
+    `export const Workflows = jobSandbox(() => import("./${FACTORY_DIR}/infra.ts"), ${JSON.stringify(job)});`,
+    `export default { fetch: () => new Response(null, { status: 404 }) };`,
+  ].join("\n");
+  return { main: MAIN, modules };
+};
+
 /** The program that continues a job from version 0.14, which saved the nodes of its workflow and not its code. */
 export const savedJobProgram = (nodes: SavedNode[], requiredChecks: string[]): Program => ({
   main: MAIN,
@@ -150,7 +164,7 @@ export const savedJobProgram = (nodes: SavedNode[], requiredChecks: string[]): P
   },
 });
 
-/** Everything of a repo's outpost that a job keeps while it runs. */
+/** Everything of a repo's outpost that a job keeps while it runs. `program` runs the workflow of `job`, or of any job with a `run`. */
 export type JobSnapshot = { program: Program; outpost: OutpostConfig };
 
 /**
@@ -160,10 +174,12 @@ export type JobSnapshot = { program: Program; outpost: OutpostConfig };
 export const jobSnapshot = async (
   repo: string,
   context: Pick<DeployerContext, "evaluate" | "getFiles">,
+  job?: string,
 ): Promise<JobSnapshot> => {
   const files = await context.getFiles(repo);
   if (!files) throw new Error(`${repo} has no deployed outpost.`);
-  return { program: jobProgram(files), outpost: await evaluateOutpost(repo, files, context) };
+  const outpost = await evaluateOutpost(repo, files, context);
+  return { program: job !== undefined && outpost.jobs?.[job]?.durable ? sandboxProgram(files, job) : jobProgram(files), outpost };
 };
 
 /** Runs a job's workflow until it waits for a step that hasn't ended. */

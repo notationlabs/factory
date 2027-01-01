@@ -17,6 +17,8 @@ export type DeploymentEnv = {
   FACTORY_STATE_TOKEN?: SecretsStoreSecret;
   /** The KV key of the outpost settings. */
   OUTPOST_SETTINGS_KEY: string;
+  /** The settings of outpost containers. */
+  OUTPOST_CONTAINERS: unknown;
 };
 
 /** The last push of a container's source, and the build of it. */

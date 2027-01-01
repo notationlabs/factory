@@ -114,6 +114,9 @@ export class JobHub {
         if (action.candidate.base !== base.sha) return { kind: "base", base };
         this.main.push(action.candidate.head);
         return { kind: "merged" };
+      // The workflows of this hub have no step that asks for these.
+      case "close": return { kind: "notified" };
+      case "update": return { kind: "conflict" };
     }
   }
 

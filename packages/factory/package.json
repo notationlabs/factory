@@ -17,7 +17,9 @@
     "./workflows": "./workflows/index.ts",
     "./router": "./router/index.ts",
     "./deployer": "./deployer/index.ts",
-    "./runner": "./runner/index.ts"
+    "./runner": "./runner/index.ts",
+    "./steps": "./steps/index.ts",
+    "./jobs": "./jobs/index.ts"
   },
   "files": [
     "dist"
@@ -45,11 +47,20 @@
       "./runner": {
         "types": "./dist/runner/index.d.ts",
         "default": "./dist/runner/index.js"
+      },
+      "./steps": {
+        "types": "./dist/steps/index.d.ts",
+        "default": "./dist/steps/index.js"
+      },
+      "./jobs": {
+        "types": "./dist/jobs/index.d.ts",
+        "default": "./dist/jobs/index.js"
       }
     }
   },
   "dependencies": {
     "@notation/core": "0.43.0",
+    "@notation/durable": "0.15.0",
     "@notation/resource": "0.43.0",
     "@notation/std": "0.43.0",
     "sucrase": "^3.35.1",

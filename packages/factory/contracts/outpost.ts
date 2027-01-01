@@ -80,6 +80,10 @@ export type JobEntry = Pick<TriggerEntry, "channel" | "event" | "container"> & {
   /** The events that pause and resume the job. */
   pause?: EventEntry;
   resume?: EventEntry;
+  /** The events that stop the job. Only a job with a durable workflow can have them. */
+  stop?: EventEntry;
+  /** Whether the job's workflow runs on Durable. */
+  durable?: true;
   /** Only set for a job that is declared with nodes. A hub from version 0.14 reads them while it's being upgraded. */
   nodes?: { id: string; agent: string; needs: string[]; secrets: string[]; check?: string }[];
   requiredChecks?: string[];

@@ -2137,7 +2137,26 @@ const enqueue = (run: Run) => {
     running.delete(run.id);
     held.delete(run.id);
     end();
+    if (run.job) exitAfterJob();
   });
+};
+
+const EXITS_AFTER_JOB = Boolean(process.env.FACTORY_EXIT_AFTER_JOB);
+// Agents and their commands get the other variables of this process.
+delete process.env.FACTORY_EXIT_AFTER_JOB;
+
+/**
+ * Stops the container after the run of a job. The next run of the job gets a container of its own, so this one would only
+ * take up a place until it falls asleep. Someone who is connected to it keeps it.
+ */
+const exitAfterJob = () => {
+  if (!EXITS_AFTER_JOB) return;
+  // The answer to the request that brought the run can still be on its way.
+  setTimeout(() => {
+    if (held.size || leases.size) return;
+    log({ state: "stopping", reason: "job run ended" });
+    process.exit(0);
+  }, 1000);
 };
 
 const send = (response: ServerResponse, status: number, body: unknown) => {
@@ -2456,7 +2475,10 @@ const server = createServer(async (request, response) => {
         if ("node" in run.job) return send(response, 400, { error: "The run is from an older hub" });
         const claim = await postHeartbeat(run, undefined, "claim");
         if (claim === "retry") return send(response, 503, { error: "Cannot claim job" });
-        if (claim === "lost") return send(response, 202, { ignored: run.id });
+        if (claim === "lost") {
+          exitAfterJob();
+          return send(response, 202, { ignored: run.id });
+        }
       }
       enqueue(run);
       return send(response, 202, { queued: run.id });

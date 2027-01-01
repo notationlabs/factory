@@ -50,6 +50,15 @@
       ],
       "@notation/factory-github/router": [
         "./packages/github/router/index.ts"
+      ],
+      "@notation/factory/steps": [
+        "./packages/factory/steps/index.ts"
+      ],
+      "@notation/factory/jobs": [
+        "./packages/factory/jobs/index.ts"
+      ],
+      "@notation/factory-github/steps": [
+        "./packages/github/steps/index.ts"
       ]
     }
   },
@@ -60,6 +69,8 @@
     "packages/*/src/**/*.ts",
     "packages/*/resources/**/*.ts",
     "packages/*/workflows/**/*.ts",
+    "packages/*/steps/**/*.ts",
+    "packages/*/jobs/**/*.ts",
     "packages/*/implementations/**/*.ts",
     "packages/*/lib/**/*.ts",
     "packages/*/router/**/*.ts",

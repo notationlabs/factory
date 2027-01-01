@@ -810,6 +810,16 @@ test("an agent is asked for notes only if its step has them, and its report has 
   assert.doesNotMatch(lastCall()[2], /"notes"/);
 });
 
+test("a container that Factory started for a job stops once the job's run has ended", async () => {
+  await sleepContainer();
+  process.env.FACTORY_EXIT_AFTER_JOB = "1";
+  await startRunner().finally(() => { delete process.env.FACTORY_EXIT_AFTER_JOB; });
+  const exited = new Promise((resolve) => runner.once("exit", resolve));
+  await jobRun("plain", { verdicts: ["approved"] });
+  assert.equal(await exited, 0);
+  await startRunner();
+});
+
 test("the runner refuses a job's run from an older hub before it claims it", async () => {
   const body = run({ id: "job-old" }, { worktree: undefined, job: { node: { id: "build" } } as never });
   body.reply.heartbeat = `${serverUrl()}/heartbeat`;

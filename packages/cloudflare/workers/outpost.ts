@@ -337,7 +337,9 @@ export class OutpostContainer extends Container<Env> {
     let started = false;
     try {
       await this.startAndWaitForPorts({
-        startOptions: { envVars: await this.env.DEPLOYER.credentials(run.runtimes, run.repo, run.job?.secrets) },
+        startOptions: {
+          envVars: { ...await this.env.DEPLOYER.credentials(run.runtimes, run.repo, run.job?.secrets), ...(run.job && { FACTORY_EXIT_AFTER_JOB: "1" }) },
+        },
         cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
       });
       started = true;

@@ -163,6 +163,7 @@ export const isCapacityError = (error: unknown) => {
   const text = (error instanceof Error ? error.message : String(error)).toLowerCase();
   return (
     text.includes("there is no container instance that can be provided") ||
+    text.includes("maximum number of running container instances exceeded") ||
     text.includes("you are requesting too many containers per second")
   );
 };

@@ -1,5 +1,12 @@
 # @notation/factory-railway
 
+## 0.26.0
+
+### Patch Changes
+
+- Updated dependencies [5c7a877]
+  - @notation/factory@0.26.0
+
 ## 0.25.0
 
 ### Patch Changes

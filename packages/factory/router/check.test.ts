@@ -25,3 +25,20 @@ test("a deploy goes on, with a warning, when a job can't create issues in a repo
     warnings: ["The job change can't create issues in acme/docs. Add it to the issueRepos of the hub's code host, from acme/api."],
   });
 });
+
+test("a stop that no event can reach gives one warning", async () => {
+  const from = {};
+  const job = (channel: string) => ({
+    channel: "issues", event: "issues", match: { labels: ["build"], from, actions: ["opened"] }, container: "dev", secrets: [], durable: true, stop: { channel, event: "any", match: { from } },
+  });
+  const github = { provider: "github", connection: "gh", scope: "acme/api" };
+  const warnings = async (channel: string) => (await checkOutpost("acme/api", {
+    channels: { issues: github, other: { ...github, scope: "acme/other" }, chat: { provider: "slack", connection: "gone", scope: "C1" } }, jobs: { change: job(channel) },
+  } as unknown as OutpostConfig, {
+    connections: ["github/gh"], codeHost: { provider: "github", connection: "gh", channel: { checkToken: async () => undefined } },
+    tokenProvider: () => { throw new Error("none"); },
+  })).warnings;
+  assert.deepEqual(await warnings("issues"), []);
+  assert.deepEqual((await warnings("chat")), ["No event can stop the job change, since stop takes only events on a GitHub issue."]);
+  assert.match((await warnings("other")).join(), /^No event can stop the job change, since its channel other is for acme\/other/);
+});

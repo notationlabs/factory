@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import shipIssue from "./workflow.ts";
-import { RepoQueue } from "@notation/factory/jobs";
+import { workflow } from "@notation/durable";
+import { JobRecord, RepoQueue } from "@notation/factory/jobs";
+import { lock } from "@notation/factory/steps";
 import { memoryHub, REPO, until } from "./memory-hub.ts";
 import { approve, type Report } from "./world.ts";
 
@@ -202,4 +204,34 @@ test("an event that arrives late or twice doesn't change a pause", async (t) => 
   assert.equal(await event(true, "e"), undefined);
   await hub.start(1);
   assert.match(await hub.outcome(1), /It merged/);
+});
+
+test("a pause doesn't count towards the limit, whatever the job waits for", async (t) => {
+  let clock = 1_800_000_000_000;
+  const delay = workflow<any, string>(async function* (step) {
+    yield* step.delay("own", 20 * HOUR);
+    return "It waited.";
+  });
+  const second = workflow<any, string>(async function* (step) {
+    return yield* lock(step, "first", { name: "a" }, () => lock(step, "second", { name: "b" }, async function* () { return "It has both."; }));
+  });
+  const holder = workflow<any, any>(async function* (step) {
+    yield* lock(step, "hold", { name: "b" }, () => step.delay("wait", 1000 * HOUR));
+  });
+  const hub = memoryHub(shipIssue, { now: () => clock, others: { "job-1": delay, "job-2": second, "job-3": holder } });
+  t.after(() => hub.stop());
+  const queue = async () => (await hub.stores.store(RepoQueue, REPO).get()).state;
+  const clockStopped = async (issue: number) => (await hub.stores.store(JobRecord, `job-${issue}`).get()).state.waits.open > 0;
+  await hub.start(3);
+  await until(async () => (await queue()).locks.b);
+  for (const issue of [1, 2]) await hub.start(issue);
+  await until(async () => (await queue()).locks.b.length === 2 && "job-1" in (await queue()).jobs);
+  for (const issue of [1, 2]) await hub.pause(true, issue);
+  await until(async () => (await Promise.all([1, 2].map(clockStopped))).every(Boolean));
+  clock += 25 * HOUR;
+  await settle();
+  for (const issue of [1, 2]) await hub.pause(false, issue);
+  await hub.stopJobs(3, "@alice");
+  assert.match(await hub.outcome(1), /It waited/);
+  assert.match(await hub.outcome(2), /It has both/);
 });

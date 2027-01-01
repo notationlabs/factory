@@ -37,8 +37,8 @@ export const runId = (step: string, attempt: number) => `${step.replaceAll("/", 
  */
 async function* attempt(ports: Ports, hub: HubStep, work: Work) {
   const { step, job, repo, issue, record } = hub;
-  const { known, missing, settings } = yield* record.select("config", ({ agents, secrets, settings }) => ({
-    settings,
+  const { known, missing, settings, title } = yield* record.select("config", ({ name, agents, secrets, settings }) => ({
+    settings, title: name,
     known: work.agent !== undefined && Object.hasOwn(agents, work.agent) ? agents[work.agent] : undefined, missing: work.secrets.filter((name) => !secrets.includes(name)),
   }));
   if (missing.length) throw new Error(`Add ${missing.join(", ")} to the secrets of the job, so that ${work.name} can use them.`);
@@ -47,7 +47,7 @@ async function* attempt(ports: Ports, hub: HubStep, work: Work) {
   let resume: RunRequest["resume"];
   let retries = 0;
   for (let n = 0; ; n++) {
-    if (n) yield* gate(ports, hub, `gate:${n}`);
+    if (n) yield* gate(hub, `gate:${n}`);
     if (runtime) {
       const { until, wait } = yield* step.run(`usage:${n}`, async () => {
         const until = await ports.usage.until(runtime);
@@ -57,7 +57,7 @@ async function* attempt(ports: Ports, hub: HubStep, work: Work) {
         try {
           yield* act(ports, hub, `announce:${n}`, () => ({
             kind: "notice", issue: issue.number, marker: `${job}:usage:${runtime}`, update: true,
-            text: `The job is waiting because the \`${runtime}\` account reached its usage limit. Factory will try again at ${new Date(until).toISOString()}.`,
+            text: `Job **${title}** is waiting because the \`${runtime}\` account reached its usage limit. Factory will try again at ${new Date(until).toISOString()}.`,
           }), "notified");
         } catch {
           // A locked issue can't get comments. The job waits all the same.
@@ -194,14 +194,22 @@ export const factoryWorkflows = (ports: Ports) => ({
   }),
 });
 
-export type JobParams = Pick<JobState, "repo" | "issue" | "agents" | "secrets" | "settings"> & {
-  /** The name that the outpost gave the job. */
-  name: string;
+export type JobParams = Pick<JobState, "name" | "repo" | "issue" | "agents" | "secrets" | "settings"> & {
   limitMs?: number;
 };
 
+/** Stops the job's clock during each of its pauses, whatever its steps are doing. Returns when the job has left the queue. */
+async function* stopClockInPauses(ports: Ports, { step, repo, job, record }: Pick<HubStep, "step" | "repo" | "job" | "record">) {
+  const queue = queueOf(step, repo);
+  for (let n = 0; ; n++) {
+    const state = yield* queue.when(`watch:${n}`, (state) => !(job in state.jobs) ? "ended" : isPaused(state, job) && "paused");
+    if (state === "ended") return;
+    yield* uncounted(ports, { record }, `paused:${n}`, () => queue.when(`resumed:${n}`, (state) => !(job in state.jobs) || !isPaused(state, job)));
+  }
+}
+
 /** Waits until the job ends, and ends it when its time is up. */
-async function* endOf(ports: Ports, { step, record }: Pick<HubStep, "step" | "record">) {
+async function* endOf(ports: Ports, { record }: Pick<HubStep, "record">) {
   for (let n = 0; ; n++) {
     // The limit can't end a job during a wait that doesn't count.
     yield* record.when(`counts:${n}`, ({ end, waits }) => end !== undefined || !waits.open);
@@ -225,16 +233,22 @@ export const jobWorkflow = (ports: Ports) =>
     const job = event.executionId;
     const queue = queueOf(step, repo);
     const record = step.store(JobRecord, { id: job });
-    yield* record.update("open", (draft) => { Object.assign(draft, { repo, issue, agents, secrets, limitMs, ...(settings !== undefined && { settings }), at: ports.now() }); });
+    yield* record.update("open", (draft) => { Object.assign(draft, { name, repo, issue, agents, secrets, limitMs, ...(settings !== undefined && { settings }), at: ports.now() }); });
     yield* queue.update("join", (draft) => { draft.jobs[job] = { issue: issue.number, name }; });
     yield* step.run("start", () => deliver(() => ports.jobs.start(repo, job, { repo, issue })));
-    const end = yield* endOf(ports, { step, record });
-    const outcome = "error" in end ? `The job stopped. ${end.error}` : `The job finished.${end.result === undefined ? "" : ` ${end.result}`}`;
-    // The steps that the workflow left behind see that the job ended, and do nothing more.
-    yield* queue.update("leave", (draft) => {
-      delete draft.jobs[job];
-      grant(draft);
-    });
+    const [end] = yield* step.all("work", [
+      (async function* () {
+        const end = yield* endOf(ports, { record });
+        // The steps that the workflow left behind see that the job ended, and do nothing more.
+        yield* queue.update("leave", (draft) => {
+          delete draft.jobs[job];
+          grant(draft);
+        });
+        return end;
+      })(),
+      stopClockInPauses(ports, { step, repo, job, record }),
+    ]);
+    const outcome = "error" in end ? `Job **${name}** stopped. ${end.error}` : `Job **${name}** finished.${end.result === undefined ? "" : ` ${end.result}`}`;
     const hub: HubStep = { step, id: job, job, repo, issue, record };
     const closed = "error" in end ? yield* closePulls(ports, hub) : [];
     const text = [outcome, ...closed.map((pull) => `It closed #${pull}. Reopen it to go on with the change by hand.`)].join(" ");

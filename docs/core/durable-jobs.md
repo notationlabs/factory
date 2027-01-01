@@ -95,4 +95,5 @@ The hub doesn't run the workflow's code itself. Each job has its own Durable Obj
 - There is no [included workflow](./jobs.md#use-the-included-workflow).
 - A paused job always continues with the config that it started with.
 - `factory jobs pause` doesn't list the agents and commands that are still running.
+- Before you move a job from `run` to `durable`, let its jobs finish. The engines don't know each other's jobs, so a label could start a second job on an issue.
 - Jobs with `durable` and jobs with `run` don't share locks. If a repository has both, they can merge at the same time, and then one of them has to update its pull request. Move all jobs that use the same lock together.

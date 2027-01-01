@@ -35,7 +35,7 @@ export const checkOutpost = async (repo: string, outpost: OutpostConfig, hub: Ch
     ...Object.entries(outpost.jobs ?? {}).flatMap(([id, { pause, resume, stop }]) => [
       ...(pause ? [[`No event can pause the job ${id}`, pause] as const] : []),
       ...(resume ? [[`No event can resume the job ${id}`, resume] as const] : []),
-      ...(stop ? [[`No event can stop the job ${id}`, stop] as const] : []),
+      ...(stop && outpost.channels?.[stop.channel]?.provider === "github" ? [[`No event can stop the job ${id}`, stop] as const] : []),
     ]),
   ];
   for (const [effect, { channel }] of selectors) {

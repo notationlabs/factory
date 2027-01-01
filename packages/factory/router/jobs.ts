@@ -873,6 +873,11 @@ export const refreshJob = async (job: JobState, store: RouterStore): Promise<Pro
   const { program, outpost } = await store.deployer.jobSnapshot(job.repo);
   const saved = outpost.jobs?.[job.name];
   if (!saved) throw new Error(`The outpost that declares job ${job.name} is still being deployed.`);
+  if (saved.durable) {
+    stop(job, "Its workflow moved to another engine while it was paused. Add the label again to start it there.");
+    delete job.stale;
+    return undefined;
+  }
   Object.assign(job, jobConfig(saved, outpost));
   delete job.stale;
   return program;

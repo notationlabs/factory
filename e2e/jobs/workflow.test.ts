@@ -13,10 +13,10 @@ const hubFor = (t: TestContext, options?: Parameters<typeof memoryHub>[1]) => {
 test("one job goes from an issue to a merged pull request", async (t) => {
   const { world, start, outcome } = hubFor(t);
   await start(1);
-  assert.equal(await outcome(1), "The job finished. It merged #100.");
+  assert.equal(await outcome(1), "Job **feature** finished. It merged #100.");
   assert.deepEqual(world.main, ["base-0", "c1"]);
   assert.deepEqual(world.runs.map(({ name }) => name).sort(), ["builder", "live:1", "reviewer"]);
-  assert.equal(world.comments.get("job-1")!.text, "The job finished. It merged #100.");
+  assert.equal(world.comments.get("job-1")!.text, "Job **feature** finished. It merged #100.");
 });
 
 test("ten jobs build four at a time, test and review together, and merge in turn", async (t) => {
@@ -90,7 +90,7 @@ test("a job stops after four rounds, and frees its locks", async (t) => {
   const { world, start, outcome } = hubFor(t);
   world.work = (run) => run.issue.number === 1 && run.verdicts ? { verdict: "fix", summary: "Not yet." } : approve(run);
   await start(1);
-  assert.match(await outcome(1), /The job stopped\. The change was not ready after 4 rounds\. Not yet\./);
+  assert.match(await outcome(1), /Job \*\*feature\*\* stopped\. The change was not ready after 4 rounds\. Not yet\./);
   assert.equal(world.runs.filter(({ edit }) => edit).length, 4);
   assert.equal(world.main.length, 1);
   await start(2);
@@ -118,5 +118,5 @@ test("an agent that is blocked stops the job with its reason", async (t) => {
   const { world, start, outcome } = hubFor(t);
   world.work = (run) => run.edit ? { verdict: "blocked", summary: "No permission." } : approve(run);
   await start(1);
-  assert.match(await outcome(1), /The job stopped\. builder was blocked\. No permission\./);
+  assert.match(await outcome(1), /Job \*\*feature\*\* stopped\. builder was blocked\. No permission\./);
 });

@@ -63,7 +63,7 @@ new Trigger(id, {
 
 ### `Job`
 
-Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, container, secrets, issueRepos, pause, resume, run })`.
+Declare [an unattended job](../core/jobs.md) with `new Job(id, { event, container, secrets, issueRepos, pause, resume, run })`, or with `durable` and `stop` instead of `run`.
 
 | Option | Details |
 | --- | --- |

@@ -2141,12 +2141,16 @@ const enqueue = (run: Run) => {
   });
 };
 
+const EXITS_AFTER_JOB = Boolean(process.env.FACTORY_EXIT_AFTER_JOB);
+// Agents and their commands get the other variables of this process.
+delete process.env.FACTORY_EXIT_AFTER_JOB;
+
 /**
  * Stops the container after the run of a job. The next run of the job gets a container of its own, so this one would only
  * take up a place until it falls asleep. Someone who is connected to it keeps it.
  */
 const exitAfterJob = () => {
-  if (!process.env.FACTORY_EXIT_AFTER_JOB) return;
+  if (!EXITS_AFTER_JOB) return;
   // The answer to the request that brought the run can still be on its way.
   setTimeout(() => {
     if (held.size || leases.size) return;

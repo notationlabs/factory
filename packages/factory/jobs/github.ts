@@ -74,7 +74,7 @@ export const githubWorkflows = (ports: Ports) => ({
       }
       if (poll === MAX_POLLS) throw new Error(`Timed out waiting for ${pending.join(", ")} on ${head}.`);
       yield* hub.step.delay(`wait:${poll}`, pollDelay(poll));
-      yield* gate(ports, hub, `gate:${poll}`);
+      yield* gate(hub, `gate:${poll}`);
     }
   }),
 

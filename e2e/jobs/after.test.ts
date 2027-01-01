@@ -58,7 +58,7 @@ test("a job that stops closes its pull request, and one that merged leaves no fi
   await stopJobs(1, "@alice");
   await outcome(1);
   await until(() => world.pulls[0].closed);
-  assert.equal(world.comments.get("job-1")!.text, "The job stopped. @alice stopped it. It closed #100. Reopen it to go on with the change by hand.");
+  assert.equal(world.comments.get("job-1")!.text, "Job **feature** stopped. @alice stopped it. It closed #100. Reopen it to go on with the change by hand.");
   await start(2);
   assert.match(await outcome(2), /It merged #101/);
   assert.equal(world.pulls[1].closed, undefined);
@@ -95,7 +95,7 @@ test("a pull request that someone pushed to stays open", async (t) => {
   await stopJobs(1, "@alice");
   await outcome(1);
   assert.equal(world.pulls[0].closed, undefined);
-  assert.equal(world.comments.get("job-1")!.text, "The job stopped. @alice stopped it.");
+  assert.equal(world.comments.get("job-1")!.text, "Job **feature** stopped. @alice stopped it.");
 });
 
 test("a stop during an update closes the pull request with its new commit", async (t) => {

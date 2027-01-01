@@ -24,8 +24,8 @@ const MAX_STEPS = 500;
 
 const recordOf = (step: StepRunner, job: string) => step.store(JobRecord, { id: job });
 
-/** Runs a wait that the job can't help, such as a pause. Its time doesn't count towards the job's time limit. */
-export async function* uncounted<T>(ports: Ports, { record }: HubStep, key: string, wait: () => AsyncGenerator<any, T>): AsyncGenerator<any, T> {
+/** Runs a wait that the job can't help, such as one for its account. Its time doesn't count towards the job's time limit. */
+export async function* uncounted<T>(ports: Ports, { record }: Pick<HubStep, "record">, key: string, wait: () => AsyncGenerator<any, T>): AsyncGenerator<any, T> {
   yield* record.update(`${key}:begin`, ({ waits }) => { if (!waits.open++) waits.since = ports.now(); });
   const end = () => record.update(`${key}:end`, ({ waits }) => { if (!--waits.open) waits.total += ports.now() - waits.since; });
   let result: T;
@@ -40,16 +40,15 @@ export async function* uncounted<T>(ports: Ports, { record }: HubStep, key: stri
 }
 
 /** Waits while the job is paused, so that the hub starts nothing for it. Throws if the job has ended. */
-export async function* gate(ports: Ports, hub: HubStep, key: string) {
-  const { step, repo, job } = hub;
+export async function* gate({ step, repo, job }: HubStep, key: string) {
   const queue = queueOf(step, repo);
   const stateOf = (state: QueueState) => !(job in state.jobs) ? "ended" : isPaused(state, job) ? "paused" : "open";
   let state: string = yield* queue.select(key, stateOf);
   if (state === "paused") {
-    state = yield* uncounted(ports, hub, `${key}:pause`, () => queue.when(`${key}:open`, (queue) => {
+    state = yield* queue.when(`${key}:open`, (queue) => {
       const state = stateOf(queue);
       return state !== "paused" && state;
-    }));
+    });
   }
   if (state === "ended") throw new Error("The job has ended.");
 }
@@ -70,7 +69,7 @@ export const hubStep = <const S extends v.GenericSchema, R>(ports: Ports, schema
     try {
       if (steps > MAX_STEPS) throw new Error("The job has ended.");
       const params = v.parse(schema, event.params);
-      yield* gate(ports, hub, "gate");
+      yield* gate(hub, "gate");
       outcome = { result: yield* run(hub, params) };
     } catch (error) {
       outcome = { error: (error as Error).message };
@@ -101,7 +100,7 @@ export async function* act<K extends JobResponse["kind"]>(ports: Ports, { step, 
       throw new RetryableError(String(error), { maxAttempts: 8, retryInterval: 15_000 });
     }
     if (response.kind === "blocked") throw new Error(response.reason);
-    if (!(kinds as string[]).includes(response.kind)) throw new Error(`The code host answered ${action.name || "an action"} with ${response.kind}.`);
+    if (!(kinds as string[]).includes(response.kind)) throw new Error(`The code host answered ${key} with ${response.kind}.`);
     return response as any;
   })) as JobResponse & { kind: K };
 }

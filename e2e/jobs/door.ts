@@ -65,6 +65,9 @@ export class JobHub extends RealHub {
 
 export class JobInstance extends RealJob {
   #ctx = (this as any).ctx;
+  install(modules: Record<string, string>) {
+    return withFault(this.#ctx, JSON.parse(this.#ctx.id.name)[0], "install", async () => super.install(modules));
+  }
   start(...args: Parameters<RealJob["start"]>) {
     // An object that its alarm started doesn't know its name.
     this.#ctx.storage.kv.put("test-repo", args[1].repo);

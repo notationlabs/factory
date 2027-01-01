@@ -29,6 +29,8 @@ export type Made = v.InferOutput<typeof Made>;
 
 /** The hub's record of a job. Its ID is the ID of the job's execution. A repo's workflow can't read or write it. */
 export const JobRecord = defineStore("factory.job", v.object({
+  /** The name that the outpost gave the job. */
+  name: v.string(),
   repo: v.string(),
   issue: v.object({ number: v.number(), title: v.string(), body: v.nullable(v.string()) }),
   agents: v.record(v.string(), v.object({ runtime: v.string() })),
@@ -48,7 +50,7 @@ export const JobRecord = defineStore("factory.job", v.object({
   /** How the repo's workflow ended, as its instance says, or why the hub ended the job before that. */
   end: v.optional(v.union([v.object({ error: v.string() }), v.object({ result: v.optional(v.string()) })])),
 }), {
-  initial: () => ({ repo: "", issue: { number: 0, title: "", body: null }, agents: {}, secrets: [], made: {}, steps: 0, at: 0, limitMs: 0, waits: { open: 0, since: 0, total: 0 } }),
+  initial: () => ({ name: "", repo: "", issue: { number: 0, title: "", body: null }, agents: {}, secrets: [], made: {}, steps: 0, at: 0, limitMs: 0, waits: { open: 0, since: 0, total: 0 } }),
 });
 export type JobState = v.InferOutput<typeof JobRecord.schema>;
 

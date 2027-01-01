@@ -7,6 +7,7 @@ import {
 } from "@notation/factory/jobs";
 import type { NewJob, PausedJob, PauseRequest } from "@notation/factory/router";
 import { sha256 } from "../lib/sha256.ts";
+import { COMPATIBILITY_DATE } from "./loader.ts";
 
 // Each delivery calls its dispatcher through this class. Durable finds it in the exports of the main module.
 export { DispatcherConnection } from "@notation/durable/cloudflare";
@@ -169,10 +170,10 @@ export class InstanceWorkflows extends WorkflowService({ router: instanceWorkflo
  * connection that Durable sends with the delivery. So no state of the repo's code reaches another delivery or job.
  */
 const inSandbox = toService<any>((env: JobsEnv, { ctx }) => env.LOADER.get(crypto.randomUUID(), () => ({
-  compatibilityDate: "2026-10-12",
+  compatibilityDate: COMPATIBILITY_DATE,
   compatibilityFlags: ["nodejs_compat"],
   mainModule: SANDBOX,
-  modules: Object.fromEntries(Object.entries((ctx as Context).storage.kv.get<Record<string, string>>("modules")!).map(([name, js]) => [name, { js }])),
+  modules: Object.fromEntries((ctx as Context).storage.kv.get<string[]>("modules")!.map((name) => [name, { js: (ctx as Context).storage.kv.get<string>(`module/${name}`)! }])),
   globalOutbound: null,
   limits: { cpuMs: CPU_MS, subRequests: 1_000 },
 })).getEntrypoint("Workflows"));
@@ -192,7 +193,10 @@ export class JobInstance extends JobBase {
 
   /** Saves the program of the repo's workflow. A job keeps the first one. */
   install(modules: Record<string, string>) {
-    if (!this.#installed()) this.ctx.storage.kv.put("modules", modules);
+    if (this.#installed()) return;
+    // A value can have 2 MB, which all modules together can exceed.
+    for (const [name, js] of Object.entries(modules)) this.ctx.storage.kv.put(`module/${name}`, js);
+    this.ctx.storage.kv.put("modules", Object.keys(modules));
   }
 
   // Durable makes its tables when something reads this, so a late call would bring the database back.

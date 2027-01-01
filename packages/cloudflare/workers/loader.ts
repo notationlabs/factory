@@ -1,7 +1,7 @@
 import type { DeployerContext, Program } from "@notation/factory/deployer";
 import type { WorkerLoader } from "./types.ts";
 
-const COMPATIBILITY_DATE = "2026-10-12";
+export const COMPATIBILITY_DATE = "2026-10-12";
 
 /** The module that the loader starts: it calls the program's main function with the request's JSON body, and answers with its result or its error. */
 const HOST = "factory-host.js";

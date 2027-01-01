@@ -184,3 +184,10 @@ test("an ID that could change a path starts nothing", async (t) => {
   }
   assert.equal((await memory.sdk.runtime.executions.list()).executions.length, 0);
 });
+
+test("a job whose start failed doesn't hold up the next label", async () => {
+  await hub.call("acme/api", "addFault", "acme/api install before");
+  await assert.rejects(hub.call("acme/api", "enqueueJob", event("broken", 3)));
+  assert.equal(await hub.call("acme/api", "enqueueJob", event("next", 3)), true);
+  await until(() => [...hub.world.comments.values()].some(({ issue, text }) => issue === 3 && /It merged/.test(text)), "the merge");
+});

@@ -109,8 +109,9 @@ export const pauseJobs = async (stores: Stores, repo: string, { paused, issue, j
     const last = draft.events[key];
     const cleared = draft.events[pauseKey(issue)];
     // GitHub's times are in seconds. If a pause and a resume have the same time, the pause wins, since it can be undone.
-    ignored = (delivery !== undefined && draft.seen.includes(id)) || (at !== undefined && (
-      (last && (at < last.at || (at === last.at && last.paused && !paused))) || (cleared && at < cleared.at) || false));
+    const isOld = at !== undefined && (
+      (last && (at < last.at || (at === last.at && last.paused && !paused))) || (cleared && at < cleared.at));
+    ignored = Boolean(isOld) || (delivery !== undefined && draft.seen.includes(id));
     if (ignored) return;
     if (delivery !== undefined) draft.seen = [...draft.seen, id].slice(-MAX_SEEN);
     if (at !== undefined) draft.events[key] = { at, paused };

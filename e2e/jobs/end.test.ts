@@ -36,7 +36,7 @@ test("a job whose workflow never ends loses its lock after 24 hours, and the nex
   await settle();
   assert.equal(await hub.ended(1), false);
   hub.wait(HOUR);
-  assert.equal(await hub.outcome(1), "The job stopped. It reached its time limit of 24 hours.");
+  assert.equal(await hub.outcome(1), "Job **feature** stopped. It reached its time limit of 24 hours.");
   assert.match(await hub.outcome(2), /It merged/);
 });
 
@@ -132,7 +132,7 @@ test("a stop ends the job at once, and its agent is refused at its next signal",
   const { id } = world.runs.find(({ edit, issue }) => edit && issue.number === 1)!;
   assert.equal(await world.signal(id, { kind: "heartbeat" }), true);
   assert.deepEqual(await hub.stopJobs(1, "@alice"), ["job-1"]);
-  assert.equal(await hub.outcome(1), "The job stopped. @alice stopped it.");
+  assert.equal(await hub.outcome(1), "Job **feature** stopped. @alice stopped it.");
   assert.equal(await world.signal(id, { kind: "heartbeat" }), false);
   release();
   assert.match(await hub.outcome(2), /It merged/);

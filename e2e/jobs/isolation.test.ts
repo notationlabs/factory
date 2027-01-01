@@ -12,7 +12,7 @@ after(() => hub.stop());
 /** Gives the shared hub a new world, so that the tests don't see each other's repo. */
 let last = 0;
 const next = () => ++last;
-const json = (outcome: string) => JSON.parse(outcome.replace("The job finished. ", ""));
+const json = (outcome: string) => JSON.parse(outcome.replace("Job **feature** finished. ", ""));
 
 test("a repo's workflow runs in an isolate that has no credential, no network and no state of an earlier delivery", async (t) => {
   const issue = next();
@@ -93,7 +93,7 @@ test("a workflow can't reach another job's instance, or use what the other job m
 test("the hub deletes the instance of a job that ends, also while its workflow still runs", async () => {
   const issue = next();
   await hub.start(issue, "repos/leave.ts");
-  assert.equal(await hub.outcome(issue), "The job finished. It ended early.");
+  assert.equal(await hub.outcome(issue), "Job **feature** finished. It ended early.");
   await hub.removed(issue);
   // The workflow would comment a second after it left.
   await new Promise((resolve) => setTimeout(resolve, 2500));
@@ -115,11 +115,11 @@ test("a stop or the time limit ends a job whose workflow never ends, and frees i
   await hub.start(late, "repos/stuck.ts", repo, null, 3_000);
   await until(async () => (await locks(late))?.length === 2, "the line");
   assert.deepEqual(await hub.call(repo, "stop", repo, { issue: stuck, by: "@alice" }), [`job-${stuck}`]);
-  assert.equal(await hub.outcome(stuck), "The job stopped. @alice stopped it.");
+  assert.equal(await hub.outcome(stuck), "Job **feature** stopped. @alice stopped it.");
   await hub.removed(stuck, repo);
   await until(async () => (await locks(late))?.[0].granted, "the next job's turn");
   await hub.start(next1, "workflow.ts", repo);
-  assert.match(await hub.outcome(late), /^The job stopped. It reached its time limit/);
+  assert.match(await hub.outcome(late), /^Job \*\*feature\*\* stopped. It reached its time limit/);
   assert.match(await hub.outcome(next1), /It merged/);
   await Promise.all([late, next1].map((issue) => hub.removed(issue, repo)));
 });

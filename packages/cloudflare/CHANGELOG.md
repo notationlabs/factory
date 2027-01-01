@@ -1,5 +1,20 @@
 # @notation/factory-cloudflare
 
+## 0.25.0
+
+### Minor Changes
+
+- 5c5f8a8: A job can run its workflow on `@notation/durable`: pass it as `durable` instead of `run`. Its steps come from `@notation/factory/steps` and `@notation/factory-github/steps`. They can run at the same time with `step.all`, and a job can update its pull request without an agent when the default branch has moved. `stop` takes the events that end a job. Jobs with `run` work as before. Deploy the hub before you use `durable` in an outpost.
+
+### Patch Changes
+
+- 5c5f8a8: - The container of a job's step stops when its run has ended. Before, it kept its place under `maxInstances` until it fell asleep.
+  - A run waits for a free container after Cloudflare's other message for this limit too: "Maximum number of running container instances exceeded".
+  - Outposts get a new `sleepAfter`, `maxInstances`, `regions` and `authorizedKeys` with the deploy of the hub. Before, the deploy could still use the old values.
+- Updated dependencies [5c5f8a8]
+- Updated dependencies [5c5f8a8]
+  - @notation/factory@0.25.0
+
 ## 0.24.0
 
 ### Minor Changes

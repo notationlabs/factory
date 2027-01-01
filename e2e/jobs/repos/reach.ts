@@ -10,7 +10,7 @@ type Target = { repo: string; job: string; instance: string; lease: { executionI
  */
 export default workflow<any, any>(async function* (step, event) {
   const target: Target = JSON.parse(event.params.issue.body);
-  const pull = yield* github.base(step, "main");
+  const pull = yield* step.call("main", github.base());
   const tried = yield* step.run("reach", async () => {
     const results: Record<string, string> = {};
     const { lease } = target;
@@ -38,7 +38,7 @@ export default workflow<any, any>(async function* (step, event) {
   });
   yield* step.delay("wait", 500);
   try {
-    yield* github.merge(step, "merge", { ...pull, id: target.pull } as never, [{ id: target.review } as never]);
+    yield* step.call("merge", github.merge({ ...pull, id: target.pull } as never, [{ id: target.review } as never]));
     return JSON.stringify({ tried, merge: "merged" });
   } catch (error) {
     return JSON.stringify({ tried, merge: (error as Error).message });

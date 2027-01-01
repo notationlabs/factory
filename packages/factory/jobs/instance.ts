@@ -36,9 +36,10 @@ export const deliver = async (call: () => Promise<void>) => {
   }
 };
 
-const messageOf = (error: unknown) => {
-  const { cause, message } = error as Error;
-  return cause instanceof Error ? cause.message : message;
+/** The message of the error that a step or the workflow threw, without what `step.call` puts around it. */
+const messageOf = (error: unknown): string => {
+  const { cause, message, name } = error as Error;
+  return name === "WorkflowJoinError" && cause instanceof Error ? messageOf(cause) : message;
 };
 
 /**

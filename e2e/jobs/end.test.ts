@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { workflow } from "@notation/durable";
 import { JobRecord, RepoQueue } from "@notation/factory/jobs";
-import { callHub, lock } from "@notation/factory/steps";
+import { hubCall, lock } from "@notation/factory/steps";
 import * as github from "@notation/factory-github/steps";
 import shipIssue from "./workflow.ts";
 import { memoryHub, REPO, until } from "./memory-hub.ts";
@@ -161,7 +161,7 @@ const holding = (name: string) => workflow<any, any>(async function* (step) {
 
 test("the time of a job counts once it has any lock, also if it asked for several at the same time", async (t) => {
   const greedy = workflow<any, string>(async function* (step) {
-    yield* step.all("locks", ["a", "b"].map((name) => callHub(step, name, "factory.lock", { name, limit: 1 })));
+    yield* step.all("locks", ["a", "b"].map((name) => step.call(name, hubCall("factory.lock", { name, limit: 1 }))));
     return "It has both.";
   });
   const hub = hubFor(t, { "job-1": holding("a"), "job-2": holding("b"), "job-3": greedy });
@@ -189,7 +189,7 @@ test("a workflow that gives up a lock before it has it can't stop its clock", as
 
 test("a job that asks for more than 500 steps stops", async (t) => {
   const endless = workflow<any, any>(async function* (step) {
-    for (let n = 0; ; n++) yield* github.base(step, `base:${n}`);
+    for (let n = 0; ; n++) yield* step.call(`base:${n}`, github.base());
   });
   const hub = hubFor(t, { "job-1": endless });
   // The count starts high, so that the test is quick.

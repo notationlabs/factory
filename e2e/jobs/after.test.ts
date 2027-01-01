@@ -17,14 +17,14 @@ const hubFor = (t: TestContext, repoWorkflow: any = shipIssue) => {
 
 /** Builds a change, and creates an issue in `repo` with the builder's notes. */
 const noting = (repo: string) => workflow<any, string>(async function* (step) {
-  const main = yield* github.base(step, "main");
-  const change = yield* edit(step, "edit", { id: "builder" }, { at: main, notes: "What the docs don't say" });
-  const pull = yield* github.publish(step, "publish", change);
+  const main = yield* step.call("main", github.base());
+  const change = yield* step.call("edit", edit({ id: "builder" }, { at: main, notes: "What the docs don't say" }));
+  const pull = yield* step.call("publish", github.publish(change));
   try {
-    const { url } = yield* github.createIssue(step, "issue", { repo, title: "Missing facts", body: change.notes!, pull });
+    const { url } = yield* step.call("issue", github.createIssue({ repo, title: "Missing facts", body: change.notes!, pull }));
     return `It created ${url}.`;
   } catch (error) {
-    return `It created no issue. ${(error as Error).message}`;
+    return `It created no issue. ${((error as Error).cause as Error).message}`;
   }
 });
 
@@ -42,7 +42,7 @@ test("a job creates an issue in another repo with an agent's notes, and the hub 
 
 test("an agent's notes don't reach a workflow that didn't ask for them", async (t) => {
   const { world, start, outcome } = hubFor(t, workflow<any, string>(async function* (step) {
-    return JSON.stringify(yield* edit(step, "edit", { id: "builder" }, { at: yield* github.base(step, "main") }));
+    return JSON.stringify(yield* step.call("edit", edit({ id: "builder" }, { at: yield* step.call("main", github.base()) })));
   }));
   world.work = (run) => ({ ...approve(run), notes: "A note." });
   await start(1);
@@ -137,9 +137,9 @@ test("a job that can't post its outcome still cleans up", async (t) => {
 test("a job that stops after several versions of its pull request closes the last one", async (t) => {
   // The IDs of the versions are random, so a wrong order would show in some of the jobs.
   const hub = hubFor(t, workflow<any, any>(async function* (step) {
-    const main = yield* github.base(step, "main");
-    let pull = yield* github.publish(step, "publish", yield* edit(step, "edit", { id: "builder" }, { at: main }));
-    for (const n of [1, 2, 3]) pull = yield* github.publish(step, `publish:${n}`, yield* edit(step, `edit:${n}`, { id: "builder" }, { at: pull }));
+    const main = yield* step.call("main", github.base());
+    let pull = yield* step.call("publish", github.publish(yield* step.call("edit", edit({ id: "builder" }, { at: main }))));
+    for (const n of [1, 2, 3]) pull = yield* step.call(`publish:${n}`, github.publish(yield* step.call(`edit:${n}`, edit({ id: "builder" }, { at: pull }))));
     throw new Error("It failed.");
   }));
   const issues = [1, 2, 3, 4, 5, 6];

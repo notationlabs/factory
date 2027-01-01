@@ -17,10 +17,11 @@ const worker = {
   /** The ID of a `base` or a `pull` of this job. */
   at: v.string(),
   secrets: v.optional(v.array(v.string()), []),
+  container: v.optional(v.string()),
 };
 const agentParams = { ...worker, agent: v.string(), context: v.optional(v.record(v.string(), v.any())), notes: v.optional(v.string()) };
 
-type Work = Pick<RunRequest, "name" | "secrets" | "command" | "env" | "agent" | "edit" | "verdicts" | "context" | "notes" | "base" | "candidate">;
+type Work = Pick<RunRequest, "name" | "secrets" | "container" | "command" | "env" | "agent" | "edit" | "verdicts" | "context" | "notes" | "base" | "candidate">;
 
 /** Finds the commit that a step works on. */
 const target = (made: JobState["made"], at: string) => {
@@ -121,13 +122,13 @@ const checkReport = ({ name, base, candidate }: Work, report: Report) => {
 /** The parts of the core package that run in the hub and that a repo's workflow can start. */
 export const factoryWorkflows = (ports: Ports) => ({
   "factory.edit": hubStep(ports, v.object({ ...agentParams, base: v.optional(v.string()) }), async function* (hub, params) {
-    const { name, secrets, agent, context, notes } = params;
+    const { name, secrets, container, agent, context, notes } = params;
     const { base, candidate, branch, known } = yield* hub.record.select("at", ({ made }) => {
       const at = target(made, params.at);
       return { ...at, known: at.base.branch, base: params.base === undefined ? at.base : find(made, params.base, "base").base };
     });
     if (base.branch !== known) throw new Error("The default branch changed.");
-    const work = { name, secrets, agent, context, notes, base, candidate, edit: true };
+    const work = { name, secrets, container, agent, context, notes, base, candidate, edit: true };
     const { run, report } = yield* attempt(ports, hub, work);
     checkReport(work, report);
     const { verdict, summary = "", files } = report;
@@ -138,9 +139,9 @@ export const factoryWorkflows = (ports: Ports) => ({
   }),
 
   "factory.review": hubStep(ports, v.object({ ...agentParams, verdicts: v.array(v.string()) }), async function* (hub, params) {
-    const { name, secrets, agent, context, notes, verdicts } = params;
+    const { name, secrets, container, agent, context, notes, verdicts } = params;
     const { base, candidate } = yield* hub.record.select("at", ({ made }) => target(made, params.at));
-    const work = { name, secrets, agent, context, notes, verdicts, base, candidate };
+    const work = { name, secrets, container, agent, context, notes, verdicts, base, candidate };
     const { report } = yield* attempt(ports, hub, work);
     const commit = checkReport(work, report);
     const { verdict, summary = "" } = report;
@@ -150,9 +151,9 @@ export const factoryWorkflows = (ports: Ports) => ({
   }),
 
   "factory.run": hubStep(ports, v.object({ ...worker, command: v.string(), env: v.optional(v.record(v.string(), v.string())) }), async function* (hub, params) {
-    const { name, secrets, command, env } = params;
+    const { name, secrets, container, command, env } = params;
     const { base, candidate } = yield* hub.record.select("at", ({ made }) => target(made, params.at));
-    const work = { name, secrets, command, env, base, candidate };
+    const work = { name, secrets, container, command, env, base, candidate };
     const { report } = yield* attempt(ports, hub, work);
     const commit = checkReport(work, report);
     if (!report.command) throw new Error(`${name} returned an invalid result for ${commit}.`);

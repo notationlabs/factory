@@ -15,6 +15,8 @@ export type RunRequest = {
   base: { branch: string; sha: string };
   candidate?: { head: string; pull: number; base: string };
   secrets: string[];
+  /** The ID of the container that the step named. Without it, the run uses the job's container. */
+  container?: string;
   command?: string;
   /** Environment variables for the command. */
   env?: Record<string, string>;
@@ -39,8 +41,9 @@ export type Ports = {
    */
   act(repo: string, action: JobAction, settings?: unknown): Promise<JobResponse>;
   /**
-   * Starts a runner in a new container, if the hub and the outpost's current config still allow it. A second runner with the same ID can't claim the run. If this throws, the job
-   * tries again for 45 minutes, in which an image can finish building. A `Refusal` fails the step at once.
+   * Starts a runner in a new container, if the hub and the outpost's current config still allow it. A second runner with
+   * the same ID can't claim the run. If this throws, the job tries again for 45 minutes, in which an image can finish
+   * building. A `Refusal` fails the step at once.
    */
   dispatch(run: RunRequest): Promise<void>;
   /** The files of a change. They can be larger than a row of the engine's database, so they don't go through steps. */

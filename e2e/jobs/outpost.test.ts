@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { after, test } from "node:test";
 import { evaluateOutpost, jobSnapshot, type Program } from "../../packages/factory/deployer/index.ts";
 import { issueTarget, type JobSettings, type JobSignal, type NewJob, type RouterStore, type Run as ContainerRun, runSignal, startRun } from "@notation/factory/router";
+import { jobConfig } from "../../packages/factory/router/jobs.ts";
 import { Worker } from "node:worker_threads";
 import { Refusal } from "@notation/factory/jobs";
 import { memoryHub, until } from "./memory-hub.ts";
@@ -23,6 +24,7 @@ const issues = github.Connection.get("gh").channel({ id: "issues" });
 const from = github.user(1);
 new claude.Agent("builder", { model: "claude-opus-5-6" });
 new claude.Agent("reviewer", { model: "claude-opus-5-6" });
+new Container("browser", { files: { "/etc/browser.json": "{}" }, runTimeout: "5m" });
 new Job("feature", {
   event: issues.issue({ labels: ["feature"], from }),
   issueRepos: ["acme/docs", "acme/secret"],
@@ -44,7 +46,7 @@ const { program, outpost } = await jobSnapshot("Acme/API", context, "feature");
 
 const event = (delivery: string, issue: number): NewJob => ({
   delivery, action: "labeled", connection: "github/gh", origin: "https://hub.example", repo: "Acme/API", name: "feature",
-  issue: { number: issue, title: `Issue ${issue}`, body: "Do it." }, agents: outpost.agents, secrets: [], container: { id: "dev" }, durable: true, program,
+  issue: { number: issue, title: `Issue ${issue}`, body: "Do it." }, ...jobConfig(outpost.jobs!.feature, outpost), program,
 });
 
 const hub = await workerHub();
@@ -65,6 +67,7 @@ test("a label runs the workflow from the repo's own files, and two events for on
   const { settings } = world.runs[0] as { settings: { name: string; agents: Record<string, { runtime: string }> } };
   assert.equal(settings.name, "feature");
   assert.equal(settings.agents.builder.runtime, "claude");
+  assert.ok((settings as unknown as JobSettings).containers!.browser.runTimeoutMs, "a later step can ask for this container");
   for (const { id } of world.runs) assert.match(id, /^[\w-]+$/, "a container can use the ID in a path");
   // GitHub can send both events again.
   for (const delivery of ["opened-1", "labeled-1"]) await hub.call("acme/api", "enqueueJob", event(delivery, 1));
@@ -108,6 +111,27 @@ test("a run starts only while the hub and the outpost still allow it, and its im
   await refused(/no longer grants TOKEN to live/, {}, { ...request, secrets: ["TOKEN"] });
   await refused(/The build for dev failed/, { deployer: { run: async () => "building" }, deploys: { build: async () => ({ state: "failure" }) } });
   assert.equal(sent.length, 0);
+});
+
+test("a run uses the container that its step named, with the settings from when the job was queued", async () => {
+  const sent: ContainerRun[] = [];
+  const settings = { connection: "github/gh", origin: "https://hub.example", name: "feature", ...jobConfig(outpost.jobs!.feature, outpost) };
+  const request = {
+    id: "run_0", repo: "Acme/API", issue: { number: 1, title: "Issue 1", body: null }, secrets: [], name: "live", base: { branch: "main", sha: "b" }, settings,
+  };
+  const store = storeFor("queued", sent);
+  await startRun({ ...request, command: "npm test", container: "browser" }, store);
+  await startRun({ ...request, command: "npm test" }, store);
+  await startRun({ ...request, command: "npm test", container: "dev" }, store);
+  assert.deepEqual(sent.map(({ container, refresh }) => [container, refresh!.ticket.container]), [["browser", "browser"], ["dev", "dev"], ["dev", "dev"]]);
+  assert.deepEqual([sent[0].files, sent[0].timeoutMs, sent[0].runtimes], [{ "/etc/browser.json": "{}" }, 300_000, []]);
+  const refused = (message: RegExp, changes: object, hub = store) =>
+    assert.rejects(startRun({ ...request, ...changes }, hub), (error: Error) => error instanceof Refusal && message.test(error.message));
+  for (const container of ["nowhere", "toString"]) await refused(new RegExp(`had no container ${container}`), { command: "npm test", container });
+  await refused(/browser doesn't list the runtime claude, which live needs/, { agent: "builder", container: "browser" });
+  const { browser: _, ...containers } = outpost.containers;
+  await refused(/has no container browser/, { command: "npm test", container: "browser" }, { ...store, outpost: async () => ({ ...outpost, containers }) } as RouterStore);
+  assert.equal(sent.length, 3);
 });
 
 test("a run that failed without a result is lost, and its reason is kept", () => {

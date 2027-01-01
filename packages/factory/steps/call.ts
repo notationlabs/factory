@@ -1,15 +1,8 @@
-import { type StepRunner, WorkflowJoinError } from "@notation/durable";
+import type { WorkflowCall } from "@notation/durable";
 import type { PublicWorkflows } from "../jobs/index.ts";
 
 /**
- * Has the hub run one of its workflows, and waits for the result. The repo's code has no credentials, so this is its
- * only way to do something. An error of the hub's workflow is thrown as it is, so a workflow can catch it.
+ * Describes a step that the hub runs. The workflow's code has no credentials, so passing this to `step.call` is its only
+ * way to do something.
  */
-export async function* callHub<T>(step: StepRunner, key: string, workflowId: keyof PublicWorkflows, params: Record<string, unknown>) {
-  try {
-    return (yield* step.call(key, { workflowId, params } as never)) as T;
-  } catch (error) {
-    if (error instanceof WorkflowJoinError && error.code === "JOINED_EXECUTION_FAILED" && error.cause) throw error.cause;
-    throw error;
-  }
-}
+export const hubCall = <Result>(workflowId: keyof PublicWorkflows, params: Record<string, unknown>): WorkflowCall<Result> => ({ workflowId, params });

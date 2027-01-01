@@ -43,7 +43,7 @@ Tests use `node:test` and sit next to the code they test, as `*.test.ts`.
 
 ## Release a new version
 
-Release only when the user asks for it. GitHub Actions publishes the packages to npm, so you don't need an npm login. You need push access and a signed-in `gh`.
+GitHub Actions tests the release and publishes the packages to npm. You need push access and a signed-in `gh`, but not an npm login.
 
 1. Start from an up-to-date `main` with no uncommitted changes.
 2. Check that `.changeset/` has a file for each change that users will notice. Write a missing one by hand, because `pok changeset` needs a terminal:
@@ -59,11 +59,10 @@ Release only when the user asks for it. GitHub Actions publishes the packages to
    All of the packages share a version.
 
    Commit and push what you add.
-3. Run the [checks](#checks), because no workflow tests `main`.
-4. Run `pnpm exec pok version`. It sets the new versions, writes the changelogs, and pushes the commit and its tags to `main`.
-5. Run `pnpm exec pok publish --yes`. It moves the `release` branch to that commit, and waits while GitHub publishes every version that npm doesn't have.
+3. Run `pnpm exec pok version`. It sets the new versions, writes the changelogs, and pushes the commit and its tags to `main`.
+4. Run `pnpm exec pok publish --yes`. It moves the `release` branch to that commit, and waits while GitHub runs the tests and publishes every version that npm doesn't have. If the tests fail, GitHub publishes nothing.
 
-If the publish fails, fix the cause and run step 5 again. It skips the versions that npm already has. Don't push to `release` yourself, because every push to it publishes.
+If the publish fails, fix the cause and run step 4 again. It skips the versions that npm already has.
 
 npm can't trust GitHub to publish a package that doesn't exist yet. For a new package, ask the user to run `pnpm exec pok publish --local` once, and then `pnpm exec pok trust --only <name>`. Both need their npm login.
 

@@ -9,8 +9,23 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Nothing is published if the tests fail.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: notationlabs/actions/setup@e307d8ec093e03c9dea645bac5a0ff01105b18ec
+        with:
+          install: pnpm install --frozen-lockfile --filter '!@notation/factory-docs-site'
+      - run: pnpm typecheck
+      - run: pnpm test
+
   publish:
-    uses: notationlabs/actions/.github/workflows/publish.yml@1f0dfdc5148db46d5256c69875437ad402fdef15
+    needs: test
+    uses: notationlabs/actions/.github/workflows/publish.yml@e307d8ec093e03c9dea645bac5a0ff01105b18ec
     permissions:
       contents: read
       id-token: write

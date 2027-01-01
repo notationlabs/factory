@@ -7,7 +7,7 @@ import { jobSecrets } from "./saved-jobs.ts";
 import { REPLY_TTL_MS, type Run, signTicket, signTokenTicket } from "./run.ts";
 
 /** What the hub keeps about a job with a durable workflow, to start its runners. */
-export type JobSettings = Pick<JobRequest, "connection" | "origin" | "name" | "agents" | "container">;
+export type JobSettings = Pick<JobRequest, "connection" | "origin" | "name" | "agents" | "container" | "containers">;
 
 // Allow an hour of clock skew on a weekly limit. A bad date would otherwise block every repo on the hub.
 const MAX_USAGE_WAIT_MS = (7 * 24 + 1) * 60 * 60_000;
@@ -23,15 +23,23 @@ export const currentJob = async (repo: string, { connection, name }: JobSettings
   return { outpost, entry };
 };
 
+/** The container that a run uses, with the settings from when the job was queued. */
+const containerOf = ({ container, containers = {} }: JobSettings, id = container.id): JobSettings["container"] => {
+  if (id === container.id) return container;
+  if (!Object.hasOwn(containers, id)) throw new Refusal(`The outpost had no container ${id} when the job was queued.`);
+  return { ...containers[id], id };
+};
+
 /** Hands an agent or a command of a job to its container. Throws if the container can't take it yet. */
 export const startRun = async (request: RunRequest, store: RouterStore) => {
   const { id, repo, issue, name, base, candidate, secrets, command, env, edit, verdicts, context, notes, resume } = request;
-  const { connection, origin, name: job, agents, container } = request.settings as JobSettings;
+  const { connection, origin, name: job, agents } = request.settings as JobSettings;
   if (!store.deployer) throw new Error("The hub has no deployer.");
   const { outpost, entry } = await currentJob(repo, request.settings as JobSettings, store);
   const granted = jobSecrets(entry);
   const revoked = secrets.filter((secret) => !granted.includes(secret));
   if (revoked.length) throw new Refusal(`The job no longer grants ${revoked.join(", ")} to ${name}.`);
+  const container = containerOf(request.settings as JobSettings, request.container);
   const runtimes = outpost.containers[container.id]?.runtimes;
   if (!runtimes) throw new Refusal(`The outpost has no container ${container.id}.`);
   const agent = request.agent !== undefined && Object.hasOwn(agents, request.agent) ? agents[request.agent] : undefined;

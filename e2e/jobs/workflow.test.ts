@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
+import { workflow } from "@notation/durable";
+import { edit, review, run } from "@notation/factory/steps";
+import * as github from "@notation/factory-github/steps";
 import shipIssue from "./workflow.ts";
 import { memoryHub, until } from "./memory-hub.ts";
 import { approve, fileOf } from "./world.ts";
@@ -119,4 +122,21 @@ test("an agent that is blocked stops the job with its reason", async (t) => {
   world.work = (run) => run.edit ? { verdict: "blocked", summary: "No permission." } : approve(run);
   await start(1);
   assert.match(await outcome(1), /Job \*\*feature\*\* stopped\. builder was blocked\. No permission\./);
+});
+
+test("each step asks for its own container, and the others use the job's", async (t) => {
+  const hub = memoryHub(workflow<any, string>(async function* (step) {
+    const main = yield* github.base(step, "main");
+    const pull = yield* github.publish(step, "publish", yield* edit(step, "edit", { id: "builder" }, { at: main, container: { id: "large" } }));
+    yield* step.all("verify", [
+      review(step, "review", { id: "reviewer" }, { at: pull, container: { id: "small" } }),
+      run(step, "live", "npm test", { at: pull, container: { id: "browser" } }),
+      run(step, "lint", "npm run lint", { at: pull }),
+    ]);
+    return "It ran.";
+  }));
+  t.after(() => hub.stop());
+  await hub.start(1);
+  assert.match(await hub.outcome(1), /It ran/);
+  assert.deepEqual(Object.fromEntries(hub.world.runs.map(({ name, container }) => [name, container])), { builder: "large", reviewer: "small", live: "browser", lint: undefined });
 });

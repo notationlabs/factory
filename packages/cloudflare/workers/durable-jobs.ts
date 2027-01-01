@@ -107,13 +107,13 @@ export class JobHub extends HubBase {
   }
 
   /** Starts the job that an event asked for. The same event can arrive again, so the job's ID comes from the event's. */
-  async enqueueJob({ action, delivery, repo, issue, name, agents, secrets, container, connection, origin, program }: NewJob) {
+  async enqueueJob({ action, delivery, repo, issue, name, agents, secrets, container, containers, connection, origin, program }: NewJob) {
     const id = `${name}-${issue.number}-${(await sha256(delivery)).slice(0, 12)}`;
     const { [program.main]: main, ...modules } = program.modules;
     const params: JobParams = {
       name, repo, issue: { number: issue.number, title: issue.title, body: issue.body ?? null }, secrets,
       agents: Object.fromEntries(Object.entries(agents).map(([agent, { runtime }]) => [agent, { runtime }])),
-      settings: { connection, origin, name, agents, container },
+      settings: { connection, origin, name, agents, container, containers },
     };
     return await this.enqueueFor(action, id, params, { ...modules, [SANDBOX]: main! }) !== undefined;
   }

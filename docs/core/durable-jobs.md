@@ -73,6 +73,16 @@ These come from `@notation/factory-github/steps`:
 
 A workflow can also use Durable's own steps, such as `step.delay`.
 
+### Choose a container for a step
+
+`edit`, `review` and `run` start in the job's `container`, unless they name another container of the outpost. Name it by its ID, as you do with an agent:
+
+```ts
+run(step, "tests", "npm run test:live", { at: pull, container: { id: "browser" } })
+```
+
+An agent needs a container with its runtime. The deploy of the outpost can't check this, because it doesn't run the workflow. If the container doesn't exist or doesn't have the runtime, the step throws before an instance starts. Otherwise, the [rules for containers of steps](./jobs.md#steps-choose-a-container-for-a-step) are the same.
+
 ## Stop a job
 
 `stop` takes the events that end a job. In the example, someone adds the label `stop` to the issue. It works whatever the workflow is doing:
@@ -91,7 +101,6 @@ The hub doesn't run the workflow's code itself. Each job has its own Durable Obj
 
 ## What is missing
 
-- All steps run in the job's `container`. They can't name [another one](./jobs.md#steps-choose-a-container-for-a-step).
 - There is no [included workflow](./jobs.md#use-the-included-workflow).
 - A paused job always continues with the config that it started with.
 - `factory jobs pause` doesn't list the agents and commands that are still running.

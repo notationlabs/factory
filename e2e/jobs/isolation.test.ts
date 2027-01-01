@@ -126,13 +126,18 @@ test("a stop or the time limit ends a job whose workflow never ends, and frees i
 
 test("ten jobs of the real workflow build, test and merge in workerd", async (t) => {
   const { world } = hub;
-  world.work = approve;
-  world.duration = (run) => run.edit ? 200 : 4_000;
+  // The reviews end once five of them run at the same time, so the limit on builds can't also be one on reviews.
+  world.work = async (run) => {
+    while (run.verdicts && world.peak("review") <= 4) await new Promise((done) => setTimeout(done, 20));
+    return approve(run);
+  };
+  world.duration = (run) => run.edit ? 200 : 5;
   world.moments.length = 0;
   const issues = Array.from({ length: 10 }, next);
   const started = Date.now();
   await Promise.all(issues.map((issue) => hub.start(issue)));
   for (const issue of issues) assert.match(await hub.outcome(issue), /It merged/);
+  world.work = approve;
   world.duration = () => 5;
   t.diagnostic(`${Date.now() - started} ms; peaks: build ${world.peak("build")}, live ${world.peak("live")}, review ${world.peak("review")}`);
   assert.equal(world.peak("build"), 4);

@@ -1,4 +1,6 @@
 import type { OutpostConfig } from "@notation/factory/router";
+import { contextFiles } from "../lib/build-context.ts";
+import { sha256 } from "../lib/sha256.ts";
 import { CONTAINER_CLASS, SERVICE_GATEWAY } from "./outpost-api.ts";
 import type { AuthorizedKey, OutpostSettings } from "./outpost-settings.ts";
 
@@ -110,6 +112,8 @@ export const instanceType = (container: OutpostConfig["containers"][string]) => 
  * - A container with an `image` builds with `.factory/` as its context, and
  *   the setups as `.factory/factory-runtimes/<id>.sh`. A runtime with no
  *   setup is the image's to install.
+ *
+ * `reads` is the paths in `.factory/` that the Dockerfile can copy.
  */
 export const imageSource = (
   container: OutpostConfig["containers"][string],
@@ -142,8 +146,32 @@ export const imageSource = (
   const installed = setups.filter(({ setup }) => setup);
   for (const { id, setup } of installed) source[`${dir}factory-runtimes/${id}.sh`] = setup!;
   source.Dockerfile = `${dockerfile.trimEnd()}${factoryLayers(installed.length)}ENV FACTORY_IMAGE_RUNTIMES=${encodeURIComponent(JSON.stringify(container.runtimes))}\n`;
-  return { source, image: "./Dockerfile", context };
+  return { source, image: "./Dockerfile", context, reads: contextFiles(dockerfile, Object.keys(files)) };
 };
+
+/**
+ * The hash of a container's source, which is built again when the hash
+ * changes. The source has all of `.factory/`, but a build takes many minutes,
+ * so the hash leaves out the files in `.factory/` that aren't in `reads`.
+ */
+export const sourceHash = (source: Record<string, string>, executables: string[], factoryFiles: string[], reads: string[]) => {
+  const unread = new Set(factoryFiles.map((path) => `.factory/${path}`));
+  for (const path of reads) unread.delete(`.factory/${path}`);
+  const entries = Object.entries(source)
+    .filter(([path]) => !unread.has(path))
+    .sort(([a], [b]) => a.localeCompare(b));
+  return sha256(JSON.stringify([entries, executables.filter((path) => !unread.has(path))]));
+};
+
+/**
+ * How long an instance is safe from a rollout after it starts, in seconds.
+ * Cloudflare otherwise replaces a busy instance as soon as it has a new
+ * image. This covers the longest `runTimeout`, which is 12 hours, and an hour
+ * for the work around the agent. It isn't the container's own `runTimeout`,
+ * because a change of that would then build the image again. Idle instances
+ * don't delay a rollout for this long, because they sleep first.
+ */
+const ROLLOUT_GRACE_S = 13 * 60 * 60;
 
 /**
  * The `wrangler.json` of the outpost Worker `worker`, which runs the
@@ -179,6 +207,7 @@ export const wranglerConfig = (
         image_build_context: image.context,
         max_instances: settings.maxInstances,
         instance_type: instanceType(container),
+        rollout_active_grace_period: ROLLOUT_GRACE_S,
         ...(settings.regions && { constraints: { regions: settings.regions } }),
         ...sshConfig(settings.authorizedKeys),
       },

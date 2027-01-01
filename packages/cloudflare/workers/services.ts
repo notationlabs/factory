@@ -26,15 +26,15 @@ export const fromSender = (request: Request, repo: string, container: string, co
  * took the run or the connection. Records from before version 0.24 have no
  * `agent`.
  */
-export type RunConversations = Record<string, { conversation: string; agent?: string; at: number }>;
+export type RunConversations = Record<string, { conversation: string; agent?: string; at: number; timeoutMs?: number }>;
 
 /** How long an instance remembers a run's conversation, on top of its container's time limit for a run. */
 const RUN_CONVERSATION_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** `runs` with a new run, and without the old ones. */
 export const noteRun = (runs: RunConversations, run: { id: string; conversation: { id: string }; agent: { id: string }; timeoutMs?: number }, now = Date.now()): RunConversations => ({
-  ...Object.fromEntries(Object.entries(runs).filter(([, { at }]) => now - at < RUN_CONVERSATION_MS + (run.timeoutMs ?? 0))),
-  [run.id]: { conversation: run.conversation.id, agent: run.agent.id, at: now },
+  ...Object.fromEntries(Object.entries(runs).filter(([, { at, timeoutMs = 0 }]) => now - at < RUN_CONVERSATION_MS + timeoutMs)),
+  [run.id]: { conversation: run.conversation.id, agent: run.agent.id, at: now, ...(run.timeoutMs && { timeoutMs: run.timeoutMs }) },
 });
 
 /**

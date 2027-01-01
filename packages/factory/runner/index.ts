@@ -219,7 +219,8 @@ const tail = (text: string) => (text.length > MAX_OUTPUT_BYTES ? text.slice(-MAX
  * command, as it does once `timeout` passes, or once `idleTimeout` passes
  * without any output. The command runs in its own process group, so stopping
  * it sends SIGTERM to every process it started, such as an agent's `tsc`,
- * and SIGKILL `STOP_GRACE_MS` later.
+ * and SIGKILL `STOP_GRACE_MS` later. Then it no longer waits for the output
+ * to close.
  */
 const exec = (
   command: string,
@@ -288,7 +289,12 @@ const exec = (
     const stop = () => {
       if (killer) return;
       signalGroup("SIGTERM");
-      killer = setTimeout(() => signalGroup("SIGKILL"), STOP_GRACE_MS);
+      killer = setTimeout(() => {
+        signalGroup("SIGKILL");
+        // A process that left the group, such as a daemon, can keep the output open.
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, STOP_GRACE_MS);
     };
     let timedOut: Result["timedOut"];
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1259,7 +1265,8 @@ const runAgent = async (
     sessionId,
     compact,
     env,
-  }: { cwd: string; configDir: string; instructions?: string; prompt: string; sessionId?: string; compact?: { focus?: string }; env: Record<string, string> },
+    timeout = run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS,
+  }: { cwd: string; configDir: string; instructions?: string; prompt: string; sessionId?: string; compact?: { focus?: string }; env: Record<string, string>; timeout?: number },
   progress: Progress,
   onSession: (id: string) => void,
   signal: AbortSignal,
@@ -1279,7 +1286,6 @@ const runAgent = async (
   const [command, commandArgs] = existsSync("/proc/self/oom_score_adj")
     ? ["sh", ["-c", `echo ${AGENT_OOM_SCORE_ADJ} > /proc/self/oom_score_adj; exec "$0" "$@"`, adapter.command, ...call.args]]
     : [adapter.command, call.args];
-  const timeout = run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
   const finished = new AbortController();
   let grace: ReturnType<typeof setTimeout> | undefined;
   const isFinished = adapter.finished?.() ?? ((line: string) => grace !== undefined || call.parse(line) !== undefined);
@@ -1333,11 +1339,7 @@ const runAgent = async (
   if (!output || output.isError || (failed && (run.job || working))) {
     // stdout is the CLI's event stream, so only its result or its stderr can say what went wrong.
     const detail = output?.result ?? result.stderr.trim().slice(-4000);
-    const what = result.timedOut === "run"
-      ? `${adapter.name} ran for longer than ${duration(timeout)}, so Factory stopped it`
-      : result.timedOut === "idle"
-        ? `${adapter.name} had no output for ${duration(run.idleTimeoutMs!)}, so Factory stopped it`
-        : `${adapter.name} ${exitReason(result)}`;
+    const what = `${adapter.name} ${result.timedOut ? stopReason(run, result.timedOut) : exitReason(result)}`;
     if (run.job) {
       const reason = result.timedOut ? "" : jobFailure(detail);
       return {
@@ -1361,6 +1363,10 @@ const duration = (ms: number) => {
   const count = ms / size;
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 };
+
+/** Why Factory stopped an agent or a command at one of the run's limits. */
+const stopReason = (run: Run, limit: "run" | "idle") =>
+  `${limit === "run" ? `ran for longer than ${duration(run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS)}` : `had no output for ${duration(run.idleTimeoutMs!)}`}, so Factory stopped it`;
 
 const tokenCount = (n: number) => (n < 1000 ? String(n) : `${Math.round(n / 1000)}k`);
 
@@ -1858,7 +1864,7 @@ const jobCommand = async (run: Run, cwd: string, trusted: string, signal: AbortS
   return {
     code: result.timedOut ? null : result.code,
     stdout: result.stdout.slice(-JOB_STDOUT),
-    stderr: result.stderr.slice(-JOB_STDERR),
+    stderr: result.stderr.slice(-JOB_STDERR) + (result.timedOut ? `\nThe command ${stopReason(run, result.timedOut)}.\n` : ""),
   };
 };
 
@@ -1930,14 +1936,14 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
   try {
     for (let attempt = 0; ; attempt++) {
       active.throwIfAborted();
-      const timeoutMs = deadline - Date.now();
-      if (timeoutMs <= 0) {
+      const timeout = deadline - Date.now();
+      if (timeout <= 0) {
         report.timedOut = true;
         throw new Error("The agent exceeded the run timeout.");
       }
       const prompt = JSON.stringify({ ...context, correction });
-      const result = await runAgent(adapter, { ...run, timeoutMs }, {
-        cwd, configDir, prompt, env: {}, instructions, sessionId: report.sessionId,
+      const result = await runAgent(adapter, run, {
+        cwd, configDir, prompt, env: {}, instructions, timeout, sessionId: report.sessionId,
       }, progress, (id) => { report.sessionId = id; }, active);
       report.sessionId = result.sessionId ?? report.sessionId;
       active.throwIfAborted();

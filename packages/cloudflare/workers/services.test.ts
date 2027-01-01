@@ -29,7 +29,7 @@ test("a request names the conversation of the run that has the worktree, and a c
   assert.deepEqual(Object.keys(runs), ["r1", "r2"]);
   assert.equal(runs.r2!.agent, "coder");
   const long = { ...taken("r3", "github:acme/api#45"), timeoutMs: 200 * 60 * 60_000 };
-  assert.ok(noteRun(runs, long, Date.now() + 8 * 24 * 60 * 60_000).r1);
+  assert.deepEqual(Object.keys(noteRun(noteRun(runs, long), taken("r4", "github:acme/api#46"), Date.now() + 8 * 24 * 60 * 60_000)), ["r3", "r4"]);
   assert.equal(runningConversation(runs, ["r2"]), "github:acme/api#43");
   assert.equal(runningConversation(runs, ["unknown"]), undefined);
   assert.equal(runningConversation(runs, []), undefined);

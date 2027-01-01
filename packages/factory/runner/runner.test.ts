@@ -734,10 +734,10 @@ test("a new container resumes the session, local commits and unfinished edits af
 });
 
 test("a new container goes on with the work of a job's agent that was stopped at a time limit", async (t) => {
-  for (const limit of [{ idleTimeoutMs: 1000 }, { timeoutMs: 1000 }]) {
+  for (const limit of [{ idleTimeoutMs: 3000 }, { timeoutMs: 3000 }]) {
     await t.test(Object.keys(limit)[0]!, async () => {
       const { body, report, text } = await jobReply("stall", { edit: true }, {}, limit);
-      assert.match(text, "idleTimeoutMs" in limit ? /had no output for 1 second, so Factory stopped it/ : /ran for longer than 1 second/);
+      assert.match(text, "idleTimeoutMs" in limit ? /had no output for 3 seconds, so Factory stopped it/ : /ran for longer than 3 seconds/);
       assert.equal(report?.timedOut, true);
       assert.equal(report?.sessionId, "s-job-stall");
       await idle();
@@ -753,7 +753,7 @@ test("a new container goes on with the work of a job's agent that was stopped at
 });
 
 test("a reviewer that was stopped goes on without the changes that it made to the files", async () => {
-  const { body, report } = await jobReply("scratch", { verdicts: ["approved"] }, {}, { idleTimeoutMs: 1000 });
+  const { body, report } = await jobReply("scratch", { verdicts: ["approved"] }, {}, { idleTimeoutMs: 3000 });
   await idle();
   await sleepContainer();
   await startRunner();
@@ -761,9 +761,12 @@ test("a reviewer that was stopped goes on without the changes that it made to th
   assert.equal(job.verdict, "approved");
 });
 
-test("a job's command without output is stopped at the idle limit", async () => {
-  const { report } = await jobRun("quiet", { command: { script: "echo started; exec sleep 30" } }, {}, { idleTimeoutMs: 1000 });
-  assert.deepEqual(report.command, { code: null, stdout: "started\n", stderr: "" });
+test("a job's command without output is stopped at the idle limit, even if a daemon keeps its output open", async () => {
+  const daemon = `node -e 'require("node:child_process").spawn("sleep", ["30"], { detached: true, stdio: "inherit" }).unref()'`;
+  const started = Date.now();
+  const { report } = await jobRun("quiet", { command: { script: `${daemon}; echo started; exec sleep 30` } }, {}, { idleTimeoutMs: 2000 });
+  assert.ok(Date.now() - started < 25_000);
+  assert.deepEqual(report.command, { code: null, stdout: "started\n", stderr: "\nThe command had no output for 2 seconds, so Factory stopped it.\n" });
 });
 
 test("an unreadable checkout starts the step over and an unreadable transcript keeps the checkout", async (t) => {

@@ -38,7 +38,10 @@ export const JobRecord = defineStore("factory.job", v.object({
   secrets: v.array(v.string()),
   /** What `dispatch` needs to start a runner for the job. */
   settings: v.optional(v.any()),
+  /** What the steps made, by the IDs of their executions. Durable doesn't keep the order of the entries. */
   made: v.record(v.string(), Made),
+  /** The ID of the latest version of each pull request, by its number. */
+  pulls: v.record(v.string(), v.string()),
   merged: v.optional(v.string()),
   /** How many steps the workflow has asked for. */
   steps: v.number(),
@@ -50,7 +53,7 @@ export const JobRecord = defineStore("factory.job", v.object({
   /** How the repo's workflow ended, as its instance says, or why the hub ended the job before that. */
   end: v.optional(v.union([v.object({ error: v.string() }), v.object({ result: v.optional(v.string()) })])),
 }), {
-  initial: () => ({ name: "", repo: "", issue: { number: 0, title: "", body: null }, agents: {}, secrets: [], made: {}, steps: 0, at: 0, limitMs: 0, waits: { open: 0, since: 0, total: 0 } }),
+  initial: () => ({ name: "", repo: "", issue: { number: 0, title: "", body: null }, agents: {}, secrets: [], made: {}, pulls: {}, steps: 0, at: 0, limitMs: 0, waits: { open: 0, since: 0, total: 0 } }),
 });
 export type JobState = v.InferOutput<typeof JobRecord.schema>;
 

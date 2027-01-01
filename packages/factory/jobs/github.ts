@@ -12,7 +12,10 @@ const MAX_POLLS = 260;
 
 /** Saves a new version of a pull request. */
 async function* savePull(ports: Ports, hub: HubStep, pull: Extract<Made, { kind: "pull" }>) {
-  yield* save(hub, pull);
+  yield* hub.record.update("save", (draft) => {
+    draft.made[hub.id] = pull;
+    draft.pulls[pull.candidate.pull] = hub.id;
+  });
   // The job can have stopped during the call to GitHub, and then nothing else closes the pull request.
   const stopped = yield* hub.record.select("stopped", ({ end }) => end !== undefined && "error" in end);
   if (stopped) yield* closePulls(ports, hub);
@@ -22,10 +25,7 @@ async function* savePull(ports: Ports, hub: HubStep, pull: Extract<Made, { kind:
 export async function* closePulls(ports: Ports, step: HubStep): AsyncGenerator<any, number[]> {
   // This also cleans up after a job that the outpost no longer has.
   const hub = { ...step, settings: undefined };
-  // A later version of a pull request replaces the earlier one.
-  const open = yield* hub.record.select("pulls", ({ made, merged }) => Object.values(Object.fromEntries(
-    Object.values(made).filter((each): each is Extract<Made, { kind: "pull" }> => each.kind === "pull").map((each) => [each.candidate.pull, each]),
-  )).filter(({ candidate }) => candidate.head !== merged).map(({ branch, candidate }) => ({ branch, candidate })));
+  const open = yield* hub.record.select("pulls", ({ made, pulls, merged }) => Object.values(pulls).map((id) => find(made, id, "pull")).filter(({ candidate }) => candidate.head !== merged).map(({ branch, candidate }) => ({ branch, candidate })));
   const closed: number[] = [];
   for (const { branch, candidate } of open) {
     try {

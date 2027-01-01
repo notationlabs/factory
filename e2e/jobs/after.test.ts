@@ -133,3 +133,20 @@ test("a job that can't post its outcome still cleans up", async (t) => {
   assert.match(await hub.outcome(1), /It merged/);
   assert.deepEqual(world.saved, []);
 });
+
+test("a job that stops after several versions of its pull request closes the last one", async (t) => {
+  // The IDs of the versions are random, so a wrong order would show in some of the jobs.
+  const hub = hubFor(t, workflow<any, any>(async function* (step) {
+    const main = yield* github.base(step, "main");
+    let pull = yield* github.publish(step, "publish", yield* edit(step, "edit", { id: "builder" }, { at: main }));
+    for (const n of [1, 2, 3]) pull = yield* github.publish(step, `publish:${n}`, yield* edit(step, `edit:${n}`, { id: "builder" }, { at: pull }));
+    throw new Error("It failed.");
+  }));
+  const issues = [1, 2, 3, 4, 5, 6];
+  await Promise.all(issues.map((issue) => hub.start(issue)));
+  for (const issue of issues) {
+    await hub.outcome(issue);
+    assert.match(hub.world.comments.get(`job-${issue}`)!.text, /It failed\. It closed #/);
+  }
+  assert.ok(hub.world.pulls.every(({ closed }) => closed));
+});

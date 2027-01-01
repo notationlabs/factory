@@ -9,5 +9,5 @@ export default workflow<any, any>(async function* (step, event) {
     lease: ownLease(), requestId: { executionId: event.executionId, stepKey: "again" }, workflowId: "main", params: { again: true },
   }));
   yield* step.delay("wait", 1000);
-  yield* github.comment(step, "comment", "It still runs.");
+  yield* step.call("comment", github.comment("It still runs."));
 });

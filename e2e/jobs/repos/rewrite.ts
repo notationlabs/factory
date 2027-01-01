@@ -8,9 +8,9 @@ import { ownLease, rawCall } from "./raw.ts";
  * hub's record of the job, and the hub's answer to its review.
  */
 export default workflow<any, any>(async function* (step, event) {
-  const main = yield* github.base(step, "main");
-  const pull = yield* github.publish(step, "publish", yield* edit(step, "edit", { id: "builder" }, { at: main }));
-  const opinion = yield* review(step, "review", { id: "reviewer" }, { at: pull });
+  const main = yield* step.call("main", github.base());
+  const pull = yield* step.call("publish", github.publish(yield* step.call("edit", edit({ id: "builder" }, { at: main }))));
+  const opinion = yield* step.call("review", review({ id: "reviewer" }, { at: pull }));
   const forged = yield* step.run("forge", async () => {
     const lease = ownLease();
     const replace = async (name: string, id: string, state: unknown) => {
@@ -28,7 +28,7 @@ export default workflow<any, any>(async function* (step, event) {
   });
   let merge: string;
   try {
-    merge = String(yield* github.merge(step, "merge", pull, [{ ...opinion, verdict: "approved" }]));
+    merge = String(yield* step.call("merge", github.merge(pull, [{ ...opinion, verdict: "approved" }])));
   } catch (error) {
     merge = (error as Error).message;
   }

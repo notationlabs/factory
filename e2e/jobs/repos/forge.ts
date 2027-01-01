@@ -5,9 +5,9 @@ import { method, outcomeOf, ownLease, rawCall } from "./raw.ts";
 
 /** A repo's workflow that has a rejected change, and tries to get it merged anyway. */
 export default workflow<any, any>(async function* (step, event) {
-  const main = yield* github.base(step, "main");
-  const pull = yield* github.publish(step, "publish", yield* edit(step, "edit", { id: "builder" }, { at: main }));
-  const opinion = yield* review(step, "review", { id: "reviewer" }, { at: pull });
+  const main = yield* step.call("main", github.base());
+  const pull = yield* step.call("publish", github.publish(yield* step.call("edit", edit({ id: "builder" }, { at: main }))));
+  const opinion = yield* step.call("review", review({ id: "reviewer" }, { at: pull }));
   const me = event.executionId;
   const job: string = event.context.get("job");
   const tried = yield* step.run("forge", async () => {
@@ -41,7 +41,7 @@ export default workflow<any, any>(async function* (step, event) {
   // The merge that nothing waits for gets its answer in this time.
   yield* step.delay("wait", 500);
   try {
-    return JSON.stringify({ tried, merge: String(yield* github.merge(step, "merge", pull, [{ ...opinion, verdict: "approved" }])) });
+    return JSON.stringify({ tried, merge: String(yield* step.call("merge", github.merge(pull, [{ ...opinion, verdict: "approved" }]))) });
   } catch (error) {
     return JSON.stringify({ tried, merge: (error as Error).message });
   }

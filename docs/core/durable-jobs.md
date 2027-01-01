@@ -15,19 +15,19 @@ import * as github from "@notation/factory-github/steps";
 
 export default workflow<any, string>(async function* (step) {
   const pull = yield* lock(step, "build", { name: "build", limit: 4 }, async function* () {
-    const main = yield* github.base(step, "main");
-    const change = yield* edit(step, "edit", { id: "builder" }, { at: main });
-    return yield* github.publish(step, "publish", change);
+    const main = yield* step.call("main", github.base());
+    const change = yield* step.call("edit", edit({ id: "builder" }, { at: main }));
+    return yield* step.call("publish", github.publish(change));
   });
 
   const [checks, tests, opinion] = yield* step.all("verify", [
-    github.checks(step, "checks", pull, ["ci"]),
-    run(step, "tests", "npm test", { at: pull }),
-    review(step, "review", { id: "reviewer" }, { at: pull }),
+    step.call("checks", github.checks(pull, ["ci"])),
+    step.call("tests", run("npm test", { at: pull })),
+    step.call("review", review({ id: "reviewer" }, { at: pull })),
   ]);
 
   const merged = yield* lock(step, "merge", { name: "merge" }, () =>
-    github.merge(step, "merge", pull, [checks, tests, opinion]));
+    step.call("merge", github.merge(pull, [checks, tests, opinion])));
   if (!merged) throw new Error("The default branch has moved.");
   return `It merged #${pull.number}.`;
 });
@@ -44,41 +44,46 @@ new Job("feature", {
 });
 ```
 
-Every step takes the workflow's `step` and a key. The key must be unique in the workflow, so add the round to it in a loop, such as `edit:${round}`. [A longer workflow](https://github.com/notationlabs/factory/blob/main/e2e/jobs/workflow.ts) also repairs a change that failed, and updates a pull request when the default branch has moved.
+Functions such as `edit` and `github.publish` only describe a step. [`step.call`](https://github.com/notationlabs/durable/blob/main/docs/core/child-workflows.md) starts it, waits for it and returns its result. The key must be unique in the workflow, so add the round to it in a loop, such as `edit:${round}`. [A longer workflow](https://github.com/notationlabs/factory/blob/main/e2e/jobs/workflow.ts) also repairs a change that failed, and updates a pull request when the default branch has moved.
 
 ## Steps
 
-These steps come from `@notation/factory/steps`:
+Pass these descriptions to `step.call(key, …)`. They come from `@notation/factory/steps`:
 
 | Step | What it does |
 | :--- | :--- |
-| `edit(step, key, agent, { at, base, context, notes })` | Runs an agent that changes the code. With `base`, it first merges that commit |
-| `review(step, key, agent, { at, verdicts, context, notes })` | Runs an agent that evaluates a commit |
-| `run(step, key, command, { at, env })` | Runs a shell command in a clean checkout |
-| `lock(step, key, { name, limit }, task)` | Runs `task` when no more than `limit` jobs have the lock |
+| `edit(agent, { at, base, context, notes })` | Runs an agent that changes the code. With `base`, it first merges that commit |
+| `review(agent, { at, verdicts, context, notes })` | Runs an agent that evaluates a commit |
+| `run(command, { at, env })` | Runs a shell command in a clean checkout |
 
 These come from `@notation/factory-github/steps`:
 
 | Step | What it does |
 | :--- | :--- |
-| `base(step, key)` | Reads the latest commit of the default branch |
-| `publish(step, key, change, { title, body })` | Opens a pull request with the change, or updates the one that it started from |
-| `checks(step, key, pull, names)` | Waits up to two hours for GitHub Actions checks |
-| `update(step, key, pull, base)` | Merges a commit of the default branch into the pull request, without an agent. Its `status` is `merged` or `conflict` |
-| `merge(step, key, pull, approvals)` | Merges the pull request's exact commit. Returns `false` if the default branch has moved |
-| `createIssue(step, key, { repo, title, body, pull })` | [Creates an issue in another repository](./jobs.md#steps-create-issues-in-another-repository) |
-| `comment(step, key, text, { on })` | Comments on the issue, or on a pull request of the job |
+| `base()` | Reads the latest commit of the default branch |
+| `publish(change, { title, body })` | Opens a pull request with the change, or updates the one that it started from |
+| `checks(pull, names)` | Waits up to two hours for GitHub Actions checks |
+| `update(pull, base)` | Merges a commit of the default branch into the pull request, without an agent. Its `status` is `merged` or `conflict` |
+| `merge(pull, approvals)` | Merges the pull request's exact commit. Returns `false` if the default branch has moved |
+| `createIssue({ repo, title, body, pull })` | [Creates an issue in another repository](./jobs.md#steps-create-issues-in-another-repository) |
+| `comment(text, { on })` | Comments on the issue, or on a pull request of the job |
 
 `update` saves time when other jobs merge first. An approval of the commit before the `update` still counts, because the merge had no conflict. But the two changes can still break each other, so `merge` also needs `checks` that passed on the new commit.
 
+If a step fails, `step.call` throws an error, and its `cause` is the original error. An error that the workflow doesn't catch stops the job, and the comment on the issue has the original message.
+
 A workflow can also use Durable's own steps, such as `step.delay`.
+
+### Take turns with other jobs
+
+`lock(step, key, { name, limit }, task)` runs `task` when no more than `limit` jobs have the lock `name`. The default limit is 1. It takes `step` itself, because `task` has steps of its own.
 
 ### Choose a container for a step
 
 `edit`, `review` and `run` start in the job's `container`, unless they name another container of the outpost. Name it by its ID, as you do with an agent:
 
 ```ts
-run(step, "tests", "npm run test:live", { at: pull, container: { id: "browser" } })
+step.call("tests", run("npm run test:live", { at: pull, container: { id: "browser" } }))
 ```
 
 An agent needs a container with its runtime. The deploy of the outpost can't check this, because it doesn't run the workflow. If the container doesn't exist or doesn't have the runtime, the step throws before an instance starts. Otherwise, the [rules for containers of steps](./jobs.md#steps-choose-a-container-for-a-step) are the same.

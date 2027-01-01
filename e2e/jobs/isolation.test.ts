@@ -208,7 +208,7 @@ test("a job goes on after the hub restarts, and repeats no agent that finished",
       const restarted = Date.now();
       assert.match(await second.outcome(1, 100), /It merged #100/);
       t.diagnostic(`merged ${Date.now() - restarted} ms after the restart`);
-      assert.deepEqual(world.runs.map(({ name }) => name).sort(), ["builder", "live:1", "reviewer"]);
+      assert.deepEqual(world.runs.map(({ name }) => name).sort(), ["builder", "npm run test:live", "reviewer"]);
     } finally {
       await second.stop();
     }

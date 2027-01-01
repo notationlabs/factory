@@ -16,15 +16,15 @@ export default workflow<Job, string>(async function* (step) {
   for (let round = 1; round <= MAX_ROUNDS; round++) {
     // Four jobs build at once. A job gives up its place when its pull request is open.
     pull = yield* lock(step, `build:${round}`, { name: "build", limit: 4 }, async function* () {
-      const main = yield* github.base(step, `main:${round}`);
-      const change = yield* edit(step, `edit:${round}`, builder, { at: pull ?? main, base: main, context: { findings } });
-      return yield* github.publish(step, `publish:${round}`, change);
+      const main = yield* step.call(`main:${round}`, github.base());
+      const change = yield* step.call(`edit:${round}`, edit(builder, { at: pull ?? main, base: main, context: { findings } }));
+      return yield* step.call(`publish:${round}`, github.publish(change));
     });
 
     const [checks, live, opinion] = yield* step.all(`test:${round}`, [
-      github.checks(step, `checks:${round}`, pull, CHECKS),
-      run(step, `live:${round}`, "npm run test:live", { at: pull }),
-      review(step, `review:${round}`, reviewer, { at: pull }),
+      step.call(`checks:${round}`, github.checks(pull, CHECKS)),
+      step.call(`live:${round}`, run("npm run test:live", { at: pull })),
+      step.call(`review:${round}`, review(reviewer, { at: pull })),
     ]);
     findings = problems(checks, live, opinion);
     if (findings) continue;
@@ -43,16 +43,16 @@ async function* land(
 ): AsyncGenerator<any, string | undefined> {
   for (let attempt = 1; ; attempt++) {
     const key = `${round}:${attempt}`;
-    const main = yield* github.base(step, `latest:${key}`);
+    const main = yield* step.call(`latest:${key}`, github.base());
     if (main.sha !== pull.base) {
-      const updated = yield* github.update(step, `update:${key}`, pull, main);
+      const updated = yield* step.call(`update:${key}`, github.update(pull, main));
       if (updated.status === "conflict") return "The change conflicts with the default branch.";
       pull = updated.pull;
       // The review and the live tests still count, because the merge had no conflict.
-      checks = yield* github.checks(step, `recheck:${key}`, pull, CHECKS);
+      checks = yield* step.call(`recheck:${key}`, github.checks(pull, CHECKS));
       if (checks.conflict || checks.failed.length) return problems(checks);
     }
-    if (yield* github.merge(step, `merge:${key}`, pull, [checks, ...approvals])) return;
+    if (yield* step.call(`merge:${key}`, github.merge(pull, [checks, ...approvals]))) return;
   }
 }
 

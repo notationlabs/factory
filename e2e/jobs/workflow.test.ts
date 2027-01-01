@@ -18,7 +18,7 @@ test("one job goes from an issue to a merged pull request", async (t) => {
   await start(1);
   assert.equal(await outcome(1), "Job **feature** finished. It merged #100.");
   assert.deepEqual(world.main, ["base-0", "c1"]);
-  assert.deepEqual(world.runs.map(({ name }) => name).sort(), ["builder", "live:1", "reviewer"]);
+  assert.deepEqual(world.runs.map(({ name }) => name).sort(), ["builder", "npm run test:live", "reviewer"]);
   assert.equal(world.comments.get("job-1")!.text, "Job **feature** finished. It merged #100.");
 });
 
@@ -126,17 +126,17 @@ test("an agent that is blocked stops the job with its reason", async (t) => {
 
 test("each step asks for its own container, and the others use the job's", async (t) => {
   const hub = memoryHub(workflow<any, string>(async function* (step) {
-    const main = yield* github.base(step, "main");
-    const pull = yield* github.publish(step, "publish", yield* edit(step, "edit", { id: "builder" }, { at: main, container: { id: "large" } }));
+    const main = yield* step.call("main", github.base());
+    const pull = yield* step.call("publish", github.publish(yield* step.call("edit", edit({ id: "builder" }, { at: main, container: { id: "large" } }))));
     yield* step.all("verify", [
-      review(step, "review", { id: "reviewer" }, { at: pull, container: { id: "small" } }),
-      run(step, "live", "npm test", { at: pull, container: { id: "browser" } }),
-      run(step, "lint", "npm run lint", { at: pull }),
+      step.call("review", review({ id: "reviewer" }, { at: pull, container: { id: "small" } })),
+      step.call("live", run("npm test", { at: pull, container: { id: "browser" } })),
+      step.call("lint", run("npm run lint", { at: pull })),
     ]);
     return "It ran.";
   }));
   t.after(() => hub.stop());
   await hub.start(1);
   assert.match(await hub.outcome(1), /It ran/);
-  assert.deepEqual(Object.fromEntries(hub.world.runs.map(({ name, container }) => [name, container])), { builder: "large", reviewer: "small", live: "browser", lint: undefined });
+  assert.deepEqual(Object.fromEntries(hub.world.runs.map(({ name, container }) => [name, container])), { builder: "large", reviewer: "small", "npm test": "browser", "npm run lint": undefined });
 });

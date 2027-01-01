@@ -1,8 +1,9 @@
 import type { Signal } from "../jobs/index.ts";
 import { Refusal, type RunRequest } from "../jobs/ports.ts";
 import type { RouterStore } from "./handle.ts";
-import { issueRepo as allowedIssueRepo } from "../lib/repos.ts";
+import { allowsRepo, issueRepo as allowedIssueRepo } from "../lib/repos.ts";
 import { type JobRequest, type JobSignal, MAX_NOTES, shorten } from "./jobs.ts";
+import { jobSecrets } from "./saved-jobs.ts";
 import { REPLY_TTL_MS, type Run, signTicket, signTokenTicket } from "./run.ts";
 
 /** What the hub keeps about a job with a durable workflow, to start its runners. */
@@ -11,14 +12,29 @@ export type JobSettings = Pick<JobRequest, "connection" | "origin" | "name" | "a
 // Allow an hour of clock skew on a weekly limit. A bad date would otherwise block every repo on the hub.
 const MAX_USAGE_WAIT_MS = (7 * 24 + 1) * 60 * 60_000;
 
+/** The outpost's current config and its entry of the job. Throws a `Refusal` if the hub or the outpost no longer allow the job. */
+export const currentJob = async (repo: string, { connection, name }: JobSettings, store: RouterStore) => {
+  const host = store.config.codeHost;
+  const outpost = await store.outpost(repo);
+  const entry = outpost?.jobs?.[name];
+  if (!host || connection !== `${host.provider}/${host.connection}` || !allowsRepo(host.allow, repo) || !entry) {
+    throw new Refusal("The repository or the job is no longer configured.");
+  }
+  return { outpost, entry };
+};
+
 /** Hands an agent or a command of a job to its container. Throws if the container can't take it yet. */
 export const startRun = async (request: RunRequest, store: RouterStore) => {
   const { id, repo, issue, name, base, candidate, secrets, command, env, edit, verdicts, context, notes, resume } = request;
   const { connection, origin, name: job, agents, container } = request.settings as JobSettings;
   if (!store.deployer) throw new Error("The hub has no deployer.");
-  const runtimes = (await store.outpost(repo))?.containers[container.id]?.runtimes;
+  const { outpost, entry } = await currentJob(repo, request.settings as JobSettings, store);
+  const granted = jobSecrets(entry);
+  const revoked = secrets.filter((secret) => !granted.includes(secret));
+  if (revoked.length) throw new Refusal(`The job no longer grants ${revoked.join(", ")} to ${name}.`);
+  const runtimes = outpost.containers[container.id]?.runtimes;
   if (!runtimes) throw new Refusal(`The outpost has no container ${container.id}.`);
-  const agent = request.agent === undefined ? undefined : agents[request.agent];
+  const agent = request.agent !== undefined && Object.hasOwn(agents, request.agent) ? agents[request.agent] : undefined;
   if (request.agent !== undefined && !agent) throw new Refusal(`The outpost has no agent ${request.agent}.`);
   if (agent && !runtimes.includes(agent.runtime)) {
     throw new Refusal(`The container ${container.id} doesn't list the runtime ${agent.runtime}, which ${name} needs.`);
@@ -50,6 +66,10 @@ export const startRun = async (request: RunRequest, store: RouterStore) => {
   };
   const result = await store.deployer.run(run);
   if (result === "outdated") throw new Error(`The Worker of container ${container.id} is from an older version of Factory. Deploy the outpost again.`);
+  if (result === "building") {
+    const build = await store.deploys?.build(repo, container.id);
+    if (build?.state === "failure" || build?.state === "cancelled") throw new Refusal(`The build for ${container.id} failed. ${build.url ?? ""}`);
+  }
   if (result !== "queued") throw new Error(`The image for ${container.id} did not finish building.`);
 };
 
@@ -70,21 +90,26 @@ export const runSignal = (event: JobSignal, now = Date.now()): Signal => {
   const { report } = event;
   // The outpost sends this when no runner could start.
   if (!report) return { kind: "lost", unclaimed: true, reason: event.text.slice(0, 1000) };
-  const { commit = "", job, command, files, usageLimit, sessionId } = report;
+  // The runner reports a run that failed, such as an agent that crashed, without a result.
+  if (!report.job && !report.command && !report.usageLimit) return { kind: "lost", reason: event.text.slice(0, 1000) };
+  const { commit = "", usageLimit, sessionId } = report;
+  // A report with a wrong type has no result, so the step fails.
+  const job = typeof report.job?.verdict === "string" && typeof report.job.summary === "string" ? report.job : undefined;
+  const command = typeof report.command?.stdout === "string" && typeof report.command.stderr === "string" ? report.command : undefined;
+  const files = Array.isArray(report.files) && report.files.every((file) =>
+    typeof file?.path === "string" && typeof file.mode === "string" && (file.content === null || typeof file.content === "string")) ? report.files : undefined;
   const resetsAt = usageLimit?.resetsAt;
   const known = Number.isSafeInteger(resetsAt) && resetsAt! > now && resetsAt! <= now + MAX_USAGE_WAIT_MS;
-  const summary = job?.summary;
   return {
     kind: "finish",
     report: {
       commit,
-      ...(job && { verdict: job.verdict }),
-      ...(summary !== undefined && { summary: shorten(summary) }),
+      ...(job && { verdict: job.verdict, summary: shorten(job.summary) }),
       ...(typeof job?.notes === "string" && { notes: shorten(job.notes.trim(), MAX_NOTES, "notes") }),
-      ...(command && { command }),
+      ...(command && { command: { code: typeof command.code === "number" ? command.code : null, stdout: command.stdout, stderr: command.stderr } }),
       ...(files && { files }),
-      ...(usageLimit && !job && !command && { usageLimit: known ? { resetsAt } : {} }),
-      ...(sessionId !== undefined && { sessionId }),
+      ...(usageLimit && !report.job && !report.command && { usageLimit: known ? { resetsAt } : {} }),
+      ...(typeof sessionId === "string" && { sessionId }),
     },
   };
 };

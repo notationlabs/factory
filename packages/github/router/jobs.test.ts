@@ -344,3 +344,33 @@ test("a stopped job's pull request is closed, unless it was merged or someone ch
   assert.deepEqual(await act(close), { kind: "notified" });
   assert.equal(closed.length, 1);
 });
+
+test("an update of a branch that already has the base changes nothing", async (t) => {
+  t.after(mockGitHub((path) => {
+    if (path === "GET /pulls/8") return Response.json(pull);
+    if (path === "GET /git/ref/heads/factory/job-1") return Response.json({ object: { sha: "approved" } });
+    if (path === "POST /merges") return new Response(null, { status: 204 });
+    throw new Error(path);
+  }));
+  assert.deepEqual(await act(update), { kind: "published", candidate: { head: "approved", pull: 8, base: "newer" } });
+});
+
+test("a lost response of an update is reconciled while GitHub still shows the old head", async (t) => {
+  t.after(mockGitHub((path) => {
+    if (path === "GET /pulls/8") return Response.json(pull);
+    if (path === "GET /git/ref/heads/factory/job-1") return Response.json({ object: { sha: "merge" } });
+    if (path === "GET /commits/merge") return Response.json({ ...merged, author: { login: "factory[bot]" }, commit: { verification: { verified: true } } });
+    if (path === "GET ") return Response.json({ slug: "factory" });
+    throw new Error(path);
+  }));
+  assert.equal((await act(update)).kind, "published");
+});
+
+test("checks of a pull request that someone closed don't wait", async (t) => {
+  t.after(mockGitHub((path) => {
+    if (path === "GET /commits/approved/check-runs") return Response.json({ check_runs: [], total_count: 0 });
+    if (path === "GET /pulls/8") return Response.json({ ...pull, state: "closed", mergeable: null });
+    throw new Error(path);
+  }));
+  assert.deepEqual(await act({ kind: "checks", head: "approved", names: ["CI"], pull: 8 }), { kind: "blocked", reason: "#8 was closed." });
+});

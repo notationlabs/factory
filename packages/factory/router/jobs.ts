@@ -107,8 +107,8 @@ export type JobQueue = {
   signal(repo: string, run: string, event: JobSignal): Promise<boolean>;
   /** Resolves to the jobs that it applied to, or to `undefined` for an event that it ignores. */
   pause(repo: string, request: PauseRequest): Promise<PausedJob[] | undefined>;
-  /** Stops the jobs of an issue that have a durable workflow. Resolves to their IDs. */
-  stop?(repo: string, request: { issue: number; by: string }): Promise<string[]>;
+  /** Stops the jobs of an issue with the name `job`, if they have a durable workflow. Resolves to their IDs. */
+  stop?(repo: string, request: { issue: number; job: string; by: string }): Promise<string[]>;
 };
 
 type ContainerSettings = Partial<Pick<OutpostConfig["containers"][string], "files" | "runTimeoutMs">>;

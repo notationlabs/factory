@@ -75,6 +75,7 @@ export class Job extends OutpostGroup {
     let old: Pick<JobEntry, "nodes" | "requiredChecks"> | undefined;
     if ("durable" in options) {
       ({ secrets = [], issueRepos = [] } = options);
+      if (typeof durable !== "function") throw new Error(`Job ${id} needs a workflow of @notation/durable`);
     } else if ("workflow" in options) {
       const nodes = declareNodes(options.workflow);
       run = runNodes(nodes, { requiredChecks: options.requiredChecks });

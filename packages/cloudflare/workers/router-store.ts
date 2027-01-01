@@ -185,7 +185,7 @@ export const routerStore = async (env: RouterEnv, background?: (task: Promise<un
         env.JOBS.get(env.JOBS.idFromName(repo.toLowerCase())).pause(request),
         hubOf(env, repo).pause(repo, request),
       ]);
-      return old && [...old, ...jobs];
+      return (old || jobs) && [...old ?? [], ...jobs ?? []];
     },
     stop: (repo, request) => hubOf(env, repo).stop(repo, request),
   },

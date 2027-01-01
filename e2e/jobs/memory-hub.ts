@@ -1,4 +1,5 @@
 import { createTestSdk } from "@notation/durable/testing";
+import type { PauseRequest } from "@notation/factory/router";
 import { finishJob, hubWorkflows, pauseJobs, type Ports, publicWorkflows, signalRun, stopJobs, takeRequest } from "@notation/factory/jobs";
 import { instanceWorkflows, saveAnswer } from "@notation/factory/jobs";
 import { World } from "./world.ts";
@@ -43,19 +44,19 @@ export const memoryHub = (repoWorkflow: any, { repo = REPO, now, others = {} }: 
   world.signal = (run, signal) => signalRun(stores, ports, run, signal);
   return {
     world, sdk, stores,
-    start: (issue: number) => sdk.trigger({
+    start: (issue: number, name = "feature") => sdk.trigger({
       workflowId: "job", executionId: `job-${issue}`, context: { job: `job-${issue}` },
-      params: { repo, issue: { number: issue, title: `Issue ${issue}`, body: null }, agents, secrets: ["TOKEN"] },
+      params: { name, repo, issue: { number: issue, title: `Issue ${issue}`, body: null }, agents, secrets: ["TOKEN"] },
     }),
     outcome: async (issue: number) => {
       const result = await sdk.wait(`job-${issue}`, { timeout: 20_000 });
       if (result?.status !== "completed") throw new Error(`job-${issue} is ${result?.status}`);
       return result.result as string;
     },
-    pause: (paused: boolean, issue?: number) => pauseJobs(stores, repo, { paused, issue }),
+    pause: (paused: boolean, issue?: number, request?: Partial<PauseRequest>) => pauseJobs(stores, repo, { paused, issue, ...request }),
     signal: world.signal,
     request: (job: string, request: Parameters<typeof takeRequest>[2]) => takeRequest(sdk, job, request),
-    stopJobs: (issue: number, by: string) => stopJobs(stores, repo, { issue, by }),
+    stopJobs: (issue: number, by: string, job?: string) => stopJobs(stores, repo, { issue, by, job }),
     stop: () => Promise.all([sdk, ...instances.values()].map(({ dispatcher }) => dispatcher.stop())),
   };
 };

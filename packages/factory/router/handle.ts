@@ -328,7 +328,7 @@ const switchJobs = async (
   for (const [id, job] of Object.entries(outpost.jobs ?? {})) {
     // The person needs the same access as for a pause.
     if (job.stop && issue && await commanded("pause", job.stop)) {
-      const stopped = await store.jobs?.stop?.(delivery.repo, { issue: issue.number, by: sender?.login ?? "A person" });
+      const stopped = await store.jobs?.stop?.(delivery.repo, { issue: issue.number, job: id, by: sender?.login ?? "A person" });
       if (stopped?.length) (names.stopped ??= []).push(...stopped);
     }
     const pause = await commanded("pause", job.pause);

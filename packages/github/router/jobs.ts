@@ -40,7 +40,7 @@ const createIssue = async (auth: AppAuth, repo: string, action: Extract<JobActio
     if (!response.ok) throw Object.assign(new Error(`GitHub ${method} ${path} failed with status ${response.status}.`), { status: response.status });
     return await response.json() as T;
   };
-  const { slug } = await call<{ slug: string }>("GET", "/app", await appJwt(auth.appId, auth.privateKey));
+  const { slug } = await app(auth);
   const login = `${slug}[bot]`;
   const marker = `<!-- factory-job:${action.marker} -->`;
   type Issue = { number: number; html_url: string; body: string | null; user: { login: string; type: string } | null };
@@ -102,6 +102,7 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
       const response = await github("GET", `/repos/${repo}/pulls/${action.pull}`, token);
       if (!response.ok) throw new Error(`GitHub could not read #${action.pull}.`);
       const pr = await response.json() as Pull;
+      if (pr.state !== "open") return { kind: "blocked", reason: `#${action.pull} was closed.` };
       // GitHub doesn't start the checks of a pull request that conflicts with its base.
       if (pr.head.sha === action.head && pr.mergeable === false) return { kind: "checks", pending, failed, conflict: true };
     }
@@ -187,7 +188,8 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
     if (current !== head) {
       // An earlier try can have made the merge and lost the response. A person can push a merge with the same parents
       // and other files, so only a commit that GitHub signed for the App counts.
-      if (!current || !matches(pr, current)) return blocked;
+      // GitHub can still show the pull request with its old head.
+      if (!current || (!matches(pr, current) && !matches(pr, head))) return blocked;
       const commit = await read(current);
       const { slug } = await app(auth);
       const own = commit.commit.verification?.verified && commit.author?.login === `${slug}[bot]`;
@@ -198,6 +200,8 @@ export const jobAction = async (auth: AppAuth, repo: string, action: JobAction):
       body: { base: branch, head: base.sha, commit_message: `Merge ${base.branch} into ${branch}` },
     });
     if (response.status === 409) return { kind: "conflict" };
+    // The branch already has the base.
+    if (response.status === 204) return { kind: "published", candidate: { head, pull, base: base.sha } };
     if (response.status !== 201) throw new Error(`GitHub could not merge ${base.sha} into ${branch}. It answered with status ${response.status}.`);
     // Someone can push between the read of the branch and the merge. The parents show what GitHub merged.
     return updated(await response.json() as Commit) ?? blocked;

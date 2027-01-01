@@ -164,7 +164,6 @@ A job with [`durable`](../core/durable-jobs.md) doesn't use the `JobQueue`. `pac
 | :--- | :--- |
 | `JobHub` | A Durable Object for each repository. It has the hub's records of the jobs, their pauses and their locks, and performs their steps |
 | `JobInstance` | A Durable Object for each job. It runs the repository's workflow with Durable, and the hub deletes it when the job ends |
-| `JobUsage` | A Durable Object for the whole hub. It has the times until which accounts are out of usage |
 
 ```mermaid [A step of a job]
 sequenceDiagram
@@ -182,6 +181,8 @@ sequenceDiagram
 ```
 
 The repository's code can change everything in the `JobInstance`, so the hub doesn't trust what comes from there. A step refers to a commit, a change or an approval by its ID, and the hub looks up the ID in its own record of that job.
+
+The times until which accounts are out of usage stay in the `JobQueue` object `usage`, so the jobs of both engines wait for the same account.
 
 Calls between the two objects are safe to repeat, and are made again if either of them restarts.
 

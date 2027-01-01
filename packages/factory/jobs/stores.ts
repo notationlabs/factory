@@ -13,6 +13,8 @@ const Made = v.variant("kind", [
     run: v.string(),
     /** The pull request that the agent started from. */
     previous: v.optional(v.object({ candidate: Candidate, branch: v.string() })),
+    /** The step that publishes it. Another one can't publish it again. */
+    publishedBy: v.optional(v.string()),
   }),
   v.object({
     kind: v.literal("pull"), base: Base, branch: v.string(), candidate: Candidate,
@@ -36,6 +38,8 @@ export const JobRecord = defineStore("factory.job", v.object({
   settings: v.optional(v.any()),
   made: v.record(v.string(), Made),
   merged: v.optional(v.string()),
+  /** How many steps the workflow has asked for. */
+  steps: v.number(),
   /** When the job started, and how long it may work. */
   at: v.number(),
   limitMs: v.number(),
@@ -44,7 +48,7 @@ export const JobRecord = defineStore("factory.job", v.object({
   /** How the repo's workflow ended, as its instance says, or why the hub ended the job before that. */
   end: v.optional(v.union([v.object({ error: v.string() }), v.object({ result: v.optional(v.string()) })])),
 }), {
-  initial: () => ({ repo: "", issue: { number: 0, title: "", body: null }, agents: {}, secrets: [], made: {}, at: 0, limitMs: 0, waits: { open: 0, since: 0, total: 0 } }),
+  initial: () => ({ repo: "", issue: { number: 0, title: "", body: null }, agents: {}, secrets: [], made: {}, steps: 0, at: 0, limitMs: 0, waits: { open: 0, since: 0, total: 0 } }),
 });
 export type JobState = v.InferOutput<typeof JobRecord.schema>;
 
@@ -53,14 +57,18 @@ export const timeLeft = ({ at, limitMs, waits }: JobState, now: number) => limit
 
 /** The jobs of a repo that are running, their pauses and their locks. Its ID is the repo's name in lower case. */
 export const RepoQueue = defineStore("factory.queue", v.object({
-  paused: v.boolean(),
-  pausedIssues: v.array(v.number()),
-  /** The issue of each running job. A job that isn't here has ended. */
-  jobs: v.record(v.string(), v.number()),
+  /** The pauses, by their `pauseKey`. They also cover jobs that start later. */
+  pauses: v.record(v.string(), v.literal(true)),
+  /** When the last pause or resume of a key happened. */
+  events: v.record(v.string(), v.object({ at: v.number(), paused: v.boolean() })),
+  /** The last deliveries that paused or resumed something. */
+  seen: v.array(v.string()),
+  /** The jobs that are running. A job that isn't here has ended. */
+  jobs: v.record(v.string(), v.object({ issue: v.number(), name: v.string() })),
   /** The jobs that have or want each lock, in the order that they asked. */
   locks: v.record(v.string(), v.array(v.object({ id: v.string(), job: v.string(), limit: v.number(), granted: v.boolean() }))),
 }), {
-  initial: () => ({ paused: false, pausedIssues: [], jobs: {}, locks: {} }),
+  initial: () => ({ pauses: {}, events: {}, seen: [], jobs: {}, locks: {} }),
 });
 export type QueueState = v.InferOutput<typeof RepoQueue.schema>;
 
@@ -95,7 +103,13 @@ export const Run = defineStore("factory.run", v.object({
   initial: () => ({ job: "", repo: "", claimed: false, at: 0 }),
 });
 
-export const isPaused = (queue: QueueState, job: string) => queue.paused || queue.pausedIssues.includes(queue.jobs[job]);
+/** The key of a pause. It covers a repo or one of its issues, and all jobs or those of one name. A job's name can't be `*`. */
+export const pauseKey = (issue?: number, name = "*") => `${issue ?? "repo"}/${name}`;
+
+export const isPaused = (queue: QueueState, job: string) => {
+  const { issue, name } = queue.jobs[job];
+  return [pauseKey(), pauseKey(undefined, name), pauseKey(issue), pauseKey(issue, name)].some((key) => queue.pauses[key]);
+};
 
 /**
  * Gives free places to the jobs that wait for them, in the order that they asked. Every change to a lock, a pause or

@@ -13,7 +13,8 @@ connectWorld((env: { WORLD: { fetch(url: string, init: object): Promise<Response
     return await response.json() as any;
   };
   return {
-    act: (repo, action) => ask("act", { repo, action }),
+    act: (repo, action, settings) => ask("act", { repo, action, settings }),
+    usage: { until: (runtime) => ask("until", { runtime }), limit: (runtime, until) => ask("limit", { runtime, until }) },
     dispatch: (run) => ask("dispatch", run),
     files: { save: (run, files) => ask("save", { run, files }), load: (run) => ask("load", { run }), remove: (job) => ask("remove", { job }) },
     issueRepo: (repo, settings, to) => ask("issueRepo", { repo, settings, to }),

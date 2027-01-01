@@ -174,3 +174,32 @@ test("a runner that disappears is replaced three times, and its late report is r
   assert.equal(world.runs.length, 4);
   assert.equal(await world.signal(world.runs[0].id, { kind: "finish", report: { commit: "base-0", verdict: "approved" } }), false);
 });
+
+test("a pause or resume by an event covers only jobs of its name, and can't undo a person's pause", async (t) => {
+  const hub = hubFor(t);
+  await hub.pause(true, 1, { job: "docs" });
+  await hub.pause(true, 2);
+  await hub.pause(false, 2, { job: "feature", delivery: "unlabeled", at: Date.now() });
+  await hub.start(1, "feature");
+  await hub.start(2, "feature");
+  assert.match(await hub.outcome(1), /It merged/);
+  assert.ok(!hub.world.runs.some(({ issue }) => issue.number === 2));
+  await hub.pause(false, 2);
+  assert.match(await hub.outcome(2), /It merged/);
+});
+
+test("an event that arrives late or twice doesn't change a pause", async (t) => {
+  const hub = hubFor(t);
+  const event = (paused: boolean, delivery: string, at?: number) => hub.pause(paused, 1, { job: "feature", delivery, ...(at && { at }) });
+  assert.ok(await event(true, "a", 2000));
+  assert.equal(await event(false, "b", 1000), undefined, "the resume is older than the pause");
+  assert.equal(await event(false, "c", 2000), undefined, "at the same time, the pause wins");
+  assert.ok(await event(false, "d", 3000));
+  assert.equal(await event(true, "a", 2000), undefined, "it's the first event again");
+  // Some platforms give no time.
+  assert.ok(await event(true, "e"));
+  assert.ok(await event(false, "f"));
+  assert.equal(await event(true, "e"), undefined);
+  await hub.start(1);
+  assert.match(await hub.outcome(1), /It merged/);
+});

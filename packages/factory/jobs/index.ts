@@ -4,7 +4,8 @@ import { factoryWorkflows, jobWorkflow } from "./factory.ts";
 import { githubWorkflows } from "./github.ts";
 import type { Outcome, StepRequest } from "./instance.ts";
 import type { JobFile, Ports } from "./ports.ts";
-import { grant, isPaused, JobRecord, RepoQueue, type Report, Run } from "./stores.ts";
+import type { PauseRequest } from "../router/index.ts";
+import { grant, isPaused, JobRecord, pauseKey, RepoQueue, type Report, Run } from "./stores.ts";
 
 export { type JobFile, type Ports, Refusal, type RunRequest } from "./ports.ts";
 export { type JobParams, runId } from "./factory.ts";
@@ -26,13 +27,15 @@ export type Signal =
   | { kind: "lost"; reason?: string; unclaimed?: boolean }
   | { kind: "finish"; report: Omit<Report, "files"> & { files?: JobFile[] } };
 
+const publicIds = new Set(Object.keys(publicWorkflows({} as Ports)));
+
 /**
  * Starts the step that a job's workflow asks for. `job` is the job whose instance made the call. Its ID is part of the
  * ID of the step, so a job can't get at the step of another one.
  */
 export const takeRequest = async (sdk: Pick<ReturnType<typeof createLocalSdk<any>>, "trigger">, job: string, { id, workflowId, params }: StepRequest) => {
   // The ID becomes part of branches, comments and paths. Durable makes a UUID, but the repo's code can send anything.
-  if (typeof id !== "string" || !/^[\w-]{1,64}$/.test(id)) return;
+  if (typeof id !== "string" || !/^[\w-]{1,64}$/.test(id) || !publicIds.has(workflowId)) return;
   await sdk.trigger({ workflowId, executionId: `${job}/${id}`, idempotent: true, params, context: { job, request: id } });
 };
 
@@ -91,27 +94,46 @@ export const signalRun = async (stores: Stores, ports: Ports, id: string, signal
   return true;
 };
 
+/** How many deliveries a repo's queue remembers, to ignore one that arrives again. */
+const MAX_SEEN = 100;
+
 /**
- * Pauses or resumes the jobs of an issue, or of the whole repo. The two kinds of pauses are independent. Resolves to the
- * jobs that it applied to, and to the locks of the repo.
+ * Pauses or resumes jobs, as `PauseRequest` describes. Resolves to the jobs that it applied to, and to the locks of the
+ * repo, or to `undefined` for an event that it ignores.
  */
-export const pauseJobs = async (stores: Stores, repo: string, { paused, issue }: { paused: boolean; issue?: number }) => {
+export const pauseJobs = async (stores: Stores, repo: string, { paused, issue, job: name, delivery, at }: PauseRequest) => {
+  const key = pauseKey(issue, name);
+  let ignored = false;
   const { state } = await stores.store(RepoQueue, repo.toLowerCase()).update((draft) => {
-    if (issue === undefined) draft.paused = paused;
-    else draft.pausedIssues = [...draft.pausedIssues.filter((each) => each !== issue), ...(paused ? [issue] : [])];
+    const id = `${paused}/${key}/${delivery}`;
+    const last = draft.events[key];
+    const cleared = draft.events[pauseKey(issue)];
+    // GitHub's times are in seconds. If a pause and a resume have the same time, the pause wins, since it can be undone.
+    ignored = (delivery !== undefined && draft.seen.includes(id)) || (at !== undefined && (
+      (last && (at < last.at || (at === last.at && last.paused && !paused))) || (cleared && at < cleared.at) || false));
+    if (ignored) return;
+    if (delivery !== undefined) draft.seen = [...draft.seen, id].slice(-MAX_SEEN);
+    if (at !== undefined) draft.events[key] = { at, paused };
+    // An event from before this resume must not pause the jobs again.
+    else if (!paused && !name) draft.events[key] = { at: Math.floor(Date.now() / 1000) * 1000, paused };
+    if (paused) draft.pauses[key] = true;
+    // Without a name, it resumes the jobs that were paused by name too.
+    else for (const each of Object.keys(draft.pauses)) if (each === key || (!name && each.startsWith(pauseKey(issue, "")))) delete draft.pauses[each];
     grant(draft);
   });
-  const jobs = Object.entries(state.jobs).filter(([, number]) => issue === undefined || number === issue);
-  return { jobs: jobs.map(([job, number]) => ({ job, issue: number, paused: isPaused(state, job) })), locks: state.locks };
+  if (ignored) return;
+  const jobs = Object.entries(state.jobs).filter(([, job]) => (issue === undefined || job.issue === issue) && (!name || job.name === name));
+  return { jobs: jobs.map(([job, { issue, name }]) => ({ job, issue, name, paused: isPaused(state, job) })), locks: state.locks };
 };
 
 /**
- * Stops the jobs of an issue, whatever their workflows do, and resolves to their IDs. Their agents and commands have to
- * stop at their next signal. A call to the code host that has already started, such as a merge, can still finish.
+ * Stops the jobs of an issue, or only those with the name `job`, whatever their workflows do. Resolves to their IDs.
+ * Their agents and commands have to stop at their next signal. A call to the code host that has already started, such as
+ * a merge, can still finish.
  */
-export const stopJobs = async (stores: Stores, repo: string, { issue, by }: { issue: number; by: string }) => {
+export const stopJobs = async (stores: Stores, repo: string, { issue, job: name, by }: { issue: number; job?: string; by: string }) => {
   const { jobs } = (await stores.store(RepoQueue, repo.toLowerCase()).get()).state;
-  const stopped = Object.keys(jobs).filter((job) => jobs[job] === issue);
+  const stopped = Object.keys(jobs).filter((job) => jobs[job].issue === issue && (!name || jobs[job].name === name));
   for (const job of stopped) await finishJob(stores, job, { error: `${by} stopped it.` });
   return stopped;
 };

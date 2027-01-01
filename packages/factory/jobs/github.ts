@@ -10,8 +10,18 @@ const pollDelay = (poll: number) => poll < 30 ? 10_000 : 30_000;
 /** Two hours of polls. The pauses of the job don't count, because no poll runs during a pause. */
 const MAX_POLLS = 260;
 
+/** Saves a new version of a pull request. */
+async function* savePull(ports: Ports, hub: HubStep, pull: Extract<Made, { kind: "pull" }>) {
+  yield* save(hub, pull);
+  // The job can have stopped during the call to GitHub, and then nothing else closes the pull request.
+  const stopped = yield* hub.record.select("stopped", ({ end }) => end !== undefined && "error" in end);
+  if (stopped) yield* closePulls(ports, hub);
+}
+
 /** Closes the pull requests of a job that stopped. Resolves to the ones that it closed. A job never fails because of it. */
-export async function* closePulls(ports: Ports, hub: HubStep): AsyncGenerator<any, number[]> {
+export async function* closePulls(ports: Ports, step: HubStep): AsyncGenerator<any, number[]> {
+  // This also cleans up after a job that the outpost no longer has.
+  const hub = { ...step, settings: undefined };
   // A later version of a pull request replaces the earlier one.
   const open = yield* hub.record.select("pulls", ({ made, merged }) => Object.values(Object.fromEntries(
     Object.values(made).filter((each): each is Extract<Made, { kind: "pull" }> => each.kind === "pull").map((each) => [each.candidate.pull, each]),
@@ -38,16 +48,17 @@ export const githubWorkflows = (ports: Ports) => ({
 
   "github.publish": hubStep(ports, v.object({ change: v.string(), title: v.optional(v.string()), body: v.optional(v.string()) }), async function* (hub, params) {
     const { change, title, body } = params;
+    yield* hub.record.update("take", ({ made }) => {
+      const found = find(made, change, "change");
+      if ((found.publishedBy ??= hub.id) !== hub.id) throw new Error("The change is already published.");
+    });
     const { base, previous, run, summary, date } = yield* hub.record.select("change", ({ made }) => find(made, change, "change"));
     const branch = previous?.branch ?? `factory/job-${hub.issue.number}-${hub.id}`;
     const { candidate } = yield* act(ports, hub, "publish", async () => ({
       kind: "publish", base, branch, issue: hub.issue, summary, files: await ports.files.load(run), date,
       ...(previous && { previous: previous.candidate }), ...(title && { title }), ...(body && { body }),
     }), "published");
-    yield* save(hub, { kind: "pull", base, branch, candidate });
-    // The job can have stopped while GitHub opened the pull request, and then nothing else closes it.
-    const stopped = yield* hub.record.select("stopped", ({ end }) => end !== undefined && "error" in end);
-    if (stopped) yield* closePulls(ports, hub);
+    yield* savePull(ports, hub, { kind: "pull", base, branch, candidate });
     return { id: hub.id, number: candidate.pull, head: candidate.head, base: candidate.base };
   }),
 
@@ -72,9 +83,10 @@ export const githubWorkflows = (ports: Ports) => ({
       version: find(made, params.pull, "pull"), base: find(made, params.base, "base").base,
     }));
     const { branch, candidate } = version;
+    if (base.branch !== version.base.branch) throw new Error("The default branch changed.");
     const result = yield* act(ports, hub, "merge", () => ({ kind: "update", base, branch, candidate }), "published", "conflict");
     if (result.kind === "conflict") return { status: "conflict" as const };
-    yield* save(hub, { kind: "pull", base, branch, candidate: result.candidate, mergedInto: params.pull });
+    yield* savePull(ports, hub, { kind: "pull", base, branch, candidate: result.candidate, mergedInto: params.pull });
     const { head, pull } = result.candidate;
     return { status: "merged" as const, pull: { id: hub.id, number: pull, head, base: base.sha } };
   }),

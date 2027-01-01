@@ -1,11 +1,11 @@
-import { DurableObject, env as hubEnv, exports } from "cloudflare:workers";
+import { env as hubEnv, exports } from "cloudflare:workers";
 import { createLocalSdk } from "@notation/durable";
 import { DispatcherObject, inDispatcher, toService, WorkflowService } from "@notation/durable/cloudflare";
 import {
   finishJob, type HubLink, hubWorkflows, instanceWorkflows, type JobParams, JobRecord, type Outcome, pauseJobs, type Ports, publicWorkflows,
   saveAnswer, type Signal, signalRun, type StepRequest, stopJobs, takeRequest,
 } from "@notation/factory/jobs";
-import type { NewJob, PausedJob } from "@notation/factory/router";
+import type { NewJob, PausedJob, PauseRequest } from "@notation/factory/router";
 import { sha256 } from "../lib/sha256.ts";
 
 // Each delivery calls its dispatcher through this class. Durable finds it in the exports of the main module.
@@ -15,11 +15,10 @@ type Namespace<T> = { getByName(name: string): T; get(id: unknown): T; idFromStr
 export type JobsEnv = {
   JOB_HUBS: Namespace<JobHub>;
   JOB_INSTANCES: Namespace<JobInstance>;
-  JOB_USAGE: Namespace<JobUsage>;
   LOADER: { get(id: string, code: () => unknown): { getEntrypoint(name: string): { durableStartDelivery(request: unknown): Promise<void> } } };
 };
 /** The hub's access to the code host and the containers. */
-export type World = Pick<Ports, "act" | "dispatch" | "files" | "issueRepo">;
+export type World = Pick<Ports, "act" | "dispatch" | "files" | "issueRepo" | "usage">;
 
 let worldOf: (env: any) => World;
 /** The main module calls this before anything else. */
@@ -34,6 +33,8 @@ type Context = {
 const CPU_MS = 1_000;
 /** The main module of a workflow's isolate. */
 const SANDBOX = "sandbox.js";
+/** A job that hasn't started after this long never will, for example because the object restarted. */
+const START_MS = 5 * 60_000;
 
 /** The object of a repo's jobs. GitHub doesn't tell upper and lower case apart in a repo's name. */
 const hubOf = (env: JobsEnv, repo: string) => env.JOB_HUBS.getByName(repo.toLowerCase());
@@ -41,9 +42,8 @@ const hubOf = (env: JobsEnv, repo: string) => env.JOB_HUBS.getByName(repo.toLowe
 const jobOf = (env: JobsEnv, repo: string, job: string) => env.JOB_INSTANCES.getByName(JSON.stringify([repo.toLowerCase(), job]));
 
 const portsOf = (env: JobsEnv): Ports => {
-  const usage = () => env.JOB_USAGE.getByName("usage");
   return {
-    act: (repo, action) => worldOf(env).act(repo, action),
+    act: (repo, action, settings) => worldOf(env).act(repo, action, settings),
     dispatch: (run) => worldOf(env).dispatch(run),
     files: {
       save: (run, files) => worldOf(env).files.save(run, files), load: (run) => worldOf(env).files.load(run),
@@ -55,20 +55,10 @@ const portsOf = (env: JobsEnv): Ports => {
       answer: (repo, job, request, outcome) => jobOf(env, repo, job).answer(request, outcome),
       remove: (repo, job) => jobOf(env, repo, job).remove(),
     },
-    usage: { until: async (runtime) => usage().until(runtime), limit: async (runtime, until) => usage().limit(runtime, until) },
+    usage: { until: (runtime) => worldOf(env).usage.until(runtime), limit: (runtime, until) => worldOf(env).usage.limit(runtime, until) },
     now: () => Date.now(),
   };
 };
-
-/** The accounts' usage limits, which the queues of all repos share. */
-export class JobUsage extends DurableObject<JobsEnv> {
-  async until(runtime: string): Promise<number> {
-    return await this.ctx.storage.get(runtime) ?? 0;
-  }
-  async limit(runtime: string, until: number) {
-    await this.ctx.storage.put(runtime, Math.max(until, await this.until(runtime)));
-  }
-}
 
 /** The IDs of the workflows that a repo's workflow can ask the hub for. */
 const stepIds = Object.keys(publicWorkflows({} as Ports));
@@ -84,37 +74,40 @@ export class JobHub extends HubBase {
 
   /**
    * Starts a job for an issue, unless one with the same name still runs for it. GitHub can send two events at the same
-   * time for one issue, such as `opened` and `labeled`. Resolves to the job's ID.
+   * time for one issue, such as `opened` and `labeled`. After the job, only a new label starts another one, unless the job
+   * merged a pull request. Resolves to the job's ID.
    */
-  async enqueueFor(name: string, id: string, params: JobParams, modules: Record<string, string>): Promise<string | undefined> {
-    const key = `active/${name}/${params.issue.number}`;
+  async enqueueFor(action: string, id: string, params: JobParams, modules: Record<string, string>): Promise<string | undefined> {
+    const key = `active/${params.name}/${params.issue.number}`;
     // GitHub can send an event again. One that came during a job must not start another job after it.
     const ignored = `ignored/${id}`;
     if (this.#kv.get(ignored)) return;
-    const active = this.#kv.get<string>(key);
-    if (active !== undefined && active !== id) {
-      const { end } = (await this.durable.runtime.stores.store(JobRecord, active).get()).state;
-      if (!end || this.#kv.get(key) !== active) {
+    const active = this.#kv.get<{ id: string; since: number }>(key);
+    if (active) {
+      const { at, end, merged } = (await this.durable.runtime.stores.store(JobRecord, active.id).get()).state;
+      if (active.id === id && at) return;
+      const isOver = at ? end && !merged && action === "labeled" : Date.now() - active.since > START_MS;
+      if (active.id !== id && (!isOver || this.#kv.get<{ id: string }>(key)?.id !== active.id)) {
         this.#kv.put(ignored, true);
         return;
       }
     }
     // There is no wait between the last read and this write, so only one of two events gets here.
-    this.#kv.put(key, id);
+    this.#kv.put(key, { id, since: Date.now() });
     await this.enqueue(id, params, modules);
     return id;
   }
 
   /** Starts the job that an event asked for. The same event can arrive again, so the job's ID comes from the event's. */
-  async enqueueJob({ delivery, repo, issue, name, agents, secrets, container, connection, origin, program }: NewJob) {
+  async enqueueJob({ action, delivery, repo, issue, name, agents, secrets, container, connection, origin, program }: NewJob) {
     const id = `${name}-${issue.number}-${(await sha256(delivery)).slice(0, 12)}`;
     const { [program.main]: main, ...modules } = program.modules;
     const params: JobParams = {
-      repo, issue: { number: issue.number, title: issue.title, body: issue.body ?? null }, secrets,
+      name, repo, issue: { number: issue.number, title: issue.title, body: issue.body ?? null }, secrets,
       agents: Object.fromEntries(Object.entries(agents).map(([agent, { runtime }]) => [agent, { runtime }])),
       settings: { connection, origin, name, agents, container },
     };
-    return await this.enqueueFor(name, id, params, { ...modules, [SANDBOX]: main! }) !== undefined;
+    return await this.enqueueFor(action, id, params, { ...modules, [SANDBOX]: main! }) !== undefined;
   }
 
   /** Starts a job with the program that its workflow keeps until it ends. */
@@ -129,15 +122,17 @@ export class JobHub extends HubBase {
     return signalRun(this.durable.runtime.stores, this.#ports, run, signal);
   }
 
-  async pause(repo: string, request: { paused: boolean; issue?: number }): Promise<PausedJob[]> {
-    const { jobs, locks } = await pauseJobs(this.durable.runtime.stores, repo, request);
-    return jobs.map(({ job, issue, paused }) => ({
-      issue, name: job.split("-").slice(0, -2).join("-"), paused, running: [],
+  async pause(repo: string, request: PauseRequest): Promise<PausedJob[] | undefined> {
+    const applied = await pauseJobs(this.durable.runtime.stores, repo, request);
+    if (!applied) return;
+    const { jobs, locks } = applied;
+    return jobs.map(({ job, issue, name, paused }) => ({
+      issue, name, paused, running: [],
       locks: Object.keys(locks).filter((name) => locks[name].some((entry) => entry.job === job && entry.granted)),
     }));
   }
 
-  stop(repo: string, request: { issue: number; by: string }) {
+  stop(repo: string, request: { issue: number; job?: string; by: string }) {
     return stopJobs(this.durable.runtime.stores, repo, request);
   }
 

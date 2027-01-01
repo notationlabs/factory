@@ -5,6 +5,7 @@ import { after, test } from "node:test";
 import { evaluateOutpost, jobSnapshot, type Program } from "../../packages/factory/deployer/index.ts";
 import { issueTarget, type JobSettings, type JobSignal, type NewJob, type RouterStore, type Run as ContainerRun, runSignal, startRun } from "@notation/factory/router";
 import { Worker } from "node:worker_threads";
+import { Refusal } from "@notation/factory/jobs";
 import { memoryHub, until } from "./memory-hub.ts";
 import { workerHub } from "./worker-hub.ts";
 import { approve } from "./world.ts";
@@ -72,7 +73,7 @@ test("a label runs the workflow from the repo's own files, and two events for on
 });
 
 const storeFor = (result: string, sent: ContainerRun[]) => ({
-  config: { connections: { "github/gh": { channel: "CHANNEL" } } },
+  config: { connections: { "github/gh": { channel: "CHANNEL" } }, codeHost: { provider: "github", connection: "gh", allow: [{ owner: "acme" }] } },
   channel: () => ({ token: async () => "clone-token" }),
   outpost: async () => outpost,
   rootKey: async () => "root-key",
@@ -90,7 +91,47 @@ test("a runner gets the commit, the agent and a signed ticket, and a command get
   assert.deepEqual([sent[0].runtimes, sent[0].agent.id, sent[0].job!.edit, sent[0].reply.ticket.run], [["claude"], "builder", true, "run_0"]);
   assert.deepEqual([sent[1].runtimes, sent[1].job!.command, sent[1].job!.candidate!.head], [[], { script: "npm test", env: { TITLE: "$(boo)" } }, "h"]);
   await assert.rejects(startRun({ ...request, agent: "builder" }, storeFor("building", sent)), { name: "Error", message: /did not finish building/ });
-  await assert.rejects(startRun({ ...request, agent: "nobody" }, storeFor("queued", sent)), /has no agent nobody/);
+  for (const agent of ["nobody", "toString"]) await assert.rejects(startRun({ ...request, agent }, storeFor("queued", sent)), new RegExp(`has no agent ${agent}`));
+});
+
+test("a run starts only while the hub and the outpost still allow it, and its image can build", async () => {
+  const request = {
+    id: "run_0", repo: "Acme/API", issue: { number: 1, title: "Issue 1", body: null }, secrets: [] as string[], name: "live", command: "npm test",
+    base: { branch: "main", sha: "b" }, settings: { connection: "github/gh", origin: "https://hub.example", name: "feature", agents: outpost.agents, container: { id: "dev" } },
+  };
+  const sent: ContainerRun[] = [];
+  const store = storeFor("queued", sent);
+  const refused = (message: RegExp, changes: object, work = request) => assert.rejects(startRun(work, { ...store, ...changes } as RouterStore), (error: Error) => error instanceof Refusal && message.test(error.message));
+  await refused(/no longer configured/, { config: { ...store.config, codeHost: { ...store.config.codeHost!, allow: [{ owner: "other" }] } } });
+  await refused(/no longer configured/, { outpost: async () => undefined });
+  await refused(/no longer configured/, { outpost: async () => ({ ...outpost, jobs: {} }) });
+  await refused(/no longer grants TOKEN to live/, {}, { ...request, secrets: ["TOKEN"] });
+  await refused(/The build for dev failed/, { deployer: { run: async () => "building" }, deploys: { build: async () => ({ state: "failure" }) } });
+  assert.equal(sent.length, 0);
+});
+
+test("a run that failed without a result is lost, and its reason is kept", () => {
+  const signal = runSignal({ kind: "finish", text: "The run failed: git fetch failed", report: { ms: 5 } });
+  assert.deepEqual(signal, { kind: "lost", reason: "The run failed: git fetch failed" });
+  const odd = runSignal({ kind: "finish", text: "", report: { commit: "c", job: { verdict: "approved", summary: 1 }, files: "a" } as any });
+  assert.deepEqual(odd, { kind: "finish", report: { commit: "c" } });
+});
+
+test("after a job, only a new label starts another one, and never after a merge", async () => {
+  const { world } = hub;
+  const built = (issue: number) => world.runs.filter((run) => run.edit && run.issue.number === issue).length;
+  const label = (delivery: string, issue: number, action = "labeled") => hub.call("acme/api", "enqueueJob", { ...event(delivery, issue), action });
+  assert.equal(await label("merged-again", 1), false, "issue 1 has merged");
+  world.work = () => undefined;
+  assert.equal(await label("first", 2), true);
+  await until(() => built(2) === 1);
+  assert.deepEqual(await hub.call("acme/api", "stop", "Acme/API", { issue: 2, job: "feature", by: "@alice" }).then((jobs: string[]) => jobs.length), 1);
+  await until(() => [...world.comments.values()].some(({ issue, text }) => issue === 2 && /@alice stopped it/.test(text)));
+  world.work = approve;
+  assert.equal(await label("late", 2, "opened"), false);
+  assert.equal(await label("again", 2), true);
+  await until(() => [...world.comments.values()].some(({ issue, text }) => issue === 2 && /It merged/.test(text)), "the second job");
+  assert.equal(built(2), 2);
 });
 
 test("a job can create issues only where the repo's config and the hub both allow it", async () => {

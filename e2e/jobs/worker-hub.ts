@@ -33,7 +33,7 @@ export const workerHub = async (persist?: string, world = new World(), repos = n
     modules: [{ type: "ESModule", path: "hub.js", contents: await bundle("door.ts") }],
     compatibilityDate: "2026-10-12",
     compatibilityFlags: ["nodejs_compat"],
-    durableObjects: { JOB_HUBS: { className: "JobHub", useSQLite: true }, JOB_INSTANCES: { className: "JobInstance", useSQLite: true }, JOB_USAGE: { className: "JobUsage", useSQLite: true } },
+    durableObjects: { JOB_HUBS: { className: "JobHub", useSQLite: true }, JOB_INSTANCES: { className: "JobInstance", useSQLite: true } },
     workerLoaders: { LOADER: {} },
     bindings: { GITHUB_KEY: CREDENTIAL },
     serviceBindings: {
@@ -43,7 +43,9 @@ export const workerHub = async (persist?: string, world = new World(), repos = n
         const body = await request.json() as any;
         const { ports } = world;
         const value = await {
-          act: () => ports.act(body.repo, body.action),
+          act: () => ports.act(body.repo, body.action, body.settings),
+          until: () => ports.usage.until(body.runtime),
+          limit: () => ports.usage.limit(body.runtime, body.until),
           dispatch: () => {
             repos.set(body.id, body.repo);
             return ports.dispatch(body);
@@ -94,7 +96,7 @@ export const workerHub = async (persist?: string, world = new World(), repos = n
     async start(issue: number, workflow = "workflow.ts", repo = REPO, body: string | null = null, limitMs?: number) {
       if (!programs.has(workflow)) programs.set(workflow, bundle(workflow.startsWith("repos/") ? "sandbox.ts" : "service.ts", workflow));
       const params = {
-        repo, issue: { number: issue, title: `Issue ${issue}`, body },
+        name: "feature", repo, issue: { number: issue, title: `Issue ${issue}`, body },
         agents: { builder: { runtime: "claude" }, reviewer: { runtime: "claude" } }, secrets: ["TOKEN"], ...(limitMs && { limitMs }),
       };
       await call(repo, "enqueue", `job-${issue}`, params, { "sandbox.js": await programs.get(workflow) });

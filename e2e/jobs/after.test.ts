@@ -97,3 +97,39 @@ test("a pull request that someone pushed to stays open", async (t) => {
   assert.equal(world.pulls[0].closed, undefined);
   assert.equal(world.comments.get("job-1")!.text, "The job stopped. @alice stopped it.");
 });
+
+test("a stop during an update closes the pull request with its new commit", async (t) => {
+  const hub = hubFor(t);
+  const { world } = hub;
+  const act = world.act.bind(world);
+  world.act = async (action) => {
+    const result = await act(action);
+    if (action.kind === "update") {
+      await hub.stopJobs(1, "@alice");
+      // The job's own clean-up looks for the commit from before the update.
+      await until(() => world.comments.has("job-1"));
+    }
+    return result;
+  };
+  let moved = false;
+  world.work = (run) => {
+    if (run.verdicts && !moved) {
+      moved = true;
+      world.push({ "other.ts": "1" });
+    }
+    return approve(run);
+  };
+  await hub.start(1);
+  await hub.outcome(1);
+  await until(() => world.pulls[0].closed);
+});
+
+test("a job that can't post its outcome still cleans up", async (t) => {
+  const hub = hubFor(t);
+  const { world } = hub;
+  const act = world.act.bind(world);
+  world.act = (action) => action.kind === "notice" && action.marker === "job-1" ? { kind: "blocked", reason: "The issue is locked." } : act(action);
+  await hub.start(1);
+  assert.match(await hub.outcome(1), /It merged/);
+  assert.deepEqual(world.saved, []);
+});

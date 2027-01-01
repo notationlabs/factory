@@ -81,14 +81,18 @@ A workflow can also use Durable's own steps, such as `step.delay`.
 - Its agents and commands have to stop, and their work isn't used.
 - The hub closes the job's pull request, unless it was merged or someone else pushed to it. Reopen it to go on with the change by hand.
 
-The same happens when a workflow throws, and when a job has worked for 24 hours. Pauses don't count towards this limit. Neither do waits for an account's usage limit, or the wait for a lock while the job has no other lock.
+The same happens when a workflow throws, when it asks for more than 500 steps, and when a job has worked for 24 hours. Pauses don't count towards this limit. Neither do waits for an account's usage limit, or the wait for a lock while the job has no other lock.
+
+A stop applies to the jobs on the issue that have the same name as the job with the selector.
 
 ## Isolation
 
-The hub doesn't run the workflow's code itself. Each job has its own Durable Object, and each part of the workflow runs in a new isolate without network access. The code can only ask the hub for the steps on this page. The hub checks each request against its own records, so a workflow can't make up an approval or use another job's pull request.
+The hub doesn't run the workflow's code itself. Each job has its own Durable Object, and each part of the workflow runs in a new isolate without network access. The code can only ask the hub for the steps on this page. The hub checks each request against its own records, so a workflow can't make up an approval or use another job's pull request. Before each step that needs GitHub or a container, the hub also checks that it still serves the repository, and that the outpost's current config still has the job and grants the step's secrets.
 
 ## What is missing
 
 - All steps run in the job's `container`. They can't name [another one](./jobs.md#steps-choose-a-container-for-a-step).
 - There is no [included workflow](./jobs.md#use-the-included-workflow).
 - A paused job always continues with the config that it started with.
+- `factory jobs pause` doesn't list the agents and commands that are still running.
+- Jobs with `durable` and jobs with `run` don't share locks. If a repository has both, they can merge at the same time, and then one of them has to update its pull request. Move all jobs that use the same lock together.

@@ -1,4 +1,4 @@
-import { issueTarget, type JobSettings, type RouterStore, startRun } from "@notation/factory/router";
+import { currentJob, issueTarget, type JobSettings, type RouterStore, startRun } from "@notation/factory/router";
 import type { JobFile, RunRequest } from "@notation/factory/jobs";
 import type { World } from "./durable-jobs.ts";
 import { type RouterEnv, routerStore } from "./router-store.ts";
@@ -12,14 +12,26 @@ const codeHost = ({ config, channel }: RouterStore) => {
   return found;
 };
 
+/** The object that knows until when each runtime's account is out of usage. */
+export const accounts = (env: RouterEnv) => env.JOBS.get(env.JOBS.idFromName("usage"));
+
 /** A value from another Worker can be disposed, and Durable only saves plain ones. */
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
 /** Connects the jobs to the hub's code host and to the containers of the repo's outpost. */
 export const routerWorld = (env: RouterEnv): World => ({
-  act: async (repo, action) => plain(await codeHost(await routerStore(env)).job!(repo, action)),
+  act: async (repo, action, settings) => {
+    const store = await routerStore(env);
+    if (settings) await currentJob(repo, settings as JobSettings, store);
+    return plain(await codeHost(store).job!(repo, action));
+  },
   issueRepo: async (repo, settings, to) => issueTarget(repo, settings as JobSettings, to, await routerStore(env)),
   dispatch: async (run: RunRequest) => startRun(run, await routerStore(env)),
+  // The jobs with `run` use the same accounts.
+  usage: {
+    until: async (runtime) => accounts(env).usage(runtime),
+    limit: async (runtime, until) => { await accounts(env).usage(runtime, until); },
+  },
   files: {
     save: async (run, files) => { await env.FACTORY_BUCKET.put(filesKey(run), JSON.stringify(files)); },
     load: async (run) => {

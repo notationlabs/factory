@@ -39,7 +39,7 @@ async function* attempt(ports: Ports, hub: HubStep, work: Work) {
   const { step, job, repo, issue, record } = hub;
   const { known, missing, settings } = yield* record.select("config", ({ agents, secrets, settings }) => ({
     settings,
-    known: work.agent === undefined ? undefined : agents[work.agent], missing: work.secrets.filter((name) => !secrets.includes(name)),
+    known: work.agent !== undefined && Object.hasOwn(agents, work.agent) ? agents[work.agent] : undefined, missing: work.secrets.filter((name) => !secrets.includes(name)),
   }));
   if (missing.length) throw new Error(`Add ${missing.join(", ")} to the secrets of the job, so that ${work.name} can use them.`);
   if (work.agent !== undefined && !known) throw new Error(`The outpost has no agent ${work.agent}.`);
@@ -54,10 +54,14 @@ async function* attempt(ports: Ports, hub: HubStep, work: Work) {
         return { until, wait: Math.max(0, until - ports.now()) };
       });
       if (wait) {
-        yield* act(ports, hub, `announce:${n}`, () => ({
-          kind: "notice", issue: issue.number, marker: `${job}:usage:${runtime}`, update: true,
-          text: `The job is waiting because the \`${runtime}\` account reached its usage limit. Factory will try again at ${new Date(until).toISOString()}.`,
-        }), "notified");
+        try {
+          yield* act(ports, hub, `announce:${n}`, () => ({
+            kind: "notice", issue: issue.number, marker: `${job}:usage:${runtime}`, update: true,
+            text: `The job is waiting because the \`${runtime}\` account reached its usage limit. Factory will try again at ${new Date(until).toISOString()}.`,
+          }), "notified");
+        } catch {
+          // A locked issue can't get comments. The job waits all the same.
+        }
         yield* uncounted(ports, hub, `rest:${n}`, () => step.delay(`rest:${n}`, wait));
         // The account can have run out again, and a person can have paused the job.
         continue;
@@ -118,14 +122,16 @@ const checkReport = ({ name, base, candidate }: Work, report: Report) => {
 export const factoryWorkflows = (ports: Ports) => ({
   "factory.edit": hubStep(ports, v.object({ ...agentParams, base: v.optional(v.string()) }), async function* (hub, params) {
     const { name, secrets, agent, context, notes } = params;
-    const { base, candidate, branch } = yield* hub.record.select("at", ({ made }) => ({
-      ...target(made, params.at), ...(params.base !== undefined && { base: find(made, params.base, "base").base }),
-    }) as ReturnType<typeof target>);
+    const { base, candidate, branch, known } = yield* hub.record.select("at", ({ made }) => {
+      const at = target(made, params.at);
+      return { ...at, known: at.base.branch, base: params.base === undefined ? at.base : find(made, params.base, "base").base };
+    });
+    if (base.branch !== known) throw new Error("The default branch changed.");
     const work = { name, secrets, agent, context, notes, base, candidate, edit: true };
     const { run, report } = yield* attempt(ports, hub, work);
     checkReport(work, report);
-    const { summary = "", files } = report;
-    if (!files?.length) throw new Error(`${name} supplied no changes. ${summary}`);
+    const { verdict, summary = "", files } = report;
+    if (verdict !== "approved" || !files?.length) throw new Error(`${name} supplied no changes. ${summary}`);
     const date = yield* hub.step.run("date", () => new Date(ports.now()).toISOString());
     yield* save(hub, { kind: "change", base, summary, date, run, ...(candidate && branch && { previous: { candidate, branch } }) });
     return { id: hub.id, summary, files, ...notesOf(notes, report) };
@@ -157,18 +163,25 @@ export const factoryWorkflows = (ports: Ports) => ({
   "factory.lock": hubStep(ports, v.object({ name: v.string(), limit: v.pipe(v.number(), v.integer(), v.minValue(1)) }), async function* (hub, { name, limit }) {
     const { step, repo, job, id } = hub;
     const queue = queueOf(step, repo);
-    const { state: { locks } } = yield* queue.update("ask", (draft) => {
+    yield* queue.update("ask", (draft) => {
       if (!(job in draft.jobs)) return;
       const entries = Object.hasOwn(draft.locks, name) ? draft.locks[name] : (draft.locks[name] = []);
       if (entries.some((entry) => entry.job === job)) throw new Error(`The job already has or waits for the lock ${name}.`);
       entries.push({ id, job, limit, granted: false });
       grant(draft);
     });
-    const turn = () => queue.when("turn", ({ jobs, locks }) => !(job in jobs) ? "ended" : locks[name]?.find((entry) => entry.id === id)?.granted && "granted");
-    // Two jobs that each wait for the other's lock would wait forever. So the time counts for a job that has a lock.
-    const hasLock = Object.values(locks).flat().some((entry) => entry.job === job && entry.granted);
-    const state = yield* hasLock ? turn() : uncounted(ports, hub, "line", turn);
+    const turn = (key: string, untilOther: boolean) => queue.when(key, ({ jobs, locks }) => {
+      if (!(job in jobs)) return "ended";
+      const entry = Object.hasOwn(locks, name) ? locks[name].find((entry) => entry.id === id) : undefined;
+      if (!entry) return "released";
+      if (entry.granted) return "granted";
+      return untilOther && Object.values(locks).flat().some((entry) => entry.job === job && entry.granted) && "other";
+    });
+    // Two jobs that each wait for the other's lock would wait forever. So the time counts once the job has any lock.
+    let state = yield* uncounted(ports, hub, "line", () => turn("free", true));
+    if (state === "other") state = yield* turn("turn", false);
     if (state === "ended") throw new Error("The job has ended.");
+    if (state === "released") throw new Error(`The workflow gave up the lock ${name} before it had it.`);
     return { id };
   }),
 
@@ -181,7 +194,11 @@ export const factoryWorkflows = (ports: Ports) => ({
   }),
 });
 
-export type JobParams = Pick<JobState, "repo" | "issue" | "agents" | "secrets" | "settings"> & { limitMs?: number };
+export type JobParams = Pick<JobState, "repo" | "issue" | "agents" | "secrets" | "settings"> & {
+  /** The name that the outpost gave the job. */
+  name: string;
+  limitMs?: number;
+};
 
 /** Waits until the job ends, and ends it when its time is up. */
 async function* endOf(ports: Ports, { step, record }: Pick<HubStep, "step" | "record">) {
@@ -204,12 +221,12 @@ async function* endOf(ports: Ports, { step, record }: Pick<HubStep, "step" | "re
  */
 export const jobWorkflow = (ports: Ports) =>
   workflow<JobParams, string>(async function* (step, event) {
-    const { repo, issue, agents, secrets, settings, limitMs = LIMIT_MS } = event.params;
+    const { name, repo, issue, agents, secrets, settings, limitMs = LIMIT_MS } = event.params;
     const job = event.executionId;
     const queue = queueOf(step, repo);
     const record = step.store(JobRecord, { id: job });
     yield* record.update("open", (draft) => { Object.assign(draft, { repo, issue, agents, secrets, limitMs, ...(settings !== undefined && { settings }), at: ports.now() }); });
-    yield* queue.update("join", (draft) => { draft.jobs[job] = issue.number; });
+    yield* queue.update("join", (draft) => { draft.jobs[job] = { issue: issue.number, name }; });
     yield* step.run("start", () => deliver(() => ports.jobs.start(repo, job, { repo, issue })));
     const end = yield* endOf(ports, { step, record });
     const outcome = "error" in end ? `The job stopped. ${end.error}` : `The job finished.${end.result === undefined ? "" : ` ${end.result}`}`;
@@ -221,7 +238,11 @@ export const jobWorkflow = (ports: Ports) =>
     const hub: HubStep = { step, id: job, job, repo, issue, record };
     const closed = "error" in end ? yield* closePulls(ports, hub) : [];
     const text = [outcome, ...closed.map((pull) => `It closed #${pull}. Reopen it to go on with the change by hand.`)].join(" ");
-    yield* act(ports, hub, "post", () => ({ kind: "notice", issue: issue.number, marker: job, text }), "notified");
+    try {
+      yield* act(ports, hub, "post", () => ({ kind: "notice", issue: issue.number, marker: job, text }), "notified");
+    } catch {
+      // An issue that can't get comments, such as a deleted one, must not prevent the clean-up.
+    }
     yield* step.run("files", () => deliver(() => ports.files.remove(job)));
     yield* step.run("remove", () => deliver(() => ports.jobs.remove(repo, job)));
     return outcome;

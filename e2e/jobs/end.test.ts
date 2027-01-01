@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { workflow } from "@notation/durable";
 import { JobRecord, RepoQueue } from "@notation/factory/jobs";
-import { lock } from "@notation/factory/steps";
+import { callHub, lock } from "@notation/factory/steps";
+import * as github from "@notation/factory-github/steps";
 import shipIssue from "./workflow.ts";
 import { memoryHub, REPO, until } from "./memory-hub.ts";
 import stuck from "./repos/stuck.ts";
@@ -149,4 +150,59 @@ test("a stop ends a paused job", async (t) => {
   await hub.stopJobs(1, "@alice");
   assert.match(await hub.outcome(1), /@alice stopped it/);
   assert.equal(hub.world.runs.length, 0);
+});
+
+/** A repo's workflow that takes a lock and never ends. */
+const holding = (name: string) => workflow<any, any>(async function* (step) {
+  yield* lock(step, "hold", { name }, async function* () {
+    for (let n = 0; ; n++) yield* step.delay(`wait:${n}`, 1000);
+  });
+});
+
+test("the time of a job counts once it has any lock, also if it asked for several at the same time", async (t) => {
+  const greedy = workflow<any, string>(async function* (step) {
+    yield* step.all("locks", ["a", "b"].map((name) => callHub(step, name, "factory.lock", { name, limit: 1 })));
+    return "It has both.";
+  });
+  const hub = hubFor(t, { "job-1": holding("a"), "job-2": holding("b"), "job-3": greedy });
+  for (const issue of [1, 2]) await hub.start(issue);
+  await until(async () => (await hub.queue()).locks.a && (await hub.queue()).locks.b);
+  await hub.start(3);
+  await until(async () => await hub.waits(3) === 2);
+  await hub.stopJobs(1, "@alice");
+  await until(async () => await hub.waits(3) === 0);
+  await hub.stopJobs(2, "@alice");
+  assert.match(await hub.outcome(3), /It has both/);
+});
+
+test("a workflow that gives up a lock before it has it can't stop its clock", async (t) => {
+  const hub = hubFor(t, { "job-1": holding("merge"), "job-2": holding("merge") });
+  await hub.start(1);
+  await until(async () => (await hub.queue()).locks.merge);
+  await hub.start(2);
+  await until(() => hub.waits(2));
+  // This is what `factory.unlock` does.
+  await hub.stores.store(RepoQueue, REPO).update((draft) => { draft.locks.merge = draft.locks.merge.filter(({ job }) => job === "job-1"); });
+  assert.match(await hub.outcome(2), /gave up the lock merge/);
+  assert.equal(await hub.waits(2), 0);
+});
+
+test("a job that asks for more than 500 steps stops", async (t) => {
+  const endless = workflow<any, any>(async function* (step) {
+    for (let n = 0; ; n++) yield* github.base(step, `base:${n}`);
+  });
+  const hub = hubFor(t, { "job-1": endless });
+  // The count starts high, so that the test is quick.
+  await hub.start(1);
+  await until(async () => (await hub.stores.store(JobRecord, "job-1").get()).state.steps > 1);
+  await hub.stores.store(JobRecord, "job-1").update((draft) => { draft.steps += 490; });
+  assert.match(await hub.outcome(1), /more than 500 steps/);
+});
+
+test("a stop ends only the jobs with the name that it's for", async (t) => {
+  const hub = hubFor(t, { "job-1": stuck });
+  await hub.start(1, "feature");
+  await until(async () => (await hub.queue()).locks.merge);
+  assert.deepEqual(await hub.stopJobs(1, "@alice", "docs"), []);
+  assert.deepEqual(await hub.stopJobs(1, "@alice", "feature"), ["job-1"]);
 });

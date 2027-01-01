@@ -19,7 +19,7 @@ export type OutpostCheck = { problem?: TokenProblem; warnings: string[] };
 
 /**
  * Checks a repo's evaluated outpost config against the hub:
- * 1. Warns about each trigger, and each `pause` or `resume` of a job, that no event can reach, since the hub doesn't
+ * 1. Warns about each trigger, and each `pause`, `resume` or `stop` of a job, that no event can reach, since the hub doesn't
  *    have its connection, or its channel is scoped to another repo.
  * 2. Has the code host or a token provider check that it can mint a token
  *    for each policy that a container lists. The first one that it can't is
@@ -32,9 +32,10 @@ export const checkOutpost = async (repo: string, outpost: OutpostConfig, hub: Ch
   const warnings: string[] = [];
   const selectors = [
     ...Object.entries(outpost.triggers ?? {}).map(([id, trigger]) => [`The trigger ${id} can never run`, trigger] as const),
-    ...Object.entries(outpost.jobs ?? {}).flatMap(([id, { pause, resume }]) => [
+    ...Object.entries(outpost.jobs ?? {}).flatMap(([id, { pause, resume, stop }]) => [
       ...(pause ? [[`No event can pause the job ${id}`, pause] as const] : []),
       ...(resume ? [[`No event can resume the job ${id}`, resume] as const] : []),
+      ...(stop ? [[`No event can stop the job ${id}`, stop] as const] : []),
     ]),
   ];
   for (const [effect, { channel }] of selectors) {

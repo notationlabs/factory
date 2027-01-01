@@ -29,4 +29,4 @@ export class ServiceGateway extends WorkerEntrypoint<RouterEnv> {
 export { DeliveryInbox } from "./inbox.ts";
 export { RepoSync } from "./repo-sync.ts";
 export { JobQueue } from "./job-queue.ts";
-export { DispatcherConnection, InstanceWorkflows, JobHub, JobInstance, JobUsage } from "./durable-jobs.ts";
+export { DispatcherConnection, InstanceWorkflows, JobHub, JobInstance } from "./durable-jobs.ts";

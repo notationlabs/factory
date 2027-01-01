@@ -33,10 +33,13 @@ export type RunRequest = {
 
 /** The hub's access to the world. Only the hub's own workflows call it, so a repo's workflow never sees a credential. */
 export type Ports = {
-  /** Does a job's action on the code host. It must be safe to repeat, as the one of the GitHub channel is. */
-  act(repo: string, action: JobAction): Promise<JobResponse>;
   /**
-   * Starts a runner in a new container. A second runner with the same ID can't claim the run. If this throws, the job
+   * Does a job's action on the code host. It must be safe to repeat, as the one of the GitHub channel is. With the job's
+   * `settings`, it throws a `Refusal` if the hub no longer serves the repo or the outpost no longer has the job.
+   */
+  act(repo: string, action: JobAction, settings?: unknown): Promise<JobResponse>;
+  /**
+   * Starts a runner in a new container, if the hub and the outpost's current config still allow it. A second runner with the same ID can't claim the run. If this throws, the job
    * tries again for 45 minutes, in which an image can finish building. A `Refusal` fails the step at once.
    */
   dispatch(run: RunRequest): Promise<void>;

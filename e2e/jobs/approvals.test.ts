@@ -150,3 +150,20 @@ test("a run that the workflow left behind can't start after the job ended", asyn
   assert.equal(accepted, false);
   assert.equal(world.moments.length, 0);
 });
+
+test("a change is published once", async (t) => {
+  const { text, world } = await attempt(t, async function* (step) {
+    const change = yield* edit(step, "edit", builder, { at: yield* github.base(step, "main") });
+    yield* github.publish(step, "one", change);
+    yield* github.publish(step, "two", change);
+  });
+  assert.match(text, /The change is already published/);
+  assert.equal(world.pulls.length, 1);
+});
+
+test("the hub starts only steps that a workflow can ask for", async (t) => {
+  const hub = memoryHub(workflow<any, any>(async function* () {}));
+  t.after(() => hub.stop());
+  await hub.request("job-1", { id: "a", workflowId: "job", params: {} });
+  assert.equal((await hub.sdk.runtime.executions.list()).executions.length, 0);
+});

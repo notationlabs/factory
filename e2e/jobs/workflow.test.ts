@@ -24,7 +24,7 @@ test("ten jobs build four at a time, test and review together, and merge in turn
   // The tests and reviews take longer than the builds, so they pile up.
   world.duration = (run) => run.edit ? 30 : 1_500;
   const issues = Array.from({ length: 10 }, (_, i) => i + 1);
-  await Promise.all(issues.map(start));
+  await Promise.all(issues.map((issue) => start(issue)));
   for (const issue of issues) assert.match(await outcome(issue), /It merged/);
   assert.equal(world.peak("build"), 4);
   assert.ok(world.peak("review") > 4, "the limit on builds doesn't limit the reviews");

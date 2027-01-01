@@ -1,5 +1,13 @@
 # @notation/factory-slack
 
+## 0.26.1
+
+### Patch Changes
+
+- a516b81: Publish from GitHub Actions, with a provenance statement that links the package to its source commit.
+- Updated dependencies [a516b81]
+  - @notation/factory@0.26.1
+
 ## 0.26.0
 
 ### Patch Changes

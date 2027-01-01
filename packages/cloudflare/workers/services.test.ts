@@ -28,6 +28,8 @@ test("a request names the conversation of the run that has the worktree, and a c
   for (const run of [taken("r1", "github:acme/api#42"), taken("r2", "github:acme/api#43")]) runs = noteRun(runs, run);
   assert.deepEqual(Object.keys(runs), ["r1", "r2"]);
   assert.equal(runs.r2!.agent, "coder");
+  const long = { ...taken("r3", "github:acme/api#45"), timeoutMs: 200 * 60 * 60_000 };
+  assert.ok(noteRun(runs, long, Date.now() + 8 * 24 * 60 * 60_000).r1);
   assert.equal(runningConversation(runs, ["r2"]), "github:acme/api#43");
   assert.equal(runningConversation(runs, ["unknown"]), undefined);
   assert.equal(runningConversation(runs, []), undefined);

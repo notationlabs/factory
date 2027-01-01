@@ -27,7 +27,7 @@ The router rejects timestamps outside the 5-minute `SYNC_MAX_SKEW_MS` window or 
 
 ## Signed run tickets
 
-Because a run may wait behind an image build or in a worktree queue before starting, dispatch mints two 24-hour (`REPLY_TTL_MS`) HMAC-signed tickets:
+Because a run may wait behind an image build or in a worktree queue before starting, dispatch mints two HMAC-signed tickets. They last for the container's `runTimeout` plus 24 hours (`replyTtl`):
 
 | Ticket | Route and scope |
 | :--- | :--- |

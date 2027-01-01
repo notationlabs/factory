@@ -12,12 +12,10 @@ export const parseTimeout = (value: string): number | undefined => {
   return ms >= MIN_MS && Number.isSafeInteger(ms) ? ms : undefined;
 };
 
-/** The schema of the option `name`, which takes a timeout. */
+/** The schema of the option `name`, which takes a timeout and gives its milliseconds. */
 export const timeoutOption = (name: string) =>
   v.pipe(
     v.string(),
-    v.check(
-      (value) => parseTimeout(value) !== undefined,
-      `${name} is a number of seconds, minutes or hours, of at least 1 minute, such as "45m" or "48h".`,
-    ),
+    v.transform(parseTimeout),
+    v.number(`${name} is a number of seconds, minutes or hours, of at least 1 minute, such as "45m" or "48h".`),
   );

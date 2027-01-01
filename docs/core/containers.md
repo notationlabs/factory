@@ -24,8 +24,8 @@ const dev = new Container("dev", {
 | :--- | :--- |
 | `image` | Dockerfile path relative to `.factory/`, built with `.factory/` as context |
 | `instanceType` | Machine size: a provider's size name, or `{ vcpu, memoryMib, diskMb }`; defaults to `"standard-1"` on Cloudflare |
-| `runTimeout` | Longest that an agent may take in one run, such as `"45m"` or `"4h"`, and at least 1 minute; defaults to `"2h"`. There is no maximum |
-| `idleTimeout` | Longest that an agent may go without any output, such as `"30m"`, and at least 1 minute; defaults to `"2h"`. An agent has no output while it waits for a command, so set this longer than its longest command |
+| `runTimeout` | Longest that an agent may take in one run, such as `"45m"` or `"4h"`, and at least 1 minute; defaults to `"2h"`. There is no maximum. A job with `durable` also has [its own `timeout`](./durable-jobs.md#stop-a-job), which defaults to `"24h"` |
+| `idleTimeout` | Longest that an agent, or [a command of a job](./jobs.md#steps), may go without any output, such as `"30m"`, and at least 1 minute; defaults to `"2h"`. An agent has no output while it waits for a command, so set this longer than the longest command |
 | `runtimes` | List of unique runtime definitions whose credentials and CLIs the container needs. Without any, it can only run the [commands of jobs](./jobs.md#steps-choose-a-container-for-a-step) |
 | `policies` | List of policy objects whose short-lived tokens the container may request |
 | `files` | Map of `~/...` target paths to `.factory/` file paths or inline JSON objects |

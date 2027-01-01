@@ -151,7 +151,7 @@ export type Run = {
   files: ContainerEntry["files"];
   /** The longest that the agent may take. */
   timeoutMs?: number;
-  /** The longest that the agent may go without any output. */
+  /** The longest that the agent, or the command of a job, may go without any output. */
   idleTimeoutMs?: number;
   agent: { id: string } & AgentEntry;
   /**

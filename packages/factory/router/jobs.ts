@@ -580,11 +580,11 @@ const settle = (
   if (!isOut(current, watch)) return undefined;
   if (isReported(watch)) return { outcome: accept(job, step, watch.end.report!, now) };
   const until = watch && step.kind !== "exec" ? usageUntil(watch) : undefined;
+  const report = watch?.end?.kind === "finish" ? watch.end.report : undefined;
+  const resume = report && (until || report.timedOut)
+    ? { run: current.id, origin: current.resume?.origin ?? current.id, sessionId: report.sessionId }
+    : current.resume;
   if (until) {
-    const report = watch?.end?.kind === "finish" ? watch.end.report : undefined;
-    const resume = report
-      ? { run: current.id, origin: current.resume?.origin ?? current.id, sessionId: report.sessionId }
-      : current.resume;
     step.attempt = { id: crypto.randomUUID(), since: now, retries: current.retries, ran: hasRun(current, watch), until, resume };
     return "replaced";
   }
@@ -596,10 +596,6 @@ const settle = (
     const error = watch?.end?.kind === "finish" ? watch.end.text : "The runner stopped responding.";
     throw new StepError(`${name} exhausted its retries on run ${current.id}. ${error.slice(0, 1000)}`);
   }
-  const stopped = watch?.end?.kind === "finish" && watch.end.report?.timedOut ? watch.end.report : undefined;
-  const resume = stopped
-    ? { run: current.id, origin: current.resume?.origin ?? current.id, sessionId: stopped.sessionId }
-    : current.resume;
   step.attempt = { id: crypto.randomUUID(), since: now, retries: current.retries + 1, ran: hasRun(current, watch), resume };
   return "replaced";
 };

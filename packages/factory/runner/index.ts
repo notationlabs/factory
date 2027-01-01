@@ -1852,7 +1852,7 @@ const jobCommand = async (run: Run, cwd: string, trusted: string, signal: AbortS
   const { command, secrets, base } = run.job!;
   const pick = (names: string[]) => Object.fromEntries(names.flatMap((name) => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
   const result = await exec("sh", ["-c", command!.script], {
-    cwd, timeout: run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS, signal,
+    cwd, timeout: run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS, idleTimeout: run.idleTimeoutMs, signal,
     env: { ...pick(["PATH", "HOME", "TMPDIR", "LANG", "CI"]), ...command!.env, ...pick(secrets), FACTORY_BASE_SHA: base.sha, FACTORY_BASE_DIR: trusted },
   });
   return {
@@ -1877,6 +1877,8 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
     const key = `jobs/${resume.run}/checkout.bundle`;
     try {
       if (!await restoreWorktree(run, { ...worktree, key }, repo)) throw new Error("The saved checkout is missing.");
+      // A reviewer that was stopped can have changed files, and its run fails if they stay changed.
+      if (!edit) await git(["reset", "--quiet", "--hard", revision], { cwd });
     } catch (error) {
       log({ run: run.id, state: "job checkout restore failed", key, error: message(error) });
       // Git may have registered the worktree before it failed to restore the files.

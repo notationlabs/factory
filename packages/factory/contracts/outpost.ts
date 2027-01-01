@@ -36,7 +36,7 @@ export type ContainerEntry = {
   instanceType?: string | CustomInstanceType;
   /** The longest that an agent may take in one run. An outpost deployed before this existed has none, and gets the runner's default. */
   runTimeoutMs?: number;
-  /** The longest that an agent may go without any output. An outpost deployed before this existed has none, and its agents have no such limit. */
+  /** The longest that an agent, or a command of a job, may go without any output. An outpost deployed before this existed has none, and then there is no such limit. */
   idleTimeoutMs?: number;
   runtimes: string[];
   policies: string[];

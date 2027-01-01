@@ -4,7 +4,7 @@ import type { WorkflowGenerator } from "@notation/durable/runtime";
 import type { JobIssue, Workflow } from "../contracts/job.ts";
 import type { JobEntry } from "../contracts/outpost.ts";
 import { isRepoName } from "../lib/repos.ts";
-import { parseTimeout, timeoutOption } from "../lib/timeout.ts";
+import { timeoutOption } from "../lib/timeout.ts";
 import { declareNodes, findMisplacedNode, nodesOf, type PullRequestOptions, runNodes } from "../workflows/reviewed-pull-request.ts";
 import type { Container } from "./container.ts";
 import { OutpostGroup } from "./outpost.ts";
@@ -77,7 +77,7 @@ export class Job extends OutpostGroup {
     let run: Workflow | undefined;
     const durable = "durable" in options ? options.durable : undefined;
     const stop = "durable" in options ? options.stop : undefined;
-    const timeout = "durable" in options && options.timeout !== undefined ? v.parse(timeoutOption("timeout"), options.timeout) : undefined;
+    const timeoutMs = "durable" in options ? v.parse(v.optional(timeoutOption("timeout")), options.timeout) : undefined;
     let secrets: string[];
     let issueRepos: string[] = [];
     let old: Pick<JobEntry, "nodes" | "requiredChecks"> | undefined;
@@ -119,7 +119,7 @@ export class Job extends OutpostGroup {
           match: { ...match, labels: match.labels, from: match.from, actions: event.jobActions },
           container: container.id,
           secrets,
-          ...(timeout && { timeoutMs: parseTimeout(timeout) }),
+          ...(timeoutMs && { timeoutMs }),
           ...(issueRepos.length && { issueRepos }),
           ...(pause && {
             pause: {

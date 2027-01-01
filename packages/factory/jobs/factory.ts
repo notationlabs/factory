@@ -219,7 +219,7 @@ async function* endOf(ports: Ports, { record }: Pick<HubStep, "record">) {
       const now = ports.now();
       return { now, left: timeLeft(state, now), limitMs: state.limitMs };
     });
-    if (left <= 0) yield* record.update("limit", (draft) => { draft.end ??= { error: `It reached its time limit of ${limitMs / 3_600_000} hours.` }; });
+    if (left <= 0) yield* record.update("limit", (draft) => { draft.end ??= { error: `It reached its time limit of ${limitMs % 3_600_000 ? `${limitMs / 60_000} minutes` : `${limitMs / 3_600_000} hours`}.` }; });
     const ended = yield* record.when(`end:${n}`, ({ end }) => end, { deadline: now + Math.max(left, 0) });
     if (ended.status === "matched") return ended.value;
   }

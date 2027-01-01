@@ -93,6 +93,14 @@ case "$prompt" in
             echo draft > untracked.txt
             exec sleep 30 ;;
         esac ;;
+      *"job fixture scratch"*)
+        case "$*" in
+          *"--resume s-job-scratch"*) ;;
+          *)
+            echo before-stall >> "$transcript"
+            echo changed >> README.md
+            exec sleep 30 ;;
+        esac ;;
       *"job fixture badlogin"*)
         echo '{"type":"result","is_error":true,"result":"401 Unauthorized: invalid token abc123 @everyone"}'
         exit 1 ;;
@@ -742,6 +750,20 @@ test("a new container goes on with the work of a job's agent that was stopped at
       await startRunner();
     });
   }
+});
+
+test("a reviewer that was stopped goes on without the changes that it made to the files", async () => {
+  const { body, report } = await jobReply("scratch", { verdicts: ["approved"] }, {}, { idleTimeoutMs: 1000 });
+  await idle();
+  await sleepContainer();
+  await startRunner();
+  const { job } = await jobRun("scratch", { verdicts: ["approved"], resume: { run: body.id, origin: body.id, sessionId: report!.sessionId } });
+  assert.equal(job.verdict, "approved");
+});
+
+test("a job's command without output is stopped at the idle limit", async () => {
+  const { report } = await jobRun("quiet", { command: { script: "echo started; exec sleep 30" } }, {}, { idleTimeoutMs: 1000 });
+  assert.deepEqual(report.command, { code: null, stdout: "started\n", stderr: "" });
 });
 
 test("an unreadable checkout starts the step over and an unreadable transcript keeps the checkout", async (t) => {

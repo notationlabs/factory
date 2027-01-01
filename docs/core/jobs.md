@@ -163,7 +163,7 @@ new Job("feature", {
 });
 ```
 
-The step gets the container's image, machine size, `files` and `runTimeout`. Each step still starts with a fresh checkout, so a file that one step writes isn't there in the next one, whichever containers they use.
+The step gets the container's image, machine size, `files`, `runTimeout` and `idleTimeout`. Each step still starts with a fresh checkout, so a file that one step writes isn't there in the next one, whichever containers they use.
 
 An agent needs a container with its runtime. If the container doesn't have it, the step throws before an instance starts. A command doesn't need a runtime, so its container can leave out `runtimes`.
 

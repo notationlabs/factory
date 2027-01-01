@@ -36,7 +36,7 @@ new Container(id, {
 | `image` | Optional Dockerfile path relative to `.factory/`, defaults to provider default image |
 | `instanceType` | Optional machine size: a size name for the hub provider, or `{ vcpu, memoryMib, diskMb }` |
 | `runTimeout` | Optional time limit for each run, in seconds, minutes or hours, and at least 1 minute, defaults to `"2h"`. There is no maximum |
-| `idleTimeout` | Optional limit on how long an agent may go without any output, and at least 1 minute, defaults to `"2h"` |
+| `idleTimeout` | Optional limit on how long an agent, or a command of a job, may go without any output, and at least 1 minute, defaults to `"2h"` |
 | `runtimes` | Optional `Runtime[]` array defaulting to `[]`, must not repeat runtime IDs |
 | `policies` | Optional `PolicyContract[]` array defaulting to `[]` |
 | `files` | Optional map of `~/...` targets to `.factory/` paths or JSON objects, defaults to `{}` |

@@ -1,6 +1,6 @@
 import * as v from "valibot";
 import type { PolicyContract, Runtime } from "../contracts/outpost.ts";
-import { parseTimeout, timeoutOption } from "../lib/timeout.ts";
+import { timeoutOption } from "../lib/timeout.ts";
 import { OutpostGroup } from "./outpost.ts";
 
 const containerConfig = v.object({
@@ -29,9 +29,9 @@ const containerConfig = v.object({
    */
   runTimeout: v.optional(timeoutOption("runTimeout"), "2h"),
   /**
-   * The longest that an agent may go without any output, such as `"30m"`,
-   * and at least 1 minute. At the limit, Factory stops the agent and saves
-   * its work. An agent has no output while it waits for a command, so this
+   * The longest that an agent, or a command of a job, may go without any
+   * output, such as `"30m"`, and at least 1 minute. At the limit, Factory
+   * stops it, and saves an agent's work. An agent has no output while it waits for a command, so this
    * must be longer than its longest command.
    */
   idleTimeout: v.optional(timeoutOption("idleTimeout"), "2h"),
@@ -84,8 +84,8 @@ export class Container extends OutpostGroup<ContainerConfig> {
         [id]: {
           ...(image && { image }),
           ...(instanceType && { instanceType }),
-          runTimeoutMs: parseTimeout(runTimeout),
-          idleTimeoutMs: parseTimeout(idleTimeout),
+          runTimeoutMs: runTimeout,
+          idleTimeoutMs: idleTimeout,
           runtimes: runtimes.map((r) => r.id),
           policies: policies.map((p) => p.id),
           files,

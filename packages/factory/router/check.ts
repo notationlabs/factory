@@ -48,6 +48,9 @@ export const checkOutpost = async (repo: string, outpost: OutpostConfig, hub: Ch
     }
   }
   for (const [id, job] of Object.entries(outpost.jobs ?? {})) {
+    if (job.stop && outpost.channels?.[job.stop.channel]?.provider !== "github") {
+      warnings.push(`No event can stop the job ${id}, since stop takes only events on a GitHub issue.`);
+    }
     const target = outpost.channels?.[job.channel];
     if (target?.provider !== "github" || target.scope !== repo || hub.codeHost.provider !== "github" ||
         target.connection !== hub.codeHost.connection || !hub.connections.includes(`github/${target.connection}`)) {

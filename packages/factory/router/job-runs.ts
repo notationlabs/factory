@@ -92,7 +92,8 @@ export const runSignal = (event: JobSignal, now = Date.now()): Signal => {
   if (!report) return { kind: "lost", unclaimed: true, reason: event.text.slice(0, 1000) };
   // The runner reports a run that failed, such as an agent that crashed, without a result.
   if (!report.job && !report.command && !report.usageLimit) return { kind: "lost", reason: event.text.slice(0, 1000) };
-  const { commit = "", usageLimit, sessionId } = report;
+  const { usageLimit, sessionId } = report;
+  const commit = typeof report.commit === "string" ? report.commit : "";
   // A report with a wrong type has no result, so the step fails.
   const job = typeof report.job?.verdict === "string" && typeof report.job.summary === "string" ? report.job : undefined;
   const command = typeof report.command?.stdout === "string" && typeof report.command.stderr === "string" ? report.command : undefined;
@@ -106,7 +107,7 @@ export const runSignal = (event: JobSignal, now = Date.now()): Signal => {
       commit,
       ...(job && { verdict: job.verdict, summary: shorten(job.summary) }),
       ...(typeof job?.notes === "string" && { notes: shorten(job.notes.trim(), MAX_NOTES, "notes") }),
-      ...(command && { command: { code: typeof command.code === "number" ? command.code : null, stdout: command.stdout, stderr: command.stderr } }),
+      ...(command && { command: { code: Number.isInteger(command.code) ? command.code : null, stdout: command.stdout, stderr: command.stderr } }),
       ...(files && { files }),
       ...(usageLimit && !report.job && !report.command && { usageLimit: known ? { resetsAt } : {} }),
       ...(typeof sessionId === "string" && { sessionId }),

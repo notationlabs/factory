@@ -26,7 +26,7 @@ export const connectWorld = (connect: (env: any) => World) => { worldOf = connec
 
 /** What `ctx` has in workerd, next to what Durable's types say. */
 type Context = {
-  storage: { deleteAll(): Promise<void>; kv: { get<T>(key: string): T | undefined; put(key: string, value: unknown): void } };
+  storage: { deleteAll(): Promise<void>; kv: { get<T>(key: string): T | undefined; put(key: string, value: unknown): void; delete(key: string): boolean } };
 };
 
 /** A workflow's isolate gets this much CPU time for each delivery, in ms. */
@@ -91,10 +91,17 @@ export class JobHub extends HubBase {
         this.#kv.put(ignored, true);
         return;
       }
+      if (active.id !== id) this.#kv.put(`ignored/${active.id}`, true);
     }
     // There is no wait between the last read and this write, so only one of two events gets here.
     this.#kv.put(key, { id, since: Date.now() });
-    await this.enqueue(id, params, modules);
+    try {
+      await this.enqueue(id, params, modules);
+    } catch (error) {
+      // Another label can start the job at once.
+      if (this.#kv.get<{ id: string }>(key)?.id === id) this.#kv.delete(key);
+      throw error;
+    }
     return id;
   }
 

@@ -115,6 +115,8 @@ test("a run that failed without a result is lost, and its reason is kept", () =>
   assert.deepEqual(signal, { kind: "lost", reason: "The run failed: git fetch failed" });
   const odd = runSignal({ kind: "finish", text: "", report: { commit: "c", job: { verdict: "approved", summary: 1 }, files: "a" } as any });
   assert.deepEqual(odd, { kind: "finish", report: { commit: "c" } });
+  const command = { code: NaN, stdout: "", stderr: "" };
+  assert.deepEqual(runSignal({ kind: "finish", text: "", report: { commit: 1, command } as any }), { kind: "finish", report: { commit: "", command: { ...command, code: null } } });
 });
 
 test("after a job, only a new label starts another one, and never after a merge", async () => {
@@ -132,6 +134,7 @@ test("after a job, only a new label starts another one, and never after a merge"
   assert.equal(await label("again", 2), true);
   await until(() => [...world.comments.values()].some(({ issue, text }) => issue === 2 && /It merged/.test(text)), "the second job");
   assert.equal(built(2), 2);
+  assert.equal(await label("first", 2), false, "the first job's event arrives again");
 });
 
 test("a job can create issues only where the repo's config and the hub both allow it", async () => {

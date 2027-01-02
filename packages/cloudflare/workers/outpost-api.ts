@@ -1,3 +1,4 @@
+import { SpriteCapacityError, type SpriteAccess, type SpriteImage } from "./sprite-machine.ts";
 import type { CredentialRequest, CredentialResult } from "./credentials.ts";
 import type { ShellRefusal } from "@notation/factory";
 import type { Attach, AttachResult, Run } from "@notation/factory/router";
@@ -14,6 +15,10 @@ export type DeployerService = {
   verifyRequest(worker: string, path: string, timestamp: string, body: string, signature: string): Promise<boolean>;
   /** With `requested`, includes only the named outpost secrets. Without it, excludes secrets reserved for jobs. */
   credentials(runtimes: string[], repo: string, requested?: string[]): Promise<Record<string, string>>;
+  /** What an outpost Worker needs to use its containers' Fly.io Sprites. */
+  sprites(): Promise<SpriteAccess>;
+  /** The image for a new Sprite of the outpost Worker `worker`. */
+  spriteImage(worker: string): Promise<SpriteImage>;
   /** The source of the hub's runner module at `path`, such as `runtimes/claude.ts`, or null if it has none. */
   runnerModule(path: string): Promise<string | null>;
   credential(request: CredentialRequest): Promise<CredentialResult>;
@@ -160,6 +165,7 @@ export const CAPACITY_RETRY_S = 60;
  * containers start too fast.
  */
 export const isCapacityError = (error: unknown) => {
+  if (error instanceof SpriteCapacityError) return true;
   const text = (error instanceof Error ? error.message : String(error)).toLowerCase();
   return (
     text.includes("there is no container instance that can be provided") ||

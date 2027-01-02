@@ -24,6 +24,8 @@ export const OutpostContainersSchema = v.object({
   regions: v.optional(v.array(v.string())),
   /** The keys that may connect to outpost containers over SSH. */
   authorizedKeys: v.optional(v.array(AuthorizedKeySchema)),
+  /** The containers that run as Fly.io Sprites. */
+  sprites: v.optional(v.array(v.object({ repo: v.string(), container: v.string() }))),
 });
 
 /**

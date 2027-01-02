@@ -10,6 +10,22 @@ const MANIFEST_TYPES = [
   "application/vnd.docker.distribution.manifest.v2+json",
 ].join(", ");
 
+/** How long the login for an image is valid. A Sprite pulls its image only when it's created. */
+const PULL_MINUTES = 15;
+
+/** The image that the container of the outpost Worker `worker` runs, and a login that can pull it, as base64 of `user:password`. */
+export const pullImage = async (token: string, accountId: string, worker: string) => {
+  const image = (await getApplication(token, accountId, worker))?.configuration?.image;
+  if (!image) throw new Error(`The container of ${worker} has no image yet.`);
+  const { password } = await cloudflare<{ password: string }>(
+    token,
+    "POST",
+    `/accounts/${accountId}/containers/registries/${REGISTRY}/credentials`,
+    { expiration_minutes: PULL_MINUTES, permissions: ["pull"] },
+  );
+  return { image, imageAuth: btoa(`v1:${password}`) };
+};
+
 type Manifest = { config?: { digest: string }; manifests?: { digest: string }[] };
 
 /** How many of an outpost Worker's newest images stay, so that the Worker can be rolled back to them. */

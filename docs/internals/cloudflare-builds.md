@@ -82,6 +82,21 @@ Removing a repo destroys its Notation deployment. `factory infra down` doesn't u
 
 At runtime, `OutpostContainer` checks the runner status endpoint inside `onActivityExpired`, preventing idle sleep while active runs remain even after `sleepAfter` elapses.
 
+## Sprites
+
+When the hub names a container in `sprites`, its outpost Worker gets the var `SPRITE`, and `OutpostContainer` uses a `SpriteMachine` in place of its Cloudflare container. An instance that runs while this setting changes stays where it is until it stops. The Durable Objects, their names and the saved state are the same.
+
+1. The Durable Object saves a random name and a random machine token, and then asks Fly.io for a Sprite with that name. So a restart of the object can't leave a Sprite that it doesn't know.
+2. The Sprite runs `SUPERVISOR` from `sprite-supervisor.ts` as root. It gets the runner's credentials from the Worker's `/machine/start`, which answers only until the runner is ready. Fly.io's config of the Sprite has the machine token, and not these credentials.
+3. The supervisor adds `state.factory`, `runner.factory` and the hub's services to `/etc/hosts`, and forwards their requests to `/machine/hosts/<host>/<path>` on the outpost Worker. The Worker checks the machine token, and calls the same handlers that Cloudflare's interception calls.
+4. The supervisor starts the usual entrypoint. When it ends, the supervisor calls `/machine/ended`, and the object deletes the Sprite.
+
+`checkSprite` runs every minute while the object has a Sprite. Its request to the runner keeps the Sprite awake. It deletes a Sprite that has had no work for `sleepAfter`, or that hasn't answered for 5 minutes. If the checks stop, such as when the outpost Worker is deleted, the Sprite goes to sleep after 15 minutes. It stays in the Fly.io organization until someone deletes it.
+
+Cloudflare doesn't count Sprites towards `max_instances`, so the `outpost` object counts them. An instance that hasn't been checked for 15 minutes loses its place.
+
+`pnpm test` runs the outpost Worker and the supervisor against a fake of Fly.io's API, in `e2e/sprites/`. It needs Bun.
+
 ## End-to-end tests
 
 `pnpm test:e2e` deploys a hub to a real Cloudflare account, and tests its outposts there. The hub has the real router, deployer and state store. Its code host is `e2e/code-host.ts`, which serves the commits in `e2e/commits.ts` in place of GitHub, so the tests need no GitHub App. A test pushes a commit by sending its webhook to the router, and reads the deploy log and builds from the hub's KV.

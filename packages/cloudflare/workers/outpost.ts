@@ -27,6 +27,8 @@ import {
   WaitingForImage,
   within,
 } from "./outpost-api.ts";
+import { type RunnerCredentials, SpriteCapacityError, SpriteMachine, type SpriteSize } from "./sprite-machine.ts";
+import { MACHINE_HEADER, MACHINE_LENGTH_HEADER } from "./sprite-supervisor.ts";
 import { fromSender, noteRun, type RunConversations, runningConversation, SERVICE_SUFFIX } from "./services.ts";
 import type { Fetcher } from "./types.ts";
 
@@ -49,6 +51,8 @@ type Env = {
   SLEEP_AFTER: string;
   /** The Worker's `max_instances`, as a string. */
   MAX_INSTANCES: string;
+  /** The size of the container's Sprite, if it runs on Fly.io instead of Cloudflare. */
+  SPRITE?: SpriteSize;
 };
 
 type DurableObjectId = { toString(): string };
@@ -56,7 +60,7 @@ type DurableObjectId = { toString(): string };
 type DurableObjectNamespace = {
   idFromName(name: string): DurableObjectId;
   idFromString(id: string): DurableObjectId;
-  get(id: DurableObjectId): Pick<OutpostContainer, "run" | "previousRun" | "stateRecords" | "conversation" | "noteInstance" | "instances" | "running" | "shell" | "release">;
+  get(id: DurableObjectId): Pick<OutpostContainer, "run" | "previousRun" | "takePlace" | "leavePlace" | "ownsMachine" | "startMachine" | "endMachine" | "stateRecords" | "conversation" | "noteInstance" | "instances" | "running" | "shell" | "release">;
 };
 
 /** A run that waits for its container. `since` is when the Worker took it, and `noticed` whether it posted a waiting message. */
@@ -88,6 +92,24 @@ const INSTANCES = "instance/";
 
 /** How long the `STATE_INSTANCE` object keeps the record of an instance that no run or connection uses. */
 const INSTANCE_RECORD_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** The prefix of each instance that the `STATE_INSTANCE` object counts towards `MAX_INSTANCES`, as the time it was last seen. Only Sprites need it. */
+const PLACES = "place/";
+
+/** How long an instance keeps its place without being seen. Its Sprite can take `SPRITE_START_TIMEOUT_MS` to start before the first check. */
+const PLACE_MS = 15 * 60 * 1000;
+
+/** The key of this Worker's own URL, which a Sprite sends its requests to. */
+const ORIGIN = "origin";
+
+/** How long a Sprite may take to start. The first start of an image pulls it, which Fly.io says can take minutes. An alarm may run for 15 minutes. */
+const SPRITE_START_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** The key that says that a call of `checkSprite` is scheduled. */
+const CHECKING = "checking";
+
+/** How often the instance checks whether its Sprite still has work. */
+const CHECK_S = 60;
 
 /** The port that the runner listens on. */
 const RUNNER_PORT = 8080;
@@ -189,6 +211,9 @@ const stateStore = async (request: Request, env: Env, { containerId }: { contain
   return new Response("method not allowed", { status: 405 });
 };
 
+/** The milliseconds of a `SLEEP_AFTER`, which the deployer has checked. */
+const milliseconds = (duration: string) => Number.parseInt(duration, 10) * { s: 1000, m: 60_000, h: 3_600_000 }[duration.at(-1) as "s" | "m" | "h"];
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Forwards a container's request to `<name>.factory` to the router, with the repo, the container and the conversation that sent it. */
@@ -263,21 +288,54 @@ const heartbeat = async (run: Run): Promise<"ok" | "lost" | "retry"> => {
 export class OutpostContainer extends Container<Env> {
   defaultPort = RUNNER_PORT;
   entrypoint = ["bun", "-e", ENTRYPOINT];
+  /** Runs the container while `onSprite` says so. */
+  private sprite: SpriteMachine;
 
   constructor(ctx: ConstructorParameters<typeof Container>[0], env: Env) {
     super(ctx, env);
     // The base class reads `sleepAfter` after a microtask, so this value
     // applies to the first activity timeout too.
     this.sleepAfter = env.SLEEP_AFTER;
+    this.sprite = new SpriteMachine({
+      storage: this.ctx.storage as ConstructorParameters<typeof SpriteMachine>[0]["storage"],
+      id: this.ctx.id.toString(),
+      takePlace: async () => {
+        if (!(await this.registry().takePlace(this.ctx.id.toString()))) throw new SpriteCapacityError(`${env.MAX_INSTANCES} instances already run.`);
+      },
+      leavePlace: () => this.registry().leavePlace(this.ctx.id.toString()),
+      access: () => env.DEPLOYER.sprites(),
+      image: () => env.DEPLOYER.spriteImage(env.WORKER_NAME),
+      entrypoint: ENTRYPOINT,
+      size: env.SPRITE,
+      sleepAfterMs: milliseconds(env.SLEEP_AFTER),
+    });
+  }
+
+  /**
+   * Whether the instance uses a Sprite. After the hub moves the container to or from Fly.io, an instance that already runs
+   * stays where it is until it stops.
+   */
+  private async onSprite() {
+    if (!(await this.sprite.running())) {
+      // Without the origin, which older versions didn't save, a Sprite can't reach this Worker.
+      return Boolean(this.env.SPRITE) && !this.ctx.container?.running && Boolean(await this.ctx.storage.get(ORIGIN));
+    }
+    if (this.env.SPRITE || (await this.sprite.manageable())) return true;
+    // The hub no longer has a token, so the Sprite can't be used or deleted. It goes to sleep by itself.
+    console.error(JSON.stringify({ sprite: "abandoned", reason: "The hub has no Sprites token." }));
+    await this.sprite.forget();
+    return false;
   }
 
   /**
    * Hands `run` to the runner in an alarm, so that the container may take
    * longer to start than the caller waits. It holds the run under `PENDING`
    * until `deliver` is done with it, and posts the run's first heartbeat,
-   * which has the router start watching the run.
+   * which has the router start watching the run. `origin` is this Worker's URL.
    */
-  async run(run: Run) {
+  async run(run: Run, origin: string) {
+    // Saved for a container on Cloudflare too, since the hub can move it to Fly.io while the run waits.
+    await this.ctx.storage.put(ORIGIN, origin);
     if (run.job) {
       // Schedule before acknowledging. If scheduling is repeated, the hub grants a single runner claim.
       if (await this.ctx.storage.get("scheduled")) return;
@@ -336,15 +394,10 @@ export class OutpostContainer extends Container<Env> {
     let retrying = false;
     let started = false;
     try {
-      await this.startAndWaitForPorts({
-        startOptions: {
-          envVars: { ...await this.env.DEPLOYER.credentials(run.runtimes, run.repo, run.job?.secrets), ...(run.job && { FACTORY_EXIT_AFTER_JOB: "1" }) },
-        },
-        cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
-      });
+      await this.startRunner({ runtimes: run.runtimes, repo: run.repo, secrets: run.job?.secrets, job: Boolean(run.job) });
       started = true;
       await within(
-        handoffRun(run, (url, init) => this.containerFetch(url, init), AbortSignal.timeout(HANDOFF_TIMEOUT_MS)),
+        handoffRun(run, (url, init) => this.askRunner(url, init), AbortSignal.timeout(HANDOFF_TIMEOUT_MS)),
         HANDOFF_TIMEOUT_MS,
         `The runner didn't answer within ${HANDOFF_TIMEOUT_MS / 1000} seconds.`,
       );
@@ -358,7 +411,7 @@ export class OutpostContainer extends Container<Env> {
         // An instance on the old image would stay on it while this run keeps it awake. So it stops once no other run
         // or connection uses it, and the next try starts it on the new image.
         const busy = rollout && (await this.busy());
-        if (rollout && !busy) await this.stop();
+        if (rollout && !busy) await ((await this.onSprite()) ? this.sprite.stop() : this.stop());
         const failure = rollout
           ? imageFailure(run.container, run.agent.runtime, busy ? 0 : waited, await this.failedBuild(run))
           : run.job || waited < CAPACITY_WAIT_MS
@@ -396,10 +449,89 @@ export class OutpostContainer extends Container<Env> {
     }
   }
 
+  /** The environment variables that the runner starts with. */
+  private async runnerEnv({ runtimes, repo, secrets, job }: RunnerCredentials) {
+    return { ...(await this.env.DEPLOYER.credentials(runtimes, repo, secrets)), ...(job && { FACTORY_EXIT_AFTER_JOB: "1" }) };
+  }
+
+  /** Starts the container if it isn't running, and resolves once its runner answers. */
+  private async startRunner(credentials: RunnerCredentials) {
+    if (await this.onSprite()) {
+      // The check comes first, so that a restart of this object can't leave a Sprite that nobody checks.
+      if (!(await this.ctx.storage.get(CHECKING))) await this.scheduleCheck();
+      const origin = (await this.ctx.storage.get(ORIGIN)) as string;
+      if (await this.sprite.start(origin, credentials, SPRITE_START_TIMEOUT_MS)) return;
+      // The hub moved the container back to Cloudflare, and the instance's Sprite is gone.
+    }
+    await this.startAndWaitForPorts({
+      startOptions: { envVars: await this.runnerEnv(credentials) },
+      cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
+    });
+  }
+
+  private async askRunner(url: string, init?: RequestInit) {
+    return (await this.onSprite()) ? this.sprite.fetch(url, init) : this.containerFetch(url, init);
+  }
+
+  private registry() {
+    return this.env.OUTPOSTS.get(this.env.OUTPOSTS.idFromName(STATE_INSTANCE));
+  }
+
+  /** Runs every `CHECK_S` while the instance has a Sprite, and deletes the Sprite once it has no more work. */
+  async checkSprite() {
+    let running = true;
+    try {
+      running = (await this.onSprite()) && (await this.sprite.check());
+      if (running) await this.registry().takePlace(this.ctx.id.toString());
+    } catch (error) {
+      console.error(JSON.stringify({ sprite: "check failed", error: message(error) }));
+    }
+    if (running) await this.scheduleCheck();
+    else await this.ctx.storage.delete(CHECKING);
+  }
+
+  private async scheduleCheck() {
+    await this.ctx.storage.put(CHECKING, true);
+    await this.schedule(CHECK_S, "checkSprite");
+  }
+
+  /**
+   * On the `STATE_INSTANCE` object: counts the instance `id` as running, and resolves to whether there was a place for
+   * it. Cloudflare enforces `max_instances` only for its own containers.
+   */
+  async takePlace(id: string) {
+    const places = (await this.ctx.storage.list({ prefix: PLACES })) as Map<string, number>;
+    const taken = [...places].filter(([key, at]) => key !== `${PLACES}${id}` && Date.now() - at < PLACE_MS);
+    if (!places.has(`${PLACES}${id}`) && taken.length >= Number(this.env.MAX_INSTANCES)) return false;
+    await this.ctx.storage.put(`${PLACES}${id}`, Date.now());
+    return true;
+  }
+
+  /** On the `STATE_INSTANCE` object: the instance `id` no longer runs. */
+  async leavePlace(id: string) {
+    await this.ctx.storage.delete(`${PLACES}${id}`);
+  }
+
+  /** Whether `token` is the one of the instance's Sprite. */
+  async ownsMachine(token: string) {
+    return this.sprite.allows(token);
+  }
+
+  /** What the instance's Sprite starts its runner with, or undefined if the runner has already started. */
+  async startMachine() {
+    const credentials = await this.sprite.startCredentials();
+    return credentials && this.runnerEnv(credentials);
+  }
+
+  /** The runner of the instance's Sprite has ended. */
+  async endMachine() {
+    await this.sprite.stop();
+  }
+
   /** The conversation of the run that the runner runs now, if there is one. */
   async conversation() {
-    if (!this.ctx.container?.running) return undefined;
-    const response = await this.containerFetch("http://runner/status");
+    if (!(await this.running())) return undefined;
+    const response = await this.askRunner("http://runner/status");
     const { running } = (await response.json()) as { running?: string[] };
     return runningConversation(((await this.ctx.storage.get(CONVERSATIONS)) ?? {}) as RunConversations, running);
   }
@@ -438,7 +570,7 @@ export class OutpostContainer extends Container<Env> {
 
   /** Whether this instance's container runs now. */
   async running() {
-    return this.ctx.container?.running ?? false;
+    return (await this.onSprite()) ? this.sprite.running() : (this.ctx.container?.running ?? false);
   }
 
   /**
@@ -450,6 +582,8 @@ export class OutpostContainer extends Container<Env> {
    * instance for the container.
    */
   async shell(request: OutpostShell): Promise<OutpostShellResult> {
+    const onCloudflare = !this.env.SPRITE || this.ctx.container?.running;
+    if (!onCloudflare || (await this.onSprite())) throw new Error(`The container \`${request.container}\` runs on Fly.io, and Factory can't connect to it yet.`);
     const place = instanceWorktree(request.name);
     if (!place) throw new Error(`${request.name} isn't an instance name.`);
     let env: Record<string, string> = {};
@@ -512,9 +646,9 @@ export class OutpostContainer extends Container<Env> {
 
   /** Whether the runner has a run or a connection. A runner that doesn't answer counts as idle. */
   private async busy() {
-    if (!this.ctx.container?.running) return false;
+    if (!(await this.running())) return false;
     try {
-      const response = await this.containerFetch("http://runner/status");
+      const response = await this.askRunner("http://runner/status");
       const { active, leases = 0 } = (await response.json()) as { active: number; leases?: number };
       return active > 0 || leases > 0;
     } catch (error) {
@@ -537,6 +671,54 @@ OutpostContainer.outboundByHost = {
   [STATE_HOST]: stateStore,
   [RUNNER_HOST]: runnerSource,
   [`*${SERVICE_SUFFIX}`]: service,
+};
+
+/**
+ * Takes the requests of a Sprite's supervisor, which has no interception of its outbound requests. `/machine/start` and
+ * `/machine/ended` are about its runner, and `/machine/hosts/<host>/<path>` is a request that a program in the Sprite made
+ * to `http://<host>/<path>`. `MACHINE_HEADER` is `<Durable Object ID>.<token>`.
+ */
+const machineRequest = async (request: Request, env: Env) => {
+  const [containerId = "", token = ""] = (request.headers.get(MACHINE_HEADER) ?? "").split(".");
+  if (!/^[0-9a-f]{64}$/.test(containerId)) return new Response("forbidden", { status: 403 });
+  let id: DurableObjectId;
+  try {
+    id = env.OUTPOSTS.idFromString(containerId);
+  } catch {
+    // The ID is of another namespace.
+    return new Response("forbidden", { status: 403 });
+  }
+  const instance = env.OUTPOSTS.get(id);
+  if (!(await instance.ownsMachine(token))) return new Response("forbidden", { status: 403 });
+  const url = new URL(request.url);
+  if (url.pathname === "/machine/start" && request.method === "POST") {
+    const variables = await instance.startMachine();
+    if (!variables) return new Response("the runner has already started", { status: 409 });
+    const { services } = await env.DEPLOYER.sprites();
+    return json(200, { env: variables, hosts: [STATE_HOST, RUNNER_HOST, ...services.map((name) => `${name}${SERVICE_SUFFIX}`)] });
+  }
+  if (url.pathname === "/machine/ended" && request.method === "POST") {
+    await instance.endMachine();
+    return json(200, {});
+  }
+  const [, host, path] = /^\/machine\/hosts\/([^/]+)(\/.*)$/.exec(url.pathname) ?? [];
+  if (!host || !path) return new Response("not found", { status: 404 });
+  const headers = new Headers(request.headers);
+  const length = headers.get(MACHINE_LENGTH_HEADER);
+  headers.delete(MACHINE_HEADER);
+  headers.delete(MACHINE_LENGTH_HEADER);
+  if (length) headers.set("content-length", length);
+  const original = new Request(`http://${host}${path}${url.search}`, {
+    method: request.method,
+    headers,
+    body: request.body,
+    redirect: "manual",
+    ...(request.body && { duplex: "half" }),
+  } as RequestInit);
+  if (host === STATE_HOST) return stateStore(original, env, { containerId });
+  if (host === RUNNER_HOST) return runnerSource(original, env);
+  if (host.endsWith(SERVICE_SUFFIX)) return service(original, env, { containerId });
+  return new Response("not found", { status: 404 });
 };
 
 const json = (status: number, body: unknown) =>
@@ -570,7 +752,8 @@ const outpostRoutes: Record<string, (body: string, env: Env) => Promise<unknown>
  */
 export default {
   async fetch(request: Request, env: Env) {
-    const { pathname } = new URL(request.url);
+    const { pathname, origin } = new URL(request.url);
+    if (pathname.startsWith("/machine/")) return machineRequest(request, env);
     const route = request.method === "POST" ? outpostRoutes[pathname] : undefined;
     if (route) {
       const timestamp = request.headers.get(OUTPOST_HEADERS.timestamp) ?? "";
@@ -598,7 +781,7 @@ export default {
     }
     const run = JSON.parse(body) as Run;
     if (mustWait(run, env.RUNTIMES)) return new Response("building", { status: 503 });
-    await env.OUTPOSTS.get(env.OUTPOSTS.idFromName(run.job ? jobInstance(run.id) : instanceName(run))).run(run);
+    await env.OUTPOSTS.get(env.OUTPOSTS.idFromName(run.job ? jobInstance(run.id) : instanceName(run))).run(run, origin);
     return new Response(null, { status: 202 });
   },
 };

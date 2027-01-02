@@ -93,6 +93,13 @@ export type DeployerOptions = DeployerConfig & {
   accounts?: Account[];
   /** Secrets for the containers of the repos that each one allows. */
   secrets?: OutpostSecret[];
+  /**
+   * Runs the named containers as Fly.io Sprites instead of on Cloudflare.
+   * Cloudflare still builds and stores their images. `token` is a token for
+   * Sprites 2 that may read, create, start and destroy Sprites whose names
+   * start with `factory-`, and manage their services.
+   */
+  sprites?: { token: VaultSecret; containers: { owner: string; repo: string; container: string }[] };
 };
 
 /** The workers.dev URL of the Worker `name` on the router's account. */
@@ -168,7 +175,7 @@ export class Deployer
 
   constructor(
     id: string,
-    { router, vault, state, accounts = [], secrets = [], ...config }: DeployerOptions,
+    { router, vault, state, accounts = [], secrets = [], sprites, ...config }: DeployerOptions,
   ) {
     const {
       regions,
@@ -242,7 +249,11 @@ export class Deployer
           maxInstances,
           ...(regions && { regions }),
           ...(authorizedKeys?.length && { authorizedKeys }),
+          ...(sprites && {
+            sprites: sprites.containers.map(({ owner, repo, container }) => ({ repo: `${owner}/${repo}`, container })),
+          }),
         }),
+        SERVICE_NAMES: json([...router.serviceNames]),
         ACCOUNTS: json(
           Object.fromEntries(
             accounts.map((a) => [
@@ -285,6 +296,10 @@ export class Deployer
     if (state !== "sqlite") {
       assertCloudflareSecret(state.token);
       addBindings(this.worker, { FACTORY_STATE_TOKEN: state.token.secret });
+    }
+    if (sprites) {
+      assertCloudflareSecret(sprites.token);
+      addBindings(this.worker, { SPRITES_TOKEN: sprites.token.secret });
     }
     for (const account of accounts) {
       for (const [name, secret] of Object.entries(account.secrets)) {

@@ -3,6 +3,7 @@ import { contextFiles } from "../lib/build-context.ts";
 import { sha256 } from "../lib/sha256.ts";
 import { CONTAINER_CLASS, SERVICE_GATEWAY } from "./outpost-api.ts";
 import type { AuthorizedKey, OutpostSettings } from "./outpost-settings.ts";
+import { spriteSize } from "./sprite-machine.ts";
 
 /**
  * The SSH settings of an outpost Worker's container in its `wrangler.json`.
@@ -186,6 +187,8 @@ export const wranglerConfig = (
   container: OutpostConfig["containers"][string],
   image: { image: string; context: string },
 ) => {
+  const type = instanceType(container);
+  const sprite = settings.sprites?.some((s) => s.repo.toLowerCase() === repo.toLowerCase() && s.container === id);
   const config = {
     name: worker,
     main: "outpost.js",
@@ -207,7 +210,7 @@ export const wranglerConfig = (
         image: image.image,
         image_build_context: image.context,
         max_instances: settings.maxInstances,
-        instance_type: instanceType(container),
+        instance_type: type,
         rollout_active_grace_period: ROLLOUT_GRACE_S,
         ...(settings.regions && { constraints: { regions: settings.regions } }),
         ...sshConfig(settings.authorizedKeys),
@@ -226,6 +229,7 @@ export const wranglerConfig = (
       RUNTIMES: container.runtimes,
       SLEEP_AFTER: settings.sleepAfter,
       MAX_INSTANCES: String(settings.maxInstances),
+      ...(sprite && { SPRITE: spriteSize(type) }),
     },
   };
   return `${JSON.stringify(config, null, 2)}\n`;

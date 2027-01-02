@@ -78,3 +78,29 @@ test("the router's sync waits for the deployer's settings and Worker, since the 
   assert.ok([...waits].some((id) => id.includes("deployer-outpost-settings")));
   assert.ok([...waits].some((id) => id.includes("deployer") && /script/i.test(byId.get(id)?.type ?? "")));
 });
+
+test("the deployer's Worker gets the Sprites token only if the hub runs containers as Sprites", async () => {
+  process.env.CLOUDFLARE_ACCOUNT_ID ??= "acc";
+  const bindings = async (withSprites: boolean) => {
+    const { resources } = await collectResourceGraph(
+      () => {
+        const vault = new cloudflare.Vault("vault");
+        const router = new cloudflare.Router("router", { vault });
+        router.codeHost = { runner: "" } as typeof router.codeHost;
+        const { credentials } = new sources.Env("sprites-token", { config: { key: "SPRITES_TOKEN" } });
+        const token = vault.secret({ id: "sprites-token", value: credentials.value });
+        new cloudflare.Deployer("deployer", {
+          router,
+          vault,
+          state: sqlite(),
+          ...(withSprites && { sprites: { token, containers: [{ owner: "acme", repo: "api", container: "dev" }] } }),
+        });
+      },
+      { scope: { app: "factory", stage: "test" } },
+    );
+    return inspect(resources.find(({ id }) => id.endsWith("cloudflare:worker:deployer"))!.config, { depth: 10 });
+  };
+  assert.match(await bindings(true), /SPRITES_TOKEN/);
+  assert.match(await bindings(true), /acme\/api/);
+  assert.doesNotMatch(await bindings(false), /SPRITES_TOKEN/);
+});

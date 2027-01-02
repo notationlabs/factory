@@ -219,3 +219,11 @@ test("a rollout leaves an instance alone for longer than a run of 12 hours", () 
   const { containers } = JSON.parse(wranglerConfig(SETTINGS, "outpost-abc", "acme/api", "dev", container, imageSource(container, {}, accounts, DOCKERFILE)));
   assert.ok(containers[0].rollout_active_grace_period * 1000 > parseTimeout("12h")!);
 });
+
+test("only a container that the hub runs as a Sprite gets its size as a var, so the others aren't built again", () => {
+  const configOf = (settings: typeof SETTINGS, name: string) =>
+    JSON.parse(wranglerConfig(settings, "outpost-abc", "acme/api", name, { ...container, instanceType: "standard-4" }, imageSource(container, {}, accounts, DOCKERFILE)));
+  const settings = { ...SETTINGS, sprites: [{ repo: "Acme/API", container: "dev" }] };
+  assert.deepEqual(configOf(settings, "dev").vars.SPRITE, { cpus: 4, memoryGb: 12, diskGb: 20 });
+  assert.deepEqual(configOf(settings, "review"), configOf(SETTINGS, "review"));
+});

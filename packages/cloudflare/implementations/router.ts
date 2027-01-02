@@ -79,6 +79,16 @@ export class Router extends ResourceGroup implements RouterContract {
     { module: string; bundle: ReturnType<typeof workerBundle> }
   >();
 
+  readonly #serviceNames: string[] = [];
+
+  /**
+   * The names of the hub's services that are declared so far.
+   * @internal
+   */
+  get serviceNames(): readonly string[] {
+    return this.#serviceNames;
+  }
+
   constructor(id: string, { vault }: RouterOptions) {
     super("cloudflare/Router", id);
     this.vault = vault;
@@ -235,6 +245,7 @@ export class Router extends ResourceGroup implements RouterContract {
       );
     }
     addBindings(this.worker, { [serviceBinding(name)]: worker });
+    this.#serviceNames.push(name);
     if (eventsKey) {
       const key = this.bind(eventsKey, eventsKeyBinding(name));
       this.store.contribute({ services: { [name]: { binding: serviceBinding(name), key } } });

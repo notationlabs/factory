@@ -20,6 +20,8 @@ jobs:
       - uses: notationlabs/actions/setup@e307d8ec093e03c9dea645bac5a0ff01105b18ec
         with:
           install: pnpm install --frozen-lockfile --filter '!@notation/factory-docs-site'
+      # A test runs the program that containers run on Fly.io, which needs Bun.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: pnpm typecheck
       # GitHub raises the OOM score of its jobs, and a test needs the default.
       - run: |

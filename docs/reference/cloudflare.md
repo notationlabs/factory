@@ -73,6 +73,7 @@ new cloudflare.Deployer("deployer", {
 | `sleepAfter` | Optional idle container duration matching `/^[1-9]\d*[smh]$/`, defaults to `"10m"` |
 | `maxInstances` | Optional whole number, at least 1, defaults to `5`. Sets `max_instances` on each outpost container |
 | `authorizedKeys` | Optional `{ name, publicKey }[]`. The SSH keys that may connect to outpost containers. Only `ssh-ed25519` keys are accepted. Written to each outpost container's `authorized_keys` in its `wrangler.json`, with `ssh.enabled`. Without keys, SSH is off |
+| `sprites` | Optional `{ token, containers }`. Runs each `{ owner, repo, container }` in `containers` as a Fly.io Sprite. `token` is a vault secret with a Sprites token. See [Run containers on Fly.io](../core/cloudflare.md#run-containers-on-flyio) |
 
 ### Container access
 

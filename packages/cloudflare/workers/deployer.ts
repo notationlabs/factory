@@ -4,6 +4,8 @@ import type { ReleaseRequest, ShellRequest } from "@notation/factory";
 import { type OutpostConfig, outpostKey, type Run, type SourceFiles } from "@notation/factory/router";
 import { type CredentialRequest, type CredentialResult, containerCredentials, updateCredential } from "./credentials.ts";
 import { loaderContext } from "./loader.ts";
+import { pullImage } from "../lib/images.ts";
+import { settingsOf } from "./outpost-settings.ts";
 import type { DeployerService } from "./outpost-api.ts";
 import runnerModules from "factory:runner-modules";
 import type { OutpostDeployment } from "./outpost-deployment.ts";
@@ -16,6 +18,10 @@ type Env = OutpostsEnv & {
   FACTORY_BUCKET: R2Bucket;
   OUTPOSTS: DurableObjectNamespace<OutpostDeployment>;
   CREDENTIALS: DurableObjectNamespace<AccountCredential>;
+  /** The Fly.io token, if the hub runs containers as Sprites. */
+  SPRITES_TOKEN?: SecretsStoreSecret;
+  /** The names of the hub's services. */
+  SERVICE_NAMES: string[];
 } & Record<string, unknown>;
 
 /** The KV key of the `.factory/` files that a repo's outpost was deployed from. */
@@ -117,6 +123,16 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
 
   credentials(runtimes: string[], repo: string, requested?: string[]) {
     return containerCredentials(this.env, runtimes, repo, requested);
+  }
+
+  async sprites(worker: string) {
+    if (!this.env.SPRITES_TOKEN) throw new Error("The hub has no Fly.io token for Sprites. Deploy the hub, and then this repo again.");
+    const [token, { accountId }, builds] = await Promise.all([
+      this.env.SPRITES_TOKEN.get(),
+      settingsOf(this.env),
+      this.env.CLOUDFLARE_BUILDS_TOKEN.get(),
+    ]);
+    return { token, services: this.env.SERVICE_NAMES, ...(await pullImage(builds, accountId, worker)) };
   }
 
   async credential(request: CredentialRequest): Promise<CredentialResult> {

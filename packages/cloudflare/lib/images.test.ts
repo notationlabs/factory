@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { deleteOldImages } from "./images.ts";
+import { deleteOldImages, pullImage } from "./images.ts";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -57,4 +57,14 @@ test("no image is deleted if the one that runs can't be found, or there are few"
   writes = registry(["01", "02", "03"], "sha256:01");
   assert.deepEqual(await deleteOldImages("token", "acct", "hub--outpost-1"), []);
   assert.deepEqual(writes, []);
+});
+
+test("a Sprite gets the image that the container runs, with a login for it", async () => {
+  registry([], "sha256:02");
+  assert.deepEqual(await pullImage("token", "acct", "hub--outpost-1"), {
+    image: "registry.cloudflare.com/acct/hub-outpost-1@sha256:02",
+    imageAuth: btoa("v1:secret"),
+  });
+  registry([]);
+  await assert.rejects(pullImage("token", "acct", "hub--outpost-1"), /has no image yet/);
 });

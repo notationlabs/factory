@@ -125,14 +125,13 @@ export default class DeployerWorker extends WorkerEntrypoint<Env> implements Dep
     return containerCredentials(this.env, runtimes, repo, requested);
   }
 
-  async sprites(worker: string) {
-    if (!this.env.SPRITES_TOKEN) throw new Error("The hub has no Fly.io token for Sprites. Deploy the hub, and then this repo again.");
-    const [token, { accountId }, builds] = await Promise.all([
-      this.env.SPRITES_TOKEN.get(),
-      settingsOf(this.env),
-      this.env.CLOUDFLARE_BUILDS_TOKEN.get(),
-    ]);
-    return { token, services: this.env.SERVICE_NAMES, ...(await pullImage(builds, accountId, worker)) };
+  async sprites() {
+    return { token: await this.env.SPRITES_TOKEN?.get(), services: this.env.SERVICE_NAMES };
+  }
+
+  async spriteImage(worker: string) {
+    const [{ accountId }, builds] = await Promise.all([settingsOf(this.env), this.env.CLOUDFLARE_BUILDS_TOKEN.get()]);
+    return pullImage(builds, accountId, worker);
   }
 
   async credential(request: CredentialRequest): Promise<CredentialResult> {

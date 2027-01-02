@@ -288,24 +288,37 @@ const heartbeat = async (run: Run): Promise<"ok" | "lost" | "retry"> => {
 export class OutpostContainer extends Container<Env> {
   defaultPort = RUNNER_PORT;
   entrypoint = ["bun", "-e", ENTRYPOINT];
-  /** Runs the container, if it runs on Fly.io. */
-  private sprite?: SpriteMachine;
+  /** Runs the container while `onSprite` says so. */
+  private sprite: SpriteMachine;
 
   constructor(ctx: ConstructorParameters<typeof Container>[0], env: Env) {
     super(ctx, env);
     // The base class reads `sleepAfter` after a microtask, so this value
     // applies to the first activity timeout too.
     this.sleepAfter = env.SLEEP_AFTER;
-    if (env.SPRITE) {
-      this.sprite = new SpriteMachine({
-        storage: this.ctx.storage as ConstructorParameters<typeof SpriteMachine>[0]["storage"],
-        id: this.ctx.id.toString(),
-        access: () => env.DEPLOYER.sprites(env.WORKER_NAME),
-        entrypoint: ENTRYPOINT,
-        size: env.SPRITE,
-        sleepAfterMs: milliseconds(env.SLEEP_AFTER),
-      });
-    }
+    this.sprite = new SpriteMachine({
+      storage: this.ctx.storage as ConstructorParameters<typeof SpriteMachine>[0]["storage"],
+      id: this.ctx.id.toString(),
+      access: () => env.DEPLOYER.sprites(),
+      image: () => env.DEPLOYER.spriteImage(env.WORKER_NAME),
+      entrypoint: ENTRYPOINT,
+      size: env.SPRITE,
+      sleepAfterMs: milliseconds(env.SLEEP_AFTER),
+    });
+  }
+
+  /**
+   * Whether the instance uses a Sprite. After the hub moves the container to or from Fly.io, an instance that already runs
+   * stays where it is until it stops.
+   */
+  private async onSprite() {
+    if (!(await this.sprite.running())) return Boolean(this.env.SPRITE) && !this.ctx.container?.running;
+    if (this.env.SPRITE || (await this.sprite.manageable())) return true;
+    // The hub no longer has a token, so the Sprite can't be used or deleted. It goes to sleep by itself.
+    console.error(JSON.stringify({ sprite: "abandoned", reason: "The hub has no Sprites token." }));
+    await this.sprite.forget();
+    await this.leaveRegistry();
+    return false;
   }
 
   /**
@@ -315,7 +328,7 @@ export class OutpostContainer extends Container<Env> {
    * which has the router start watching the run. `origin` is this Worker's URL.
    */
   async run(run: Run, origin: string) {
-    if (this.sprite) await this.ctx.storage.put(ORIGIN, origin);
+    if (this.env.SPRITE) await this.ctx.storage.put(ORIGIN, origin);
     if (run.job) {
       // Schedule before acknowledging. If scheduling is repeated, the hub grants a single runner claim.
       if (await this.ctx.storage.get("scheduled")) return;
@@ -391,7 +404,7 @@ export class OutpostContainer extends Container<Env> {
         // An instance on the old image would stay on it while this run keeps it awake. So it stops once no other run
         // or connection uses it, and the next try starts it on the new image.
         const busy = rollout && (await this.busy());
-        if (rollout && !busy) await (this.sprite ? this.stopSprite() : this.stop());
+        if (rollout && !busy) await ((await this.onSprite()) ? this.stopSprite() : this.stop());
         const failure = rollout
           ? imageFailure(run.container, run.agent.runtime, busy ? 0 : waited, await this.failedBuild(run))
           : run.job || waited < CAPACITY_WAIT_MS
@@ -436,7 +449,7 @@ export class OutpostContainer extends Container<Env> {
 
   /** Starts the container if it isn't running, and resolves once its runner answers. */
   private async startRunner(credentials: RunnerCredentials) {
-    if (!this.sprite) {
+    if (!(await this.onSprite())) {
       await this.startAndWaitForPorts({
         startOptions: { envVars: await this.runnerEnv(credentials) },
         cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
@@ -457,23 +470,26 @@ export class OutpostContainer extends Container<Env> {
     }
   }
 
-  private askRunner(url: string, init?: RequestInit) {
-    return this.sprite ? this.sprite.fetch(url, init) : this.containerFetch(url, init);
+  private async askRunner(url: string, init?: RequestInit) {
+    return (await this.onSprite()) ? this.sprite.fetch(url, init) : this.containerFetch(url, init);
   }
 
   private async stopSprite() {
-    await this.sprite!.stop();
+    await this.sprite.stop();
+    await this.leaveRegistry();
+  }
+
+  private async leaveRegistry() {
     await this.env.OUTPOSTS.get(this.env.OUTPOSTS.idFromName(STATE_INSTANCE)).leavePlace(this.ctx.id.toString());
   }
 
   /** Runs every `CHECK_S` while the instance has a Sprite, and deletes the Sprite once it has no more work. */
   async checkSprite() {
-    if (!this.sprite) return;
     const registry = this.env.OUTPOSTS.get(this.env.OUTPOSTS.idFromName(STATE_INSTANCE));
     let running = true;
     try {
-      running = await this.sprite.check();
-      await (running ? registry.takePlace(this.ctx.id.toString()) : registry.leavePlace(this.ctx.id.toString()));
+      running = (await this.onSprite()) && (await this.sprite.check());
+      await (running ? registry.takePlace(this.ctx.id.toString()) : this.leaveRegistry());
     } catch (error) {
       console.error(JSON.stringify({ sprite: "check failed", error: message(error) }));
     }
@@ -505,18 +521,18 @@ export class OutpostContainer extends Container<Env> {
 
   /** Whether `token` is the one of the instance's Sprite. */
   async ownsMachine(token: string) {
-    return this.sprite ? this.sprite.allows(token) : false;
+    return this.sprite.allows(token);
   }
 
   /** What the instance's Sprite starts its runner with, or undefined if the runner has already started. */
   async startMachine() {
-    const credentials = await this.sprite?.startCredentials();
+    const credentials = await this.sprite.startCredentials();
     return credentials && this.runnerEnv(credentials);
   }
 
   /** The runner of the instance's Sprite has ended. */
   async endMachine() {
-    if (this.sprite) await this.stopSprite();
+    await this.stopSprite();
   }
 
   /** The conversation of the run that the runner runs now, if there is one. */
@@ -561,7 +577,7 @@ export class OutpostContainer extends Container<Env> {
 
   /** Whether this instance's container runs now. */
   async running() {
-    return this.sprite ? this.sprite.running() : (this.ctx.container?.running ?? false);
+    return (await this.onSprite()) ? this.sprite.running() : (this.ctx.container?.running ?? false);
   }
 
   /**
@@ -573,7 +589,7 @@ export class OutpostContainer extends Container<Env> {
    * instance for the container.
    */
   async shell(request: OutpostShell): Promise<OutpostShellResult> {
-    if (this.sprite) throw new Error(`The container \`${request.container}\` runs on Fly.io, and Factory can't connect to it yet.`);
+    if (await this.onSprite()) throw new Error(`The container \`${request.container}\` runs on Fly.io, and Factory can't connect to it yet.`);
     const place = instanceWorktree(request.name);
     if (!place) throw new Error(`${request.name} isn't an instance name.`);
     let env: Record<string, string> = {};
@@ -670,7 +686,7 @@ OutpostContainer.outboundByHost = {
  */
 const machineRequest = async (request: Request, env: Env) => {
   const [containerId = "", token = ""] = (request.headers.get(MACHINE_HEADER) ?? "").split(".");
-  if (!env.SPRITE || !/^[0-9a-f]{64}$/.test(containerId)) return new Response("forbidden", { status: 403 });
+  if (!/^[0-9a-f]{64}$/.test(containerId)) return new Response("forbidden", { status: 403 });
   let id: DurableObjectId;
   try {
     id = env.OUTPOSTS.idFromString(containerId);
@@ -684,7 +700,7 @@ const machineRequest = async (request: Request, env: Env) => {
   if (url.pathname === "/machine/start" && request.method === "POST") {
     const variables = await instance.startMachine();
     if (!variables) return new Response("the runner has already started", { status: 409 });
-    const { services } = await env.DEPLOYER.sprites(env.WORKER_NAME);
+    const { services } = await env.DEPLOYER.sprites();
     return json(200, { env: variables, hosts: [STATE_HOST, RUNNER_HOST, ...services.map((name) => `${name}${SERVICE_SUFFIX}`)] });
   }
   if (url.pathname === "/machine/ended" && request.method === "POST") {

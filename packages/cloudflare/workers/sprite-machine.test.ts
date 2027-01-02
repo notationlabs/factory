@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SpriteMachine, spriteSize } from "./sprite-machine.ts";
+import { SpriteCapacityError, SpriteMachine, spriteSize } from "./sprite-machine.ts";
 
 const MINUTE = 60_000;
 
@@ -8,7 +8,7 @@ const MINUTE = 60_000;
 const world = () => {
   const storage = new Map<string, unknown>();
   const sprites = new Set<string>();
-  const state = { now: 0, answers: true, active: 1, deletes: true };
+  const state = { now: 0, answers: true, active: 1, deletes: true, images: 0, token: "t" as string | undefined, refuse: undefined as Response | undefined };
   const send = async (input: unknown, init: RequestInit = {}) => {
     const { host, pathname } = new URL(String(input));
     if (host !== "api.sprites.dev") {
@@ -17,6 +17,7 @@ const world = () => {
     }
     const name = pathname.split("/")[3]!;
     if (init.method === "POST") {
+      if (state.refuse) return state.refuse;
       const created = JSON.parse(String(init.body)).name;
       if (sprites.has(created)) return Response.json({ code: "already_exists" }, { status: 409 });
       sprites.add(created);
@@ -28,6 +29,8 @@ const world = () => {
     }
     return sprites.has(name) ? Response.json({ url: "https://sprite.example", status: "running" }) : new Response("", { status: 404 });
   };
+  let recoverAt = Infinity;
+  const recover = (at: number) => void (recoverAt = at);
   const machine = () =>
     new SpriteMachine({
       storage: {
@@ -35,17 +38,21 @@ const world = () => {
         put: async (key, value) => storage.set(key, structuredClone(value)),
         delete: async (key) => storage.delete(key),
       },
-      access: async () => ({ token: "t", image: "i", imageAuth: "a", services: [] }),
+      access: async () => ({ token: state.token, services: [] }),
+      image: async () => (state.images++, { image: "i", imageAuth: "a" }),
       id: "id",
       entrypoint: "",
       size: { cpus: 1, memoryGb: 1, diskGb: 4 },
       sleepAfterMs: 10 * MINUTE,
       send: send as typeof fetch,
       now: () => state.now,
-      wait: async (ms) => void (state.now += ms),
+      wait: async (ms) => {
+        state.now += ms;
+        if (state.now >= recoverAt) state.answers = true;
+      },
     });
   const start = (from = machine()) => from.start("https://outpost.example", { runtimes: [], repo: "acme/api", job: false }, 5 * MINUTE);
-  return { storage, sprites, state, machine, start };
+  return { storage, sprites, state, machine, start, recover };
 };
 
 test("a Sprite that never answers is deleted, and the start fails", async () => {
@@ -108,4 +115,41 @@ test("a Sprite is at least as large as the container's instance type", () => {
   assert.deepEqual(spriteSize("standard-4"), { cpus: 4, memoryGb: 12, diskGb: 20 });
   assert.deepEqual(spriteSize({ vcpu: 0.5, memory_mib: 1536, disk_mb: 2500 }), { cpus: 1, memoryGb: 1.5, diskGb: 3 });
   assert.throws(() => spriteSize({ vcpu: 4, memory_mib: 65536, disk_mb: 20000 }), /at most 16 vCPUs, 32 GiB/);
+});
+
+test("another run keeps a Sprite that doesn't answer for a moment, since it can be working", async () => {
+  const { sprites, state, start, recover } = world();
+  await start();
+  const [first] = sprites;
+  state.answers = false;
+  recover(state.now + 2 * MINUTE);
+  await start();
+  assert.deepEqual([...sprites], [first]);
+});
+
+test("only a new Sprite asks for the image, which takes calls to Cloudflare's API", async () => {
+  const { state, machine, start } = world();
+  await start();
+  await machine().check();
+  await machine().fetch("http://runner/status");
+  await machine().stop();
+  assert.equal(state.images, 1);
+});
+
+test("a check without a token keeps the Sprite's record", async () => {
+  const { state, machine, start } = world();
+  await start();
+  state.token = undefined;
+  state.now += 60 * MINUTE;
+  await assert.rejects(machine().check(), /no Fly.io token/);
+  assert.equal(await machine().running(), true);
+  assert.equal(await machine().manageable(), false);
+});
+
+test("the limits of Fly.io's plans count as no room, and other refusals don't", async () => {
+  const { state, start } = world();
+  state.refuse = Response.json({ code: "free_plan_limit", detail: "3 Sprites" }, { status: 402 });
+  await assert.rejects(start(), SpriteCapacityError);
+  state.refuse = Response.json({ code: "payment_required" }, { status: 402 });
+  await assert.rejects(start(), (error) => !(error instanceof SpriteCapacityError));
 });

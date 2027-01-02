@@ -84,7 +84,7 @@ At runtime, `OutpostContainer` checks the runner status endpoint inside `onActiv
 
 ## Sprites
 
-When the hub names a container in `sprites`, its outpost Worker gets the var `SPRITE`, and `OutpostContainer` uses a `SpriteMachine` in place of its Cloudflare container. The Durable Objects, their names and the saved state are the same.
+When the hub names a container in `sprites`, its outpost Worker gets the var `SPRITE`, and `OutpostContainer` uses a `SpriteMachine` in place of its Cloudflare container. An instance that runs while this setting changes stays where it is until it stops. The Durable Objects, their names and the saved state are the same.
 
 1. The Durable Object saves a random name and a random machine token, and then asks Fly.io for a Sprite with that name. So a restart of the object can't leave a Sprite that it doesn't know.
 2. The Sprite runs `SUPERVISOR` from `sprite-supervisor.ts` as root. It gets the runner's credentials from the Worker's `/machine/start`, which answers only until the runner is ready. Fly.io's config of the Sprite has the machine token, and not these credentials.

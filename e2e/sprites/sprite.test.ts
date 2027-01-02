@@ -83,12 +83,19 @@ const startSprite = async (body: any) => {
       TEST_HOSTS_PORT: String(hostsPort),
     },
     stdio: ["ignore", "ignore", "inherit"],
+    // A Sprite ends with all of its processes, so the supervisor and its runner get a group that can be killed.
+    detached: true,
   });
   sprites.set(body.name, { body, process: child, port, hostsFile });
 };
 
 const removeSprite = (name: string) => {
-  sprites.get(name)?.process.kill("SIGKILL");
+  const sprite = sprites.get(name);
+  try {
+    if (sprite) process.kill(-sprite.process.pid!, "SIGKILL");
+  } catch {
+    // All of its processes have ended.
+  }
   return sprites.delete(name);
 };
 
@@ -134,10 +141,14 @@ const internet = async (request: any) => {
   return json(500, { error: `Unexpected request to ${url}` });
 };
 
-const mf = new Miniflare(
-  convertV4MiniflareOptions({
+const code = await bundle();
+const port = await freePort();
+/** The same Worker, URL and storage, with or without the setting that runs its container on Fly.io. */
+const options = (sprite: boolean) => ({
+  ...convertV4MiniflareOptions({
+    port,
     name: "outpost",
-    modules: [{ type: "ESModule", path: "outpost.js", contents: await bundle() }],
+    modules: [{ type: "ESModule", path: "outpost.js", contents: code }],
     compatibilityDate: "2026-10-12",
     compatibilityFlags: ["nodejs_compat"],
     durableObjects: { OUTPOSTS: { className: "OutpostContainer", useSQLite: true } },
@@ -149,14 +160,17 @@ const mf = new Miniflare(
       RUNTIMES: ["claude"],
       SLEEP_AFTER: "1s",
       MAX_INSTANCES: "1",
-      SPRITE: { cpus: 4, memoryGb: 12, diskGb: 20 },
+      ...(sprite && { SPRITE: { cpus: 4, memoryGb: 12, diskGb: 20 } }),
     },
     outboundService: internet,
   } as any),
-);
+  resourcePersistencePath: join(dir, "storage"),
+});
+const mf = new Miniflare(options(true));
 const origin = (await mf.ready).origin;
 
 after(async () => {
+  for (const name of sprites.keys()) removeSprite(name);
   await mf.dispose();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -169,7 +183,7 @@ const until = async (condition: () => unknown, what: string) => {
 afterEach(async () => {
   refuse = undefined;
   // The object notices that its Sprite is gone when it next asks for it, and a supervisor that ends says so itself.
-  for (const { process } of sprites.values()) process.kill("SIGTERM");
+  for (const sprite of sprites.values()) sprite.process.kill("SIGTERM");
   await until(() => sprites.size === 0, "the Sprites to be deleted");
   created.length = replies.length = 0;
 });
@@ -316,4 +330,17 @@ test("a refused token fails the run with what to do", async () => {
   await until(() => replies.length, "the failure");
   assert.match(replies[0].text, /Sprites token, which has expired or was revoked\. Deploy the hub with a new token/);
   assert.equal(replies[0].done, true);
+});
+
+test("a run on a Sprite finishes there after the hub moves its container back to Cloudflare", async () => {
+  await post("run-10");
+  await delivered();
+  await mf.setOptions(options(false));
+  const { origin: moved } = await mf.ready;
+  assert.equal(moved, origin);
+  await ask({ host: "state.factory", path: "/jobs/run-10/session.tar.gz", method: "PUT", body: "saved" })
+    .then((response) => response.json())
+    .then((answer) => assert.equal((answer as { status: number }).status, 204));
+  await ask({ exit: true });
+  await until(() => sprites.size === 0, "the Sprite to be deleted");
 });

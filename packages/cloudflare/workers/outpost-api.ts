@@ -1,4 +1,4 @@
-import { SpriteCapacityError, type SpriteAccess } from "./sprite-machine.ts";
+import { SpriteCapacityError, type SpriteAccess, type SpriteImage } from "./sprite-machine.ts";
 import type { CredentialRequest, CredentialResult } from "./credentials.ts";
 import type { ShellRefusal } from "@notation/factory";
 import type { Attach, AttachResult, Run } from "@notation/factory/router";
@@ -15,8 +15,10 @@ export type DeployerService = {
   verifyRequest(worker: string, path: string, timestamp: string, body: string, signature: string): Promise<boolean>;
   /** With `requested`, includes only the named outpost secrets. Without it, excludes secrets reserved for jobs. */
   credentials(runtimes: string[], repo: string, requested?: string[]): Promise<Record<string, string>>;
-  /** What the outpost Worker `worker` needs to run its container as a Fly.io Sprite. */
-  sprites(worker: string): Promise<SpriteAccess>;
+  /** What an outpost Worker needs to use its containers' Fly.io Sprites. */
+  sprites(): Promise<SpriteAccess>;
+  /** The image for a new Sprite of the outpost Worker `worker`. */
+  spriteImage(worker: string): Promise<SpriteImage>;
   /** The source of the hub's runner module at `path`, such as `runtimes/claude.ts`, or null if it has none. */
   runnerModule(path: string): Promise<string | null>;
   credential(request: CredentialRequest): Promise<CredentialResult>;

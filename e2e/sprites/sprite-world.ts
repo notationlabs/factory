@@ -14,8 +14,12 @@ export class Hub extends WorkerEntrypoint {
     return { SECRET: "s3cret", ASKED: JSON.stringify({ runtimes, repo, requested }) };
   }
 
-  async sprites(worker: string) {
-    return { token: "fly-token", image: `registry.example/${worker}@sha256:1`, imageAuth: "bG9naW4=", services: ["drafts"] };
+  async sprites() {
+    return { token: "fly-token", services: ["drafts"] };
+  }
+
+  async spriteImage(worker: string) {
+    return { image: `registry.example/${worker}@sha256:1`, imageAuth: "bG9naW4=" };
   }
 
   async failedBuild() {

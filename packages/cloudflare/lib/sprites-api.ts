@@ -35,6 +35,7 @@ export type NewSprite = {
       endpoint: { port: number; protocol: "http" };
       process: { argv: string[]; env: Record<string, string> };
       restart: "never";
+      stop_grace_ms: number;
       desired_state: "running";
     }
   >;

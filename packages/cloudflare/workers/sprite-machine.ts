@@ -5,8 +5,11 @@ import { MACHINE_HEADER, SUPERVISOR, SUPERVISOR_PORT } from "./sprite-supervisor
 /** The size of a container's Sprite, in Fly.io's units. */
 export type SpriteSize = { cpus: number; memoryGb: number; diskGb: number };
 
-/** What the deployer gives an outpost Worker to use Sprites. `image` and `imageAuth` are for starting one. */
-export type SpriteAccess = { token: string; image: string; imageAuth: string; services: string[] };
+/** What the deployer gives an outpost Worker to use Sprites. The hub has no `token` if none of its containers are Sprites. */
+export type SpriteAccess = { token?: string; services: string[] };
+
+/** The image of a new Sprite, and the login for its registry. */
+export type SpriteImage = { image: string; imageAuth: string };
 
 /** The credentials that a runner gets when it starts. They are looked up at that time, and not saved with the Sprite. */
 export type RunnerCredentials = { runtimes: string[]; repo: string; secrets?: string[]; job: boolean };
@@ -42,13 +45,21 @@ const REQUEST_TIMEOUT_MS = 10 * 1000;
 /** Fly.io has no room for another Sprite now: too many run, or too many were created in the last minute. */
 export class SpriteCapacityError extends Error {}
 
+/** The codes with which Fly.io says that it has no room. The Free plan's limit has the status 402, and the others have 429. */
+const CAPACITY_CODES = ["rate_limited", "org_limit_exceeded", "free_plan_limit"];
+
+const isFull = (error: SpritesApiError) => error.status === 429 || CAPACITY_CODES.includes(error.code ?? "");
+
 type Options = {
   storage: { get(key: string): Promise<unknown>; put(key: string, value: unknown): Promise<unknown>; delete(key: string): Promise<unknown> };
   access: () => Promise<SpriteAccess>;
+  /** Asked only for a new Sprite, since it takes calls to Cloudflare's API, which limits them. */
+  image: () => Promise<SpriteImage>;
   /** The Durable Object's ID, which the Sprite names in its requests. */
   id: string;
   entrypoint: string;
-  size: SpriteSize;
+  /** Needed to start a Sprite. An instance whose container no longer runs on Fly.io has none. */
+  size?: SpriteSize;
   sleepAfterMs: number;
   send?: typeof fetch;
   now?: () => number;
@@ -57,7 +68,7 @@ type Options = {
 
 /** Runs the container of one outpost instance as a Fly.io Sprite. The Sprite is deleted when the instance stops, since its state is in the hub's store. */
 export class SpriteMachine {
-  readonly #options: Required<Options>;
+  readonly #options: Required<Omit<Options, "size">> & Pick<Options, "size">;
 
   constructor(options: Options) {
     this.#options = {
@@ -72,8 +83,24 @@ export class SpriteMachine {
     return (await this.#options.storage.get(KEY)) as Saved | undefined;
   }
 
+  async #token() {
+    const { token } = await this.#options.access();
+    if (!token) throw new Error("The hub has no Fly.io token for Sprites. Deploy the hub, and then this repo again.");
+    return token;
+  }
+
   async #api() {
-    return spritesApi((await this.#options.access()).token, this.#options.send);
+    return spritesApi(await this.#token(), this.#options.send);
+  }
+
+  /** Whether the hub still has a token to manage the Sprite with. */
+  async manageable() {
+    return Boolean((await this.#options.access()).token);
+  }
+
+  /** Drops the record of the Sprite without deleting the Sprite. */
+  async forget() {
+    await this.#options.storage.delete(KEY);
   }
 
   async running() {
@@ -89,8 +116,7 @@ export class SpriteMachine {
     const deadline = now() + timeoutMs;
     const existing = await this.#saved();
     if (existing?.ready) {
-      if (await this.#status(existing)) return;
-      // It ended, or someone deleted it.
+      if (await this.#answers(existing)) return;
       await this.stop();
     }
     const saved: Saved = (!existing?.ready && existing) || {
@@ -102,7 +128,7 @@ export class SpriteMachine {
     };
     await storage.put(KEY, saved);
     try {
-      await this.#create(saved, origin, timeoutMs);
+      await this.#create(saved, origin, Math.max(1, deadline - now()));
       while (!(await this.#status(saved))) {
         if (!(await this.#saved())) throw new Error("The runner ended before it was ready.");
         if (now() >= deadline) throw new Error(`The runner in the Sprite ${saved.name} wasn't ready after ${timeoutMs / 60_000} minutes.`);
@@ -115,17 +141,34 @@ export class SpriteMachine {
     }
   }
 
+  /**
+   * Waits for a Sprite that was ready before, which can have another run. Resolves to false once Fly.io says that it's
+   * gone, its runner has ended, or it hasn't answered for `UNREACHABLE_MS`.
+   */
+  async #answers(saved: Saved) {
+    const { now, wait } = this.#options;
+    const api = await this.#api();
+    for (const since = now(); now() - since < UNREACHABLE_MS; await wait(5 * POLL_MS)) {
+      if (await this.#status(saved)) return true;
+      if (!(await this.#saved())) return false;
+      // Fly.io can fail to answer too, which says nothing about the Sprite.
+      if ((await api.get(saved.name).catch(() => "unknown")) === undefined) return false;
+    }
+    return false;
+  }
+
   async #create(saved: Saved, origin: string, timeoutMs: number) {
     const { entrypoint, size, send } = this.#options;
-    const access = await this.#options.access();
-    const api = spritesApi(access.token, send);
+    if (!size) throw new Error("The container no longer runs on Fly.io.");
+    const [token, { image, imageAuth }] = await Promise.all([this.#token(), this.#options.image()]);
+    const api = spritesApi(token, send);
     try {
       await api.create(
         {
           name: saved.name,
           config: {
-            image_url: access.image,
-            image_auth: access.imageAuth,
+            image_url: image,
+            image_auth: imageAuth,
             init: "none",
             max_cpus: size.cpus,
             max_ram_gb: size.memoryGb,
@@ -146,6 +189,8 @@ export class SpriteMachine {
               },
               // A second start would be a new runner without the run that the first one had.
               restart: "never",
+              // The runner saves its work when it's stopped. This is the longest that Fly.io waits.
+              stop_grace_ms: 20_000,
               desired_state: "running",
             },
           },
@@ -153,7 +198,7 @@ export class SpriteMachine {
         AbortSignal.timeout(timeoutMs),
       );
     } catch (error) {
-      if (error instanceof SpritesApiError && error.status === 429) throw new SpriteCapacityError(error.message);
+      if (error instanceof SpritesApiError && isFull(error)) throw new SpriteCapacityError(error.message);
       // The object can restart after it asked for the Sprite. The name is random, so the Sprite is this instance's own.
       if (!(error instanceof SpritesApiError && error.code === "already_exists")) throw error;
     }
@@ -164,11 +209,12 @@ export class SpriteMachine {
     if (await this.#saved()) await this.#options.storage.put(KEY, saved);
   }
 
-  /** The runner's answer to `GET /status`, or undefined if it doesn't answer. */
+  /** The runner's answer to `GET /status`, or undefined if it doesn't answer. Throws if there is no token to ask with. */
   async #status(saved: Saved) {
     if (!saved.url) return undefined;
+    const token = await this.#token();
     try {
-      const response = await this.#request(saved, "/status", { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      const response = await this.#request(saved, token, "/status", { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
       if (!response.ok) {
         await response.body?.cancel();
         return undefined;
@@ -179,11 +225,11 @@ export class SpriteMachine {
     }
   }
 
-  async #request(saved: Saved, path: string, init: RequestInit = {}) {
+  #request(saved: Saved, token: string, path: string, init: RequestInit = {}) {
     const headers = new Headers(init.headers);
     // A Sprite's URL is private. Fly.io removes its own tokens from a request before the Sprite gets it:
     // https://docs.fly.io/sprites/concepts/services.md
-    headers.set("authorization", `Bearer ${(await this.#options.access()).token}`);
+    headers.set("authorization", `Bearer ${token}`);
     headers.set(MACHINE_HEADER, `${this.#options.id}.${saved.token}`);
     return this.#options.send(new URL(path, saved.url).href, { ...init, headers });
   }
@@ -192,7 +238,7 @@ export class SpriteMachine {
   async fetch(url: string, init?: RequestInit) {
     const saved = await this.#saved();
     if (!saved?.url) throw new Error("The instance has no Sprite.");
-    return this.#request(saved, new URL(url).pathname, init);
+    return this.#request(saved, await this.#token(), new URL(url).pathname, init);
   }
 
   /** Deletes the instance's Sprite. If that fails, the instance still has it, so that the next check can try again. */

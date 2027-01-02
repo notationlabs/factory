@@ -18,6 +18,8 @@ export const SUPERVISOR_PORT = 8080;
  * 4. It tells the outpost Worker when the runner has ended, which then deletes the Sprite.
  *
  * It keeps running as root. The agents run as `factory`, so they can't read its token from its memory or environment.
+ * Fly.io's own tools in a Sprite might still show it, which hasn't been checked. With the token, an agent can only do what
+ * the supervisor already does for it, and only while the Sprite exists.
  */
 export const SUPERVISOR = `
 const { FACTORY_MACHINE_URL: hub, FACTORY_MACHINE_TOKEN: token, FACTORY_MACHINE_ENTRYPOINT: entrypoint } = process.env;

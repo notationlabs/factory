@@ -159,13 +159,16 @@ This is new, and has only been tested against a fake of Fly.io's API. Try it on 
 
 3. Run `factory infra up`. The hub then builds the named containers again. Their next runs start on Fly.io.
 
-To go back to Cloudflare, remove the container from the list and deploy again.
+Use a Fly.io organization that has only Factory's Sprites, without connectors, since agents run code that you haven't reviewed. Factory hasn't been able to check what Fly.io's own tools let a program in a Sprite do.
+
+To go back to Cloudflare, remove the container from the list and deploy again. Runs that are on Fly.io at that time finish there. Keep the `sprites` option and its token until they have, even if `containers` is empty. Without the token, the hub can't reach or delete those Sprites. They then go to sleep after 15 minutes, and you can delete them in Fly.io.
 
 A Sprite gets the size of the container's `instanceType`, with its vCPUs rounded up to a whole number. It is deleted when a job's step ends, or when it has had no run for `sleepAfter`. `maxInstances` applies to Sprites too. Fly.io also limits how many Sprites an organization can run and create. When there is no room, the run waits as it does on Cloudflare.
 
 These things are different from Cloudflare:
 
 - **Region:** `regions` has no effect. Fly.io chooses where a Sprite runs.
+- **Image:** the image's own `CMD` might also run, which hasn't been checked. It must not use port 80, 8080 or 8081.
 - **Connections:** `factory container ssh` and `factory container resume` don't work with Sprites yet.
 - **Services:** a container can't open a WebSocket to a hub service, and Cloudflare limits the size of each request to a service or the state store, [by default to 100 MB](https://developers.cloudflare.com/workers/platform/limits/#request-limits).
 - **Token:** when the token expires, runs fail with a message that says so. Deploy the hub with a new token before then.

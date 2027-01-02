@@ -4,7 +4,7 @@ const UNITS = { s: 1000, m: 60 * 1000, h: 60 * 60 * 1000 };
 
 const MIN_MS = UNITS.m;
 
-/** The milliseconds of a timeout, such as `"45m"` or `"100h"`, or undefined if it isn't one of at least a minute. */
+/** The milliseconds of a timeout, such as `"45m"` or `"100h"`, or undefined if `value` isn't a timeout or is shorter than a minute. */
 export const parseTimeout = (value: string): number | undefined => {
   const match = /^([1-9]\d*)([smh])$/.exec(value);
   if (!match) return undefined;
@@ -12,7 +12,7 @@ export const parseTimeout = (value: string): number | undefined => {
   return ms >= MIN_MS && Number.isSafeInteger(ms) ? ms : undefined;
 };
 
-/** The schema of the option `name`, which takes a timeout and gives its milliseconds. */
+/** The schema of a timeout option, which turns it into milliseconds. Its error starts with `name`. */
 export const timeoutOption = (name: string) =>
   v.pipe(
     v.string(),

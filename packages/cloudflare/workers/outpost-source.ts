@@ -167,10 +167,10 @@ export const sourceHash = (source: Record<string, string>, executables: string[]
  * How long an instance is safe from a rollout after it starts, in seconds.
  * Cloudflare otherwise replaces a busy instance as soon as it has a new
  * image. This covers a `runTimeout` of up to 12 hours, and an hour for the
- * work around the agent. A rollout can interrupt a longer run. It isn't the
- * container's own `runTimeout`, because a change of that would then build the
- * image again. Idle instances
- * don't delay a rollout for this long, because they sleep first.
+ * work around the agent. A rollout can interrupt a longer run. The period
+ * doesn't come from the container's own `runTimeout`, because a change of that
+ * would then build the image again. Idle instances don't delay a rollout for
+ * this long, because they sleep first.
  */
 const ROLLOUT_GRACE_S = 13 * 60 * 60;
 

@@ -178,7 +178,7 @@ const systemPrompt = async (run: Run, cwd: string) => {
 /** The most bytes of an agent's output kept. The runner keeps the end, which has the final reply. */
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
-/** A timer with a longer delay fires immediately. */
+/** The longest delay that `setTimeout` takes, which is about 25 days. With a longer one, it fires immediately. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -205,7 +205,7 @@ const toolArgument = (input: unknown) => {
   return line.length > MAX_TOOL_ARGUMENT ? `${line.slice(0, MAX_TOOL_ARGUMENT)}…` : line;
 };
 
-/** `timedOut` is the limit that the command was stopped at: `run` for `timeout`, and `idle` for `idleTimeout`. */
+/** `timedOut` is the limit that the command was stopped at, which is `run` for `timeout` and `idle` for `idleTimeout`. */
 type Result = { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; timedOut?: "run" | "idle" };
 
 const tail = (text: string) => (text.length > MAX_OUTPUT_BYTES ? text.slice(-MAX_OUTPUT_BYTES) : text);
@@ -215,12 +215,11 @@ const tail = (text: string) => (text.length > MAX_OUTPUT_BYTES ? text.slice(-MAX
  * if it can't start. `input` is written to its stdin. `onLine` gets each
  * line of its stdout as it's written. With `respond`, stdin stays open
  * after `input`. What `respond` returns for a line of stdout is written to
- * it, and null closes it. Once `signal` aborts, it stops the
- * command, as it does once `timeout` passes, or once `idleTimeout` passes
- * without any output. The command runs in its own process group, so stopping
- * it sends SIGTERM to every process it started, such as an agent's `tsc`,
- * and SIGKILL `STOP_GRACE_MS` later. Then it no longer waits for the output
- * to close.
+ * it, and null closes it. The command is stopped once `signal` aborts, once
+ * `timeout` passes, or once `idleTimeout` passes without any output. The
+ * command runs in its own process group, so stopping it sends SIGTERM to every
+ * process it started, such as an agent's `tsc`, and SIGKILL `STOP_GRACE_MS`
+ * later. After the SIGKILL, `exec` no longer waits for the output to close.
  */
 const exec = (
   command: string,
@@ -1364,7 +1363,7 @@ const duration = (ms: number) => {
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 };
 
-/** Why Factory stopped an agent or a command at one of the run's limits. */
+/** The end of a sentence that says why Factory stopped an agent or a command, such as `had no output for 2 hours, so Factory stopped it`. */
 const stopReason = (run: Run, limit: "run" | "idle") =>
   `${limit === "run" ? `ran for longer than ${duration(run.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS)}` : `had no output for ${duration(run.idleTimeoutMs!)}`}, so Factory stopped it`;
 
@@ -1883,7 +1882,7 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
     const key = `jobs/${resume.run}/checkout.bundle`;
     try {
       if (!await restoreWorktree(run, { ...worktree, key }, repo)) throw new Error("The saved checkout is missing.");
-      // A reviewer that was stopped can have changed files, and its run fails if they stay changed.
+      // A reviewer that was stopped can have changed tracked files. The check after the agent's reply would then fail this run.
       if (!edit) await git(["reset", "--quiet", "--hard", revision], { cwd });
     } catch (error) {
       log({ run: run.id, state: "job checkout restore failed", key, error: message(error) });
@@ -1975,7 +1974,7 @@ const performJob = async (run: Run, report: RunReport, progress: Progress, signa
     }
   } finally {
     const key = `jobs/${run.id}`;
-    // Another run goes on with this work.
+    // The next run goes on with the work of a run that stopped at a usage or time limit, so it needs the whole checkout.
     const unfinished = report.usageLimit || report.timedOut;
     const failedSave = (error: unknown) => log({ run: run.id, state: "job save failed", error: message(error) });
     await Promise.all([

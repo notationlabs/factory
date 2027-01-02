@@ -34,7 +34,8 @@ export const runId = (step: string, attempt: number) => `${step.replaceAll("/", 
 
 /**
  * Runs an agent or a command in a container, and resolves to its report. A run that is lost starts again up to three
- * times, and goes on with the work of a run that reached a time limit. A run that the hub refused, or whose account ran out, starts again without a limit.
+ * times. If it was lost because its agent was stopped at a time limit, the next run goes on with its work. A run that the
+ * hub refused, or whose account ran out, can start again any number of times.
  */
 async function* attempt(ports: Ports, hub: HubStep, work: Work) {
   const { step, job, repo, issue, record } = hub;

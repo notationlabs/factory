@@ -23,7 +23,10 @@ type Stores = Pick<StoreClient, "store">;
 
 export type Signal =
   | { kind: "claim" | "heartbeat" }
-  /** With `unclaimed`, no runner could start, so it changes nothing if one did. */
+  /**
+   * With `unclaimed`, no runner could start, so it changes nothing if one did. With `saved`, the agent was stopped at a
+   * time limit, and the next run can go on with its work.
+   */
   | { kind: "lost"; reason?: string; unclaimed?: boolean; saved?: { sessionId?: string } }
   | { kind: "finish"; report: Omit<Report, "files"> & { files?: JobFile[] } };
 

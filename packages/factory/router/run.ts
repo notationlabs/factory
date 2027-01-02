@@ -209,7 +209,7 @@ export type RunResult = "queued" | "building" | "outdated";
 /** How long a run may wait in the queue behind others before it starts. */
 const QUEUE_MS = 24 * 60 * 60 * 1000;
 
-/** How long a container may reply to a run with the time limit `timeoutMs`, or ask for its tokens again. */
+/** How long after its dispatch a run with the time limit `timeoutMs` may reply, or ask for its tokens again. */
 export const replyTtl = (timeoutMs = 0) => QUEUE_MS + timeoutMs;
 
 const sign = async (rootKey: string, purpose: string, ticket: { expires: number }) =>

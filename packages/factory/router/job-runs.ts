@@ -98,9 +98,9 @@ export const runSignal = (event: JobSignal, now = Date.now()): Signal => {
   const { report } = event;
   // The outpost sends this when no runner could start.
   if (!report) return { kind: "lost", unclaimed: true, reason: event.text.slice(0, 1000) };
-  // The runner reports a run that failed, such as an agent that crashed, without a result.
   const { usageLimit, sessionId } = report;
   const session = typeof sessionId === "string" && { sessionId };
+  // The runner reports a run that failed, such as an agent that crashed, without a result.
   if (!report.job && !report.command && !usageLimit) {
     return { kind: "lost", reason: event.text.slice(0, 1000), ...(report.timedOut === true && { saved: { ...session } }) };
   }

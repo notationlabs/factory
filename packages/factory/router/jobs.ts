@@ -129,7 +129,7 @@ export type JobRequest = {
   secrets: string[];
   /** Whether the job's workflow runs on Durable. */
   durable?: true;
-  /** How long the job may work, if its outpost says so. */
+  /** How long the job may work, in milliseconds. Without it, the hub uses its default. */
   timeoutMs?: number;
 };
 

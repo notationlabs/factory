@@ -23,12 +23,12 @@ export const fromSender = (request: Request, repo: string, container: string, co
 /**
  * The conversations of the runs that an instance took, by run id, and of the
  * sessions that someone resumed in it, by `lease:<lease>`. `at` is when it
- * took the run or the connection. Records from before version 0.24 have no
- * `agent`.
+ * took the run or the connection. `timeoutMs` is the run's time limit, if it
+ * has one. Records from before version 0.24 have no `agent`.
  */
 export type RunConversations = Record<string, { conversation: string; agent?: string; at: number; timeoutMs?: number }>;
 
-/** How long an instance remembers a run's conversation, on top of its container's time limit for a run. */
+/** How long an instance remembers a run's conversation, in addition to the run's time limit. */
 const RUN_CONVERSATION_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** `runs` with a new run, and without the old ones. */

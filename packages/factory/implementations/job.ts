@@ -43,8 +43,9 @@ export type DurableJobOptions = BaseOptions & {
    */
   issueRepos?: string[];
   /**
-   * How long the job may work, such as `"48h"`, and at least 1 minute. It defaults to 24 hours. Pauses and waits for an
-   * account's usage limit don't count. At the limit, the hub stops the job.
+   * How long the job may work, such as `"48h"`, and at least 1 minute. It
+   * defaults to 24 hours. Pauses and waits for an account's usage limit don't
+   * count. At the limit, the hub stops the job.
    */
   timeout?: string;
   /** The events that stop the job, whatever its workflow does. */

@@ -31,8 +31,9 @@ const containerConfig = v.object({
   /**
    * The longest that an agent, or a command of a job, may go without any
    * output, such as `"30m"`, and at least 1 minute. At the limit, Factory
-   * stops it, and saves an agent's work. An agent has no output while it waits for a command, so this
-   * must be longer than its longest command.
+   * stops the agent or the command, and saves an agent's work. An agent has
+   * no output while it waits for a command, so this must be longer than the
+   * longest command that the agent runs.
    */
   idleTimeout: v.optional(timeoutOption("idleTimeout"), "2h"),
   runtimes: v.optional(

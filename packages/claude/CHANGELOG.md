@@ -1,5 +1,12 @@
 # @notation/factory-claude
 
+## 0.28.0
+
+### Patch Changes
+
+- Updated dependencies [cd1a630]
+  - @notation/factory@0.28.0
+
 ## 0.27.0
 
 ### Patch Changes

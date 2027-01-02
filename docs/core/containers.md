@@ -24,7 +24,8 @@ const dev = new Container("dev", {
 | :--- | :--- |
 | `image` | Dockerfile path relative to `.factory/`, built with `.factory/` as context |
 | `instanceType` | Machine size: a provider's size name, or `{ vcpu, memoryMib, diskMb }`; defaults to `"standard-1"` on Cloudflare |
-| `runTimeout` | Longest that an agent may take in one run, such as `"45m"` or `"4h"`, from 1 minute to 12 hours; defaults to `"2h"` |
+| `runTimeout` | Longest that an agent may take in one run, such as `"45m"` or `"4h"`, and at least 1 minute; defaults to `"2h"`. There is no maximum. A job with `durable` also has [its own `timeout`](./durable-jobs.md#stop-a-job), which defaults to `"24h"` |
+| `idleTimeout` | Longest that an agent, or [a command of a job](./jobs.md#steps), may go without any output, such as `"30m"`, and at least 1 minute; defaults to `"2h"`. An agent has no output while it waits for a command, so set this longer than the longest command |
 | `runtimes` | List of unique runtime definitions whose credentials and CLIs the container needs. Without any, it can only run the [commands of jobs](./jobs.md#steps-choose-a-container-for-a-step) |
 | `policies` | List of policy objects whose short-lived tokens the container may request |
 | `files` | Map of `~/...` target paths to `.factory/` file paths or inline JSON objects |
@@ -169,7 +170,7 @@ If an event triggers a run before the outpost Worker has deployed with the reque
 
 ### Rollouts
 
-Cloudflare starts to replace a container's instances once the new image is built. It leaves an instance alone for the first 13 hours after the instance starts, which is longer than any run can take. So a run in a new instance, such as a step of a job, finishes on the image that it started with. An instance that has been awake for longer can be replaced during a run, and the run then [resumes in a new container](#lost-runs).
+Cloudflare starts to replace a container's instances once the new image is built. It leaves an instance alone for the first 13 hours after the instance starts, which is longer than a run can take with a `runTimeout` of up to 12 hours. So such a run in a new instance, such as a step of a job, finishes on the image that it started with. An instance that has been awake for longer can be replaced during a run. The run then [resumes in a new container](#lost-runs), but a step of a job starts again without its work. If your jobs have a longer `runTimeout`, avoid deploys that change their image while they run.
 
 An instance that stays awake keeps its old image. It gets the new one after it sleeps and wakes.
 

@@ -67,6 +67,38 @@ test("a pause, a wait for the account and a wait in line don't count towards the
   assert.match(await hub.outcome(1), /It merged/);
 });
 
+test("a job can have a longer limit than the default", async (t) => {
+  const hub = hubFor(t, { "job-1": stuck });
+  await hub.start(1, "feature", 100 * HOUR);
+  await until(async () => (await hub.queue()).locks.merge?.[0].granted);
+  hub.wait(99 * HOUR);
+  await settle();
+  assert.equal(await hub.ended(1), false);
+  hub.wait(HOUR);
+  assert.equal(await hub.outcome(1), "Job **feature** stopped. It reached its time limit of 100 hours.");
+});
+
+test("the next run goes on with the work of one that was stopped at a time limit, and it counts as a retry", async (t) => {
+  const hub = hubFor(t);
+  const { world } = hub;
+  let stops = 2;
+  world.work = async (run) => {
+    if (!run.edit || !stops) return approve(run);
+    const sessionId = `session-${stops--}`;
+    await world.signal(run.id, { kind: "lost", reason: "It had no output.", saved: { sessionId } });
+  };
+  await hub.start(1);
+  assert.match(await hub.outcome(1), /It merged/);
+  const [first, second, third] = world.runs.filter(({ edit }) => edit);
+  assert.equal(first.resume, undefined);
+  assert.deepEqual(second.resume, { run: first.id, origin: first.id, sessionId: "session-2" });
+  assert.deepEqual(third.resume, { run: second.id, origin: first.id, sessionId: "session-1" });
+
+  stops = Infinity;
+  await hub.start(2);
+  assert.match(await hub.outcome(2), /exhausted its retries. It had no output\./);
+});
+
 test("the time before and after a pause counts", async (t) => {
   const hub = hubFor(t);
   const { world } = hub;

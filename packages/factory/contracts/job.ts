@@ -42,7 +42,10 @@ export type DefaultVerdict = "approved" | "fix";
 
 export type CommandResult = StepValue & {
   readonly commit: string;
-  /** The exit code, or `null` if the command was stopped, such as at the container's `runTimeout`. */
+  /**
+   * The exit code, or `null` if the command was stopped. If it was stopped at the container's `runTimeout` or
+   * `idleTimeout`, `stderr` ends with a line that says so.
+   */
   readonly code: number | null;
   /** The last 64,000 characters of standard output. */
   readonly stdout: string;

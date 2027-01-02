@@ -96,7 +96,9 @@ An agent needs a container with its runtime. The deploy of the outpost can't che
 - Its agents and commands have to stop, and their work isn't used.
 - The hub closes the job's pull request, unless it was merged or someone else pushed to it. Reopen it to go on with the change by hand.
 
-The same happens when a workflow throws, when it asks for more than 500 steps, and when a job has worked for 24 hours. Pauses don't count towards this limit. Neither do waits for an account's usage limit, or the wait for a lock while the job has no other lock.
+The same happens when a workflow throws, when it asks for more than 500 steps, and when a job has worked for longer than its `timeout`. This defaults to `"24h"`, and you can set any other limit, such as `timeout: "100h"`. Pauses don't count towards this limit. Neither do waits for an account's usage limit, or the wait for a lock while the job has no other lock.
+
+An agent that reaches its container's [`runTimeout` or `idleTimeout`](./containers.md#declaring-a-container) doesn't end the job. Factory saves its work and session, and starts it again in a new container, where it goes on. It does this up to three times for each step. Runs that failed for other reasons count towards the three too.
 
 A stop applies to the jobs on the issue that have the same name as the job with the selector.
 

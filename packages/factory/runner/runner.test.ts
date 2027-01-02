@@ -83,6 +83,24 @@ case "$prompt" in
             echo '{"type":"result","is_error":true,"api_error":"usage_limit_reached","result":"private"}'
             exit 1 ;;
         esac ;;
+      *"job fixture stall"*)
+        case "$*" in
+          *"--resume s-job-stall"*)
+            grep -q before-stall "$transcript"
+            git add -A && git commit -qm finished ;;
+          *)
+            echo before-stall >> "$transcript"
+            echo draft > untracked.txt
+            exec sleep 30 ;;
+        esac ;;
+      *"job fixture scratch"*)
+        case "$*" in
+          *"--resume s-job-scratch"*) ;;
+          *)
+            echo before-stall >> "$transcript"
+            echo changed >> README.md
+            exec sleep 30 ;;
+        esac ;;
       *"job fixture badlogin"*)
         echo '{"type":"result","is_error":true,"result":"401 Unauthorized: invalid token abc123 @everyone"}'
         exit 1 ;;
@@ -680,10 +698,10 @@ const toolLogs = (runId: string) =>
 const lastCall = () => readFileSync(calls, "utf8").trim().split("\n").slice(-3);
 const lastPrompt = () => readFileSync(`${calls}.prompt`, "utf8");
 
-const jobReply = async (scenario: string, step: Partial<NonNullable<Run["job"]>>, files: Run["files"] = {}) => {
+const jobReply = async (scenario: string, step: Partial<NonNullable<Run["job"]>>, files: Run["files"] = {}, limits: Pick<Run, "timeoutMs" | "idleTimeoutMs"> = {}) => {
   const sha = sh(join(root, "work"), "rev-parse", "HEAD");
   const body = run({ id: `job-${scenario}` }, {
-    worktree: undefined, files,
+    worktree: undefined, files, ...limits,
     job: { name: scenario, secrets: [], issue: { number: 12, title: `job fixture ${scenario}`, body: null }, base: { branch: "main", sha }, ...step },
   });
   body.reply.heartbeat = `${serverUrl()}/heartbeat`;
@@ -713,6 +731,42 @@ test("a new container resumes the session, local commits and unfinished edits af
   });
   assert.deepEqual(resumed.files?.map(({ path }) => path), [".gitignore", "README.md", "committed.txt", "untracked.txt"]);
   assert.match(lastCall()[2], /--resume s-job-limit/);
+});
+
+test("a new container goes on with the work of a job's agent that was stopped at a time limit", async (t) => {
+  for (const limit of [{ idleTimeoutMs: 3000 }, { timeoutMs: 3000 }]) {
+    await t.test(Object.keys(limit)[0]!, async () => {
+      const { body, report, text } = await jobReply("stall", { edit: true }, {}, limit);
+      assert.match(text, "idleTimeoutMs" in limit ? /had no output for 3 seconds, so Factory stopped it/ : /ran for longer than 3 seconds/);
+      assert.equal(report?.timedOut, true);
+      assert.equal(report?.sessionId, "s-job-stall");
+      await idle();
+      await sleepContainer();
+      await startRunner();
+      const { report: resumed } = await jobRun("stall", { edit: true, resume: { run: body.id, origin: body.id, sessionId: report!.sessionId } });
+      assert.deepEqual(resumed.files?.map(({ path }) => path), ["untracked.txt"]);
+      await idle();
+      await sleepContainer();
+      await startRunner();
+    });
+  }
+});
+
+test("a reviewer that was stopped goes on without the changes that it made to the files", async () => {
+  const { body, report } = await jobReply("scratch", { verdicts: ["approved"] }, {}, { idleTimeoutMs: 3000 });
+  await idle();
+  await sleepContainer();
+  await startRunner();
+  const { job } = await jobRun("scratch", { verdicts: ["approved"], resume: { run: body.id, origin: body.id, sessionId: report!.sessionId } });
+  assert.equal(job.verdict, "approved");
+});
+
+test("a job's command without output is stopped at the idle limit, even if a daemon keeps its output open", async () => {
+  const daemon = `node -e 'require("node:child_process").spawn("sleep", ["30"], { detached: true, stdio: "inherit" }).unref()'`;
+  const started = Date.now();
+  const { report } = await jobRun("quiet", { command: { script: `${daemon}; echo started; exec sleep 30` } }, {}, { idleTimeoutMs: 2000 });
+  assert.ok(Date.now() - started < 25_000);
+  assert.deepEqual(report.command, { code: null, stdout: "started\n", stderr: "\nThe command had no output for 2 seconds, so Factory stopped it.\n" });
 });
 
 test("an unreadable checkout starts the step over and an unreadable transcript keeps the checkout", async (t) => {
@@ -1840,6 +1894,22 @@ test("a run that reaches its container's time limit is stopped, and its error gi
   const id = "github:acme/api#66";
   await post(run({ id, message: say(id, "run forever") }, { worktree: { branch: "issue-66" }, timeoutMs: 1000 }));
   assert.match((await nextReply()).text, /ran for longer than 1 second, so Factory stopped it/);
+});
+
+test("an agent without output is stopped at its idle limit, and one with output isn't", async () => {
+  const idle = "github:acme/api#169";
+  await post(run({ id: idle, message: say(idle, "run forever") }, { worktree: { branch: "issue-169" }, idleTimeoutMs: 1000 }));
+  assert.match((await nextReply()).text, /had no output for 1 second, so Factory stopped it/);
+  // It works for 1.6 seconds, and has output every 0.8 seconds.
+  const busy = "github:acme/api#170";
+  await post(run({ id: busy, message: say(busy, "work in the background") }, { worktree: { branch: "issue-170" }, idleTimeoutMs: 1400 }));
+  assert.equal((await nextReply()).text, "The tests pass.");
+});
+
+test("a time limit that's too long for a timer doesn't stop the agent", async () => {
+  const id = "github:acme/api#171";
+  await post(run({ id, message: say(id, "work in the background") }, { worktree: { branch: "issue-171" }, timeoutMs: 1000 * 60 * 60_000 }));
+  assert.equal((await nextReply()).text, "The tests pass.");
 });
 
 test("a CLI that keeps running after its result is stopped, and its result is the reply", async () => {

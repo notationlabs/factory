@@ -27,7 +27,7 @@ export type RunRequest = {
   context?: Record<string, unknown>;
   /** What the agent writes apart from its summary. */
   notes?: string;
-  /** The run whose checkout and session it continues, after the account ran out. */
+  /** The run whose checkout and session it continues, after the account ran out or the agent was stopped at a time limit. */
   resume?: { run: string; origin: string; sessionId?: string };
   /** What the hub saved about the job when it started. The jobs pass it on as it is. */
   settings?: unknown;

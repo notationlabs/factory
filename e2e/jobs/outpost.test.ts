@@ -125,6 +125,7 @@ test("a run uses the container that its step named, with the settings from when 
   await startRun({ ...request, command: "npm test", container: "dev" }, store);
   assert.deepEqual(sent.map(({ container, refresh }) => [container, refresh!.ticket.container]), [["browser", "browser"], ["dev", "dev"], ["dev", "dev"]]);
   assert.deepEqual([sent[0].files, sent[0].timeoutMs, sent[0].runtimes], [{ "/etc/browser.json": "{}" }, 300_000, []]);
+  assert.equal(sent[0].idleTimeoutMs, 2 * 60 * 60_000);
   const refused = (message: RegExp, changes: object, hub = store) =>
     assert.rejects(startRun({ ...request, ...changes }, hub), (error: Error) => error instanceof Refusal && message.test(error.message));
   for (const container of ["nowhere", "toString"]) await refused(new RegExp(`had no container ${container}`), { command: "npm test", container });
@@ -137,6 +138,8 @@ test("a run uses the container that its step named, with the settings from when 
 test("a run that failed without a result is lost, and its reason is kept", () => {
   const signal = runSignal({ kind: "finish", text: "The run failed: git fetch failed", report: { ms: 5 } });
   assert.deepEqual(signal, { kind: "lost", reason: "The run failed: git fetch failed" });
+  const stopped = runSignal({ kind: "finish", text: "It had no output.", report: { timedOut: true, sessionId: "s" } });
+  assert.deepEqual(stopped, { kind: "lost", reason: "It had no output.", saved: { sessionId: "s" } });
   const odd = runSignal({ kind: "finish", text: "", report: { commit: "c", job: { verdict: "approved", summary: 1 }, files: "a" } as any });
   assert.deepEqual(odd, { kind: "finish", report: { commit: "c" } });
   const command = { code: NaN, stdout: "", stderr: "" };

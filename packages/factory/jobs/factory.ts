@@ -34,7 +34,8 @@ export const runId = (step: string, attempt: number) => `${step.replaceAll("/", 
 
 /**
  * Runs an agent or a command in a container, and resolves to its report. A run that is lost starts again up to three
- * times. A run that the hub refused, or whose account ran out, starts again without a limit.
+ * times. If it was lost because its agent was stopped at a time limit, the next run goes on with its work. A run that the
+ * hub refused, or whose account ran out, can start again any number of times.
  */
 async function* attempt(ports: Ports, hub: HubStep, work: Work) {
   const { step, job, repo, issue, record } = hub;
@@ -82,7 +83,7 @@ async function* attempt(ports: Ports, hub: HubStep, work: Work) {
       }
       return ports.now();
     });
-    let end: { kind: "refused" } | { kind: "lost"; reason?: string } | { kind: "finished"; report: Report };
+    let end: { kind: "refused" } | { kind: "lost"; reason?: string; saved?: { sessionId?: string } } | { kind: "finished"; report: Report };
     for (let beat = 0; ; beat++) {
       const waited = yield* run.when(`end:${n}:${beat}`, (state) => state.end, { deadline: seen + LOST_AFTER_MS });
       if (waited.status === "matched") {
@@ -102,6 +103,7 @@ async function* attempt(ports: Ports, hub: HubStep, work: Work) {
     if (end.kind === "refused") continue;
     if (end.kind === "lost") {
       if (++retries > MAX_RETRIES) throw new Error(`${work.name} exhausted its retries. ${end.reason ?? "The runner stopped responding."}`);
+      if (end.saved) resume = { run: id, origin: resume?.origin ?? id, sessionId: end.saved.sessionId };
       continue;
     }
     if (!end.report.usageLimit) return { run: id, report: end.report };
@@ -218,7 +220,7 @@ async function* endOf(ports: Ports, { record }: Pick<HubStep, "record">) {
       const now = ports.now();
       return { now, left: timeLeft(state, now), limitMs: state.limitMs };
     });
-    if (left <= 0) yield* record.update("limit", (draft) => { draft.end ??= { error: `It reached its time limit of ${limitMs / 3_600_000} hours.` }; });
+    if (left <= 0) yield* record.update("limit", (draft) => { draft.end ??= { error: `It reached its time limit of ${limitMs % 3_600_000 ? `${limitMs / 60_000} minutes` : `${limitMs / 3_600_000} hours`}.` }; });
     const ended = yield* record.when(`end:${n}`, ({ end }) => end, { deadline: now + Math.max(left, 0) });
     if (ended.status === "matched") return ended.value;
   }

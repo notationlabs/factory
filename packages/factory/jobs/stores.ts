@@ -101,7 +101,8 @@ export const Run = defineStore("factory.run", v.object({
   end: v.optional(v.variant("kind", [
     /** The hub refused the runner's claim, because the job was paused or its account had run out. */
     v.object({ kind: v.literal("refused") }),
-    v.object({ kind: v.literal("lost"), reason: v.optional(v.string()) }),
+    /** With `saved`, the agent was stopped at a time limit, and the next run can go on with its work. */
+    v.object({ kind: v.literal("lost"), reason: v.optional(v.string()), saved: v.optional(v.object({ sessionId: v.optional(v.string()) })) }),
     v.object({ kind: v.literal("finished"), report: Report }),
   ])),
 }), {

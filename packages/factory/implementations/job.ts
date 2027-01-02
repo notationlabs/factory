@@ -1,8 +1,10 @@
+import * as v from "valibot";
 import type { Selector } from "../contracts/channel.ts";
 import type { WorkflowGenerator } from "@notation/durable/runtime";
 import type { JobIssue, Workflow } from "../contracts/job.ts";
 import type { JobEntry } from "../contracts/outpost.ts";
 import { isRepoName } from "../lib/repos.ts";
+import { timeoutOption } from "../lib/timeout.ts";
 import { declareNodes, findMisplacedNode, nodesOf, type PullRequestOptions, runNodes } from "../workflows/reviewed-pull-request.ts";
 import type { Container } from "./container.ts";
 import { OutpostGroup } from "./outpost.ts";
@@ -40,6 +42,12 @@ export type DurableJobOptions = BaseOptions & {
    * allow them too.
    */
   issueRepos?: string[];
+  /**
+   * How long the job may work, such as `"48h"`, and at least 1 minute. It
+   * defaults to 24 hours. Pauses and waits for an account's usage limit don't
+   * count. At the limit, the hub stops the job.
+   */
+  timeout?: string;
   /** The events that stop the job, whatever its workflow does. */
   stop?: Selector<unknown> & { jobActions?: string[] };
   /** What the job does, as a workflow of `@notation/durable`. Its steps come from `@notation/factory/steps` and the code host's package. */
@@ -70,6 +78,7 @@ export class Job extends OutpostGroup {
     let run: Workflow | undefined;
     const durable = "durable" in options ? options.durable : undefined;
     const stop = "durable" in options ? options.stop : undefined;
+    const timeoutMs = "durable" in options ? v.parse(v.optional(timeoutOption("timeout")), options.timeout) : undefined;
     let secrets: string[];
     let issueRepos: string[] = [];
     let old: Pick<JobEntry, "nodes" | "requiredChecks"> | undefined;
@@ -111,6 +120,7 @@ export class Job extends OutpostGroup {
           match: { ...match, labels: match.labels, from: match.from, actions: event.jobActions },
           container: container.id,
           secrets,
+          ...(timeoutMs && { timeoutMs }),
           ...(issueRepos.length && { issueRepos }),
           ...(pause && {
             pause: {

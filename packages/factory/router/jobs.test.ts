@@ -220,7 +220,7 @@ const mixed: Workflow = async ({ edit, exec, review, publish, merge }) => {
 };
 const withContainers = (hub: JobHub) => Object.assign(hub.outpost.containers, {
   small: { runtimes: ["claude", "codex"], policies: ["write"], files: { "~/small": "small" }, runTimeoutMs: 60_000 },
-  tools: { runtimes: [], policies: ["write"], files: { "~/tools": "tools" }, runTimeoutMs: 120_000 },
+  tools: { runtimes: [], policies: ["write"], files: { "~/tools": "tools" }, runTimeoutMs: 120_000, idleTimeoutMs: 60_000 },
 });
 
 test("each step runs in the container that it names, or else in the job's", async () => {
@@ -255,7 +255,7 @@ test("a job keeps the settings of its steps' containers from when it was queued"
   });
   assert.deepEqual(hub.runs.at(-1)!.files, { "~/small": "small" });
   const { containers, container } = jobConfig(hub.outpost.jobs!.change, hub.outpost);
-  assert.deepEqual([container, containers!.tools], [{ id: "dev", files: {}, runTimeoutMs: undefined }, { files: { "~/tools": "tools" }, runTimeoutMs: 120_000 }]);
+  assert.deepEqual([container, containers!.tools], [{ id: "dev", files: {}, runTimeoutMs: undefined, idleTimeoutMs: undefined }, { files: { "~/tools": "tools" }, runTimeoutMs: 120_000, idleTimeoutMs: 60_000 }]);
 });
 
 test("a step stops the job before it starts if its container is unknown, removed or without the agent's runtime", async () => {

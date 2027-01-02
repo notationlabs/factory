@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import * as v from "valibot";
-import { parseRunTimeout } from "../../factory/lib/run-timeout.ts";
+import { parseTimeout } from "../../factory/lib/timeout.ts";
 import { AuthorizedKeySchema } from "./outpost-settings.ts";
 import { imageSource, instanceType, sourceHash, sshConfig, wranglerConfig } from "./outpost-source.ts";
 
@@ -215,7 +215,7 @@ test("only the files that a container's image reads change the hash of its sourc
   assert.equal(await hashOf(undefined, files), await hashOf(undefined, {}));
 });
 
-test("a rollout leaves an instance alone for longer than the longest run", () => {
+test("a rollout leaves an instance alone for longer than a run of 12 hours", () => {
   const { containers } = JSON.parse(wranglerConfig(SETTINGS, "outpost-abc", "acme/api", "dev", container, imageSource(container, {}, accounts, DOCKERFILE)));
-  assert.ok(containers[0].rollout_active_grace_period * 1000 > parseRunTimeout("12h")!);
+  assert.ok(containers[0].rollout_active_grace_period * 1000 > parseTimeout("12h")!);
 });

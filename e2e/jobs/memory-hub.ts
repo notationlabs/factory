@@ -44,9 +44,9 @@ export const memoryHub = (repoWorkflow: any, { repo = REPO, now, others = {} }: 
   world.signal = (run, signal) => signalRun(stores, ports, run, signal);
   return {
     world, sdk, stores,
-    start: (issue: number, name = "feature") => sdk.trigger({
+    start: (issue: number, name = "feature", limitMs?: number) => sdk.trigger({
       workflowId: "job", executionId: `job-${issue}`, context: { job: `job-${issue}` },
-      params: { name, repo, issue: { number: issue, title: `Issue ${issue}`, body: null }, agents, secrets: ["TOKEN"] },
+      params: { ...(limitMs && { limitMs }), name, repo, issue: { number: issue, title: `Issue ${issue}`, body: null }, agents, secrets: ["TOKEN"] },
     }),
     outcome: async (issue: number) => {
       const result = await sdk.wait(`job-${issue}`, { timeout: 20_000 });

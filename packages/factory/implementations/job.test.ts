@@ -6,7 +6,7 @@ import * as codex from "@notation/factory-codex";
 import { collectOutpost } from "../deployer/collect.ts";
 import { Container } from "./container.ts";
 import { reviewedPullRequest } from "../workflows/index.ts";
-import { Job, type JobOptions, type NodeJobOptions } from "./job.ts";
+import { type DurableJobOptions, Job, type JobOptions, type NodeJobOptions } from "./job.ts";
 
 type Options = Partial<JobOptions> | Pick<NodeJobOptions, "workflow" | "requiredChecks">;
 
@@ -39,6 +39,15 @@ test("a job needs an issue selector with labels, a runtime and a run function", 
   await assert.rejects(collect(() => ({ run, secrets: ["not a name"] })), /invalid secret/);
   const { jobs } = await collect(() => ({ run }), { actions: ["labeled"] });
   assert.deepEqual(jobs!.resource.match.actions, ["labeled"]);
+});
+
+test("a durable job can set how long it may work, without a maximum", async () => {
+  const durable = async function* () {} as unknown as DurableJobOptions["durable"];
+  const timeoutOf = async (timeout?: string) =>
+    (await collect(() => ({ durable, ...(timeout !== undefined && { timeout }) }) as Partial<JobOptions>)).jobs!.resource.timeoutMs;
+  assert.equal(await timeoutOf("100h"), 100 * 60 * 60_000);
+  assert.equal(await timeoutOf(), undefined);
+  await assert.rejects(timeoutOf("2 days"), /timeout is a number of seconds, minutes or hours/);
 });
 
 test("a job names the repos that it can create issues in", async () => {

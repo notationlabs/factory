@@ -144,7 +144,7 @@ export class DeliveryInbox extends DurableObject<RouterEnv> {
         await this.ctx.storage.deleteAll();
         return;
       }
-      await this.ctx.storage.setAlarm(next === undefined ? listed + KEEP_DELIVERY_MS : Math.min(listed + KEEP_DELIVERY_MS, next));
+      await this.ctx.storage.setAlarm(next ?? listed + KEEP_DELIVERY_MS);
     });
   }
 }

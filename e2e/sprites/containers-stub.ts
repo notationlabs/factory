@@ -10,6 +10,11 @@ export class Container<Env = unknown> extends DurableObject<Env> {
     await this.#next();
   }
 
+  /** Cloudflare never has room here. */
+  async startAndWaitForPorts() {
+    throw new Error("There is no container instance that can be provided to this durable object");
+  }
+
   async #next() {
     const tasks = [...((await this.ctx.storage.list({ prefix: "task/" })) as Map<string, { at: number }>).values()];
     if (tasks.length) await this.ctx.storage.setAlarm(Math.min(...tasks.map(({ at }) => at)));

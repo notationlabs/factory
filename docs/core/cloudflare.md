@@ -161,7 +161,7 @@ This is new, and has only been tested against a fake of Fly.io's API. Try it on 
 
 Use a Fly.io organization that has only Factory's Sprites, without connectors, since agents run code that you haven't reviewed. Factory hasn't been able to check what Fly.io's own tools let a program in a Sprite do.
 
-To go back to Cloudflare, remove the container from the list and deploy again. Runs that are on Fly.io at that time finish there. Keep the `sprites` option and its token until they have, even if `containers` is empty. Without the token, the hub can't reach or delete those Sprites. They then go to sleep after 15 minutes, and you can delete them in Fly.io.
+To go back to Cloudflare, remove the container from the list and deploy again. Runs that are on Fly.io at that time finish there. If a Sprite was still starting and doesn't become ready, its run starts on Cloudflare. Keep the `sprites` option and its token until they have, even if `containers` is empty. Without the token, the hub can't reach or delete those Sprites. They then go to sleep after 15 minutes, and you can delete them in Fly.io.
 
 A Sprite gets the size of the container's `instanceType`, with its vCPUs rounded up to a whole number. It is deleted when a job's step ends, or when it has had no run for `sleepAfter`. `maxInstances` applies to Sprites too. Fly.io also limits how many Sprites an organization can run and create. When there is no room, the run waits as it does on Cloudflare.
 

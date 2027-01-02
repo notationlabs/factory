@@ -344,3 +344,12 @@ test("a run on a Sprite finishes there after the hub moves its container back to
   await ask({ exit: true });
   await until(() => sprites.size === 0, "the Sprite to be deleted");
 });
+
+test("a run that waits for room on Cloudflare starts on Fly.io after the hub moves its container there", async () => {
+  await post("run-11");
+  await until(() => replies.length, "the notice");
+  assert.equal(created.length, 0);
+  await mf.setOptions(options(true));
+  await delivered();
+  assert.equal(created[0].services.http.process.env.FACTORY_MACHINE_URL, origin);
+});

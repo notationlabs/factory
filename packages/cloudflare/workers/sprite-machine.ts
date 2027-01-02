@@ -50,11 +50,17 @@ const CAPACITY_CODES = ["rate_limited", "org_limit_exceeded", "free_plan_limit"]
 
 const isFull = (error: SpritesApiError) => error.status === 429 || CAPACITY_CODES.includes(error.code ?? "");
 
+const isRefused = (error: unknown) => error instanceof SpritesApiError && error.status === 401;
+
 type Options = {
   storage: { get(key: string): Promise<unknown>; put(key: string, value: unknown): Promise<unknown>; delete(key: string): Promise<unknown> };
   access: () => Promise<SpriteAccess>;
   /** Asked only for a new Sprite, since it takes calls to Cloudflare's API, which limits them. */
   image: () => Promise<SpriteImage>;
+  /** Counts the instance as running before it gets a new Sprite. Throws a `SpriteCapacityError` if too many run. */
+  takePlace: () => Promise<void>;
+  /** The instance's Sprite is gone. Called while the instance still has its record, so that it can't undo a later `takePlace`. */
+  leavePlace: () => Promise<void>;
   /** The Durable Object's ID, which the Sprite names in its requests. */
   id: string;
   entrypoint: string;
@@ -100,6 +106,7 @@ export class SpriteMachine {
 
   /** Drops the record of the Sprite without deleting the Sprite. */
   async forget() {
+    await this.#options.leavePlace();
     await this.#options.storage.delete(KEY);
   }
 
@@ -108,18 +115,27 @@ export class SpriteMachine {
   }
 
   /**
-   * Starts a Sprite if the instance has none, and resolves once its runner answers. `origin` is the outpost Worker's own
-   * URL. Rejects with a `SpriteCapacityError` if Fly.io has no room for it. A Sprite that didn't start is deleted.
+   * Starts a Sprite if the instance has none, and resolves to true once its runner answers. `origin` is the outpost
+   * Worker's own URL. Rejects with a `SpriteCapacityError` if there is no room for it. A Sprite that didn't start is
+   * deleted. If the container no longer runs on Fly.io, it only uses the Sprite that the instance has, and resolves to
+   * false if that one can't be used.
    */
-  async start(origin: string, credentials: RunnerCredentials, timeoutMs: number) {
-    const { storage, now, wait } = this.#options;
+  async start(origin: string, credentials: RunnerCredentials, timeoutMs: number): Promise<boolean> {
+    const { storage, now, wait, size } = this.#options;
     const deadline = now() + timeoutMs;
     const existing = await this.#saved();
     if (existing?.ready) {
-      if (await this.#answers(existing)) return;
-      await this.stop();
+      try {
+        if (await this.#answers(existing)) return true;
+        await this.stop();
+      } catch (error) {
+        if (!(await this.#abandon(error))) throw error;
+      }
     }
-    const saved: Saved = (!existing?.ready && existing) || {
+    const starting = existing?.ready ? undefined : existing;
+    if (!size && !starting) return false;
+    if (size) await this.#options.takePlace();
+    const saved: Saved = starting ?? {
       name: `factory-${crypto.randomUUID()}`,
       token: `${crypto.randomUUID()}${crypto.randomUUID()}`,
       credentials,
@@ -128,17 +144,38 @@ export class SpriteMachine {
     };
     await storage.put(KEY, saved);
     try {
-      await this.#create(saved, origin, Math.max(1, deadline - now()));
-      while (!(await this.#status(saved))) {
+      if (size) await this.#create(saved, size, origin, Math.max(1, deadline - now()));
+      for (;;) {
+        if (!saved.url) await this.#locate(saved);
+        const answered = await this.#status(saved);
         if (!(await this.#saved())) throw new Error("The runner ended before it was ready.");
+        if (answered) break;
         if (now() >= deadline) throw new Error(`The runner in the Sprite ${saved.name} wasn't ready after ${timeoutMs / 60_000} minutes.`);
         await wait(POLL_MS);
       }
       await storage.put(KEY, { ...saved, ready: true, activeAt: now(), seenAt: now() } satisfies Saved);
+      return true;
     } catch (error) {
-      await this.stop().catch((failed: unknown) => console.error(JSON.stringify({ sprite: saved.name, delete: String(failed) })));
+      const stopped = await this.stop().then(
+        () => true,
+        (failed: unknown) => {
+          console.error(JSON.stringify({ sprite: saved.name, delete: String(failed) }));
+          return this.#abandon(failed);
+        },
+      );
+      if (!size && stopped) return false;
       throw error;
     }
+  }
+
+  /**
+   * Forgets the Sprite if `error` is a refused token and the container no longer runs on Fly.io, since nobody has a reason
+   * to replace that token. Resolves to whether it did.
+   */
+  async #abandon(error: unknown) {
+    if (this.#options.size || !isRefused(error)) return false;
+    await this.forget();
+    return true;
   }
 
   /**
@@ -146,20 +183,28 @@ export class SpriteMachine {
    * gone, its runner has ended, or it hasn't answered for `UNREACHABLE_MS`.
    */
   async #answers(saved: Saved) {
-    const { now, wait } = this.#options;
+    const { storage, now, wait } = this.#options;
     const api = await this.#api();
     for (const since = now(); now() - since < UNREACHABLE_MS; await wait(5 * POLL_MS)) {
-      if (await this.#status(saved)) return true;
+      const status = await this.#status(saved);
       if (!(await this.#saved())) return false;
-      // Fly.io can fail to answer too, which says nothing about the Sprite.
-      if ((await api.get(saved.name).catch(() => "unknown")) === undefined) return false;
+      if (status) {
+        // No check runs while this waits, so the next one must not count from before it.
+        await storage.put(KEY, { ...saved, seenAt: now(), activeAt: now() } satisfies Saved);
+        return true;
+      }
+      try {
+        if (!(await api.get(saved.name))) return false;
+      } catch (error) {
+        if (isRefused(error)) throw error;
+        // Fly.io can fail to answer too, which says nothing about the Sprite.
+      }
     }
     return false;
   }
 
-  async #create(saved: Saved, origin: string, timeoutMs: number) {
-    const { entrypoint, size, send } = this.#options;
-    if (!size) throw new Error("The container no longer runs on Fly.io.");
+  async #create(saved: Saved, size: SpriteSize, origin: string, timeoutMs: number) {
+    const { entrypoint, send } = this.#options;
     const [token, { image, imageAuth }] = await Promise.all([this.#token(), this.#options.image()]);
     const api = spritesApi(token, send);
     try {
@@ -202,7 +247,16 @@ export class SpriteMachine {
       // The object can restart after it asked for the Sprite. The name is random, so the Sprite is this instance's own.
       if (!(error instanceof SpritesApiError && error.code === "already_exists")) throw error;
     }
-    const sprite = await api.get(saved.name);
+  }
+
+  /** Looks up the Sprite's URL. Leaves it out if Fly.io doesn't answer now. */
+  async #locate(saved: Saved) {
+    const api = await this.#api();
+    const sprite = await api.get(saved.name).catch((error: unknown) => {
+      if (isRefused(error)) throw error;
+      return "unknown" as const;
+    });
+    if (sprite === "unknown") return;
     if (!sprite) throw new Error(`The Sprite ${saved.name} disappeared while it started.`);
     saved.url = sprite.url;
     // The runner can already have ended, which removed the record.
@@ -246,7 +300,9 @@ export class SpriteMachine {
     const saved = await this.#saved();
     if (!saved) return;
     await (await this.#api()).delete(saved.name);
-    if ((await this.#saved())?.name === saved.name) await this.#options.storage.delete(KEY);
+    if ((await this.#saved())?.name !== saved.name) return;
+    await this.#options.leavePlace();
+    await this.#options.storage.delete(KEY);
   }
 
   /** Whether `token` belongs to the Sprite that the instance has now. */
@@ -275,7 +331,11 @@ export class SpriteMachine {
     const seenAt = status ? now() : saved.seenAt;
     const activeAt = status && (status.active > 0 || (status.leases ?? 0) > 0) ? now() : saved.activeAt;
     if (now() - seenAt >= UNREACHABLE_MS || (status && now() - activeAt >= sleepAfterMs)) {
-      await this.stop();
+      try {
+        await this.stop();
+      } catch (error) {
+        if (!(await this.#abandon(error))) throw error;
+      }
       return false;
     }
     await storage.put(KEY, { ...saved, seenAt, activeAt } satisfies Saved);

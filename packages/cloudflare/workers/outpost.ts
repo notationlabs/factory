@@ -299,6 +299,10 @@ export class OutpostContainer extends Container<Env> {
     this.sprite = new SpriteMachine({
       storage: this.ctx.storage as ConstructorParameters<typeof SpriteMachine>[0]["storage"],
       id: this.ctx.id.toString(),
+      takePlace: async () => {
+        if (!(await this.registry().takePlace(this.ctx.id.toString()))) throw new SpriteCapacityError(`${env.MAX_INSTANCES} instances already run.`);
+      },
+      leavePlace: () => this.registry().leavePlace(this.ctx.id.toString()),
       access: () => env.DEPLOYER.sprites(),
       image: () => env.DEPLOYER.spriteImage(env.WORKER_NAME),
       entrypoint: ENTRYPOINT,
@@ -312,12 +316,14 @@ export class OutpostContainer extends Container<Env> {
    * stays where it is until it stops.
    */
   private async onSprite() {
-    if (!(await this.sprite.running())) return Boolean(this.env.SPRITE) && !this.ctx.container?.running;
+    if (!(await this.sprite.running())) {
+      // Without the origin, which older versions didn't save, a Sprite can't reach this Worker.
+      return Boolean(this.env.SPRITE) && !this.ctx.container?.running && Boolean(await this.ctx.storage.get(ORIGIN));
+    }
     if (this.env.SPRITE || (await this.sprite.manageable())) return true;
     // The hub no longer has a token, so the Sprite can't be used or deleted. It goes to sleep by itself.
     console.error(JSON.stringify({ sprite: "abandoned", reason: "The hub has no Sprites token." }));
     await this.sprite.forget();
-    await this.leaveRegistry();
     return false;
   }
 
@@ -328,7 +334,8 @@ export class OutpostContainer extends Container<Env> {
    * which has the router start watching the run. `origin` is this Worker's URL.
    */
   async run(run: Run, origin: string) {
-    if (this.env.SPRITE) await this.ctx.storage.put(ORIGIN, origin);
+    // Saved for a container on Cloudflare too, since the hub can move it to Fly.io while the run waits.
+    await this.ctx.storage.put(ORIGIN, origin);
     if (run.job) {
       // Schedule before acknowledging. If scheduling is repeated, the hub grants a single runner claim.
       if (await this.ctx.storage.get("scheduled")) return;
@@ -404,7 +411,7 @@ export class OutpostContainer extends Container<Env> {
         // An instance on the old image would stay on it while this run keeps it awake. So it stops once no other run
         // or connection uses it, and the next try starts it on the new image.
         const busy = rollout && (await this.busy());
-        if (rollout && !busy) await ((await this.onSprite()) ? this.stopSprite() : this.stop());
+        if (rollout && !busy) await ((await this.onSprite()) ? this.sprite.stop() : this.stop());
         const failure = rollout
           ? imageFailure(run.container, run.agent.runtime, busy ? 0 : waited, await this.failedBuild(run))
           : run.job || waited < CAPACITY_WAIT_MS
@@ -449,47 +456,33 @@ export class OutpostContainer extends Container<Env> {
 
   /** Starts the container if it isn't running, and resolves once its runner answers. */
   private async startRunner(credentials: RunnerCredentials) {
-    if (!(await this.onSprite())) {
-      await this.startAndWaitForPorts({
-        startOptions: { envVars: await this.runnerEnv(credentials) },
-        cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
-      });
-      return;
+    if (await this.onSprite()) {
+      // The check comes first, so that a restart of this object can't leave a Sprite that nobody checks.
+      if (!(await this.ctx.storage.get(CHECKING))) await this.scheduleCheck();
+      const origin = (await this.ctx.storage.get(ORIGIN)) as string;
+      if (await this.sprite.start(origin, credentials, SPRITE_START_TIMEOUT_MS)) return;
+      // The hub moved the container back to Cloudflare, and the instance's Sprite is gone.
     }
-    const origin = (await this.ctx.storage.get(ORIGIN)) as string;
-    const registry = this.env.OUTPOSTS.get(this.env.OUTPOSTS.idFromName(STATE_INSTANCE));
-    const id = this.ctx.id.toString();
-    if (!(await registry.takePlace(id))) throw new SpriteCapacityError(`${this.env.MAX_INSTANCES} instances already run.`);
-    // The check comes first, so that a restart of this object can't leave a Sprite that nobody checks.
-    if (!(await this.ctx.storage.get(CHECKING))) await this.scheduleCheck();
-    try {
-      await this.sprite.start(origin, credentials, SPRITE_START_TIMEOUT_MS);
-    } catch (error) {
-      if (!(await this.sprite.running())) await registry.leavePlace(id);
-      throw error;
-    }
+    await this.startAndWaitForPorts({
+      startOptions: { envVars: await this.runnerEnv(credentials) },
+      cancellationOptions: { instanceGetTimeoutMS: START_TIMEOUT_MS, portReadyTimeoutMS: START_TIMEOUT_MS },
+    });
   }
 
   private async askRunner(url: string, init?: RequestInit) {
     return (await this.onSprite()) ? this.sprite.fetch(url, init) : this.containerFetch(url, init);
   }
 
-  private async stopSprite() {
-    await this.sprite.stop();
-    await this.leaveRegistry();
-  }
-
-  private async leaveRegistry() {
-    await this.env.OUTPOSTS.get(this.env.OUTPOSTS.idFromName(STATE_INSTANCE)).leavePlace(this.ctx.id.toString());
+  private registry() {
+    return this.env.OUTPOSTS.get(this.env.OUTPOSTS.idFromName(STATE_INSTANCE));
   }
 
   /** Runs every `CHECK_S` while the instance has a Sprite, and deletes the Sprite once it has no more work. */
   async checkSprite() {
-    const registry = this.env.OUTPOSTS.get(this.env.OUTPOSTS.idFromName(STATE_INSTANCE));
     let running = true;
     try {
       running = (await this.onSprite()) && (await this.sprite.check());
-      await (running ? registry.takePlace(this.ctx.id.toString()) : this.leaveRegistry());
+      if (running) await this.registry().takePlace(this.ctx.id.toString());
     } catch (error) {
       console.error(JSON.stringify({ sprite: "check failed", error: message(error) }));
     }
@@ -532,7 +525,7 @@ export class OutpostContainer extends Container<Env> {
 
   /** The runner of the instance's Sprite has ended. */
   async endMachine() {
-    await this.stopSprite();
+    await this.sprite.stop();
   }
 
   /** The conversation of the run that the runner runs now, if there is one. */
@@ -589,7 +582,8 @@ export class OutpostContainer extends Container<Env> {
    * instance for the container.
    */
   async shell(request: OutpostShell): Promise<OutpostShellResult> {
-    if (await this.onSprite()) throw new Error(`The container \`${request.container}\` runs on Fly.io, and Factory can't connect to it yet.`);
+    const onCloudflare = !this.env.SPRITE || this.ctx.container?.running;
+    if (!onCloudflare || (await this.onSprite())) throw new Error(`The container \`${request.container}\` runs on Fly.io, and Factory can't connect to it yet.`);
     const place = instanceWorktree(request.name);
     if (!place) throw new Error(`${request.name} isn't an instance name.`);
     let env: Record<string, string> = {};

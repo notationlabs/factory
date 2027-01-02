@@ -1,6 +1,6 @@
 {
   "name": "@notation/factory-github",
-  "version": "0.26.1",
+  "version": "0.27.0",
   "author": "Daniel Grant",
   "license": "MIT",
   "repository": {
@@ -49,8 +49,8 @@
     }
   },
   "dependencies": {
-    "@notation/durable": "0.16.0",
-    "@notation/resource": "0.43.1",
+    "@notation/durable": "0.16.1",
+    "@notation/resource": "0.44.0",
     "valibot": "^1.1.0"
   },
   "peerDependencies": {

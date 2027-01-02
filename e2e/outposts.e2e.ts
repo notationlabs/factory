@@ -56,10 +56,9 @@ test("a commit during a build replaces the build", async () => {
 
 test("a container whose image doesn't build is reported as failed, and the other one still builds", async () => {
   await hub.push("broken");
-  // Each container's build has all of `.factory/`, so the new file rebuilds `dev` too.
-  assert.deepEqual((await hub.deployed("broken")).builds, ["dev", "ci"]);
+  // The image of `dev` doesn't copy the new files, so it isn't built again.
+  assert.deepEqual((await hub.deployed("broken")).builds, ["ci"]);
   assert.equal((await hub.built("ci", "broken")).state, "failure");
-  await succeeded("dev", "broken");
   assert.equal((await outposts()).length, 2);
 });
 

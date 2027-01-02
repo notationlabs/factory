@@ -5,7 +5,7 @@ import defaultDockerfile from "factory:dockerfile";
 import { cloudflare } from "../lib/cloudflare-api.ts";
 import { isOldJobRun, OUTPOST_HEADERS } from "./outpost-api.ts";
 import outpostBundle from "./outpost.gen.ts";
-import { DOCKER_BIN, imageSource, type RuntimeAccount, wranglerConfig } from "./outpost-source.ts";
+import { DOCKER_BIN, imageSource, type RuntimeAccount, sourceHash, wranglerConfig } from "./outpost-source.ts";
 import type { OutpostAccess } from "./shell.ts";
 import { type OutpostSettings, settingsOf } from "./outpost-settings.ts";
 import type { DeploymentEnv } from "./outpost-deployment.ts";
@@ -37,6 +37,8 @@ export const verifyRun = async (env: OutpostsEnv, worker: string, timestamp: str
  *    names no image, and each of its runtimes' setups.
  * 3. `wrangler.json` and `outpost.js`, the outpost Worker, which Workers
  *    Builds deploys as it is.
+ *
+ * `reads` is the paths in `.factory/` that the image can depend on.
  */
 const outpostSource = (
   settings: OutpostSettings,
@@ -53,7 +55,7 @@ const outpostSource = (
   Object.assign(source, image.source);
   source["wrangler.json"] = wranglerConfig(settings, worker, repo, id, container, image);
   source["outpost.js"] = outpostBundle;
-  return source;
+  return { source, reads: image.reads };
 };
 
 /** What each of the repo's outpost Workers is built from. Throws an `InvalidOutpost` if the hub can't build one of the containers. */
@@ -68,20 +70,19 @@ export const outpostSources = async (
   return Promise.all(
     Object.entries(outpost.containers ?? {}).map(async ([container, config]) => {
       const worker = await outpostWorkerName(settings, repo, container);
-      let source: Record<string, string>;
+      let built: ReturnType<typeof outpostSource>;
       try {
-        source = outpostSource(settings, worker, repo, container, config, files, env.ACCOUNTS);
+        built = outpostSource(settings, worker, repo, container, config, files, env.ACCOUNTS);
       } catch (error) {
         throw new InvalidOutpost(error instanceof Error ? error.message : String(error));
       }
       const sourceExecutables = [DOCKER_BIN, ...executables.map((path) => `.factory/${path}`)].sort();
-      const entries = Object.entries(source).sort(([a], [b]) => a.localeCompare(b));
       return {
         container,
         worker,
-        files: source,
+        files: built.source,
         executables: sourceExecutables,
-        hash: await sha256(JSON.stringify([entries, sourceExecutables])),
+        hash: await sourceHash(built.source, sourceExecutables, Object.keys(files), built.reads),
       };
     }),
   );

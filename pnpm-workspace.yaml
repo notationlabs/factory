@@ -10,6 +10,7 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - '@notation/*'
   - '@pokit/*'
+  - 'pokit'
 packages:
   - packages/*
   - examples/*

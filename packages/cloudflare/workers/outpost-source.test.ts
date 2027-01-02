@@ -5,12 +5,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import * as v from "valibot";
+import { parseTimeout } from "../../factory/lib/timeout.ts";
 import { AuthorizedKeySchema } from "./outpost-settings.ts";
-import { imageSource, instanceType, sshConfig, wranglerConfig } from "./outpost-source.ts";
+import { imageSource, instanceType, sourceHash, sshConfig, wranglerConfig } from "./outpost-source.ts";
 
 const DOCKERFILE = "FROM oven/bun:1-debian\nRUN apt-get install -y git\n";
 const accounts = { claude: { setup: "install claude\n" }, droid: { setup: "install droid\n" } };
 const container = { runtimes: ["claude"], policies: [], files: {} };
+const SETTINGS = {
+  accountId: "account",
+  namespace: "outposts",
+  prefix: "outpost",
+  deployer: "factory-deployer",
+  router: "https://router.example.workers.dev",
+  routerWorker: "factory-router",
+  compatibilityDate: "2026-10-12",
+  sleepAfter: "10m",
+  state: "sqlite" as const,
+  maxInstances: 5,
+};
 
 const runDocker = (t: TestContext, command: string, behavior: string) => {
   const dir = mkdtempSync(join(tmpdir(), "factory-docker-"));
@@ -144,20 +157,8 @@ test("a container with an instance type that Cloudflare doesn't have fails its d
 });
 
 test("an outpost Worker binds the router's service gateway, and names its repo and container in its vars", () => {
-  const settings = {
-    accountId: "account",
-    namespace: "outposts",
-    prefix: "outpost",
-    deployer: "factory-deployer",
-    router: "https://router.example.workers.dev",
-    routerWorker: "factory-router",
-    compatibilityDate: "2026-10-12",
-    sleepAfter: "10m",
-    state: "sqlite" as const,
-    maxInstances: 5,
-  };
   const image = imageSource(container, {}, accounts, DOCKERFILE);
-  const config = JSON.parse(wranglerConfig(settings, "outpost-abc", "acme/api", "dev", container, image));
+  const config = JSON.parse(wranglerConfig(SETTINGS, "outpost-abc", "acme/api", "dev", container, image));
   assert.deepEqual(
     config.services.find((service: { binding: string }) => service.binding === "SERVICES"),
     { binding: "SERVICES", service: "factory-router", entrypoint: "ServiceGateway" },
@@ -195,4 +196,26 @@ test("an authorized key must be an ssh-ed25519 key", () => {
   const rsa = v.safeParse(AuthorizedKeySchema, { name: "bob", publicKey: "ssh-rsa AAAAB3NzaC1yc2E bob" });
   assert.ok(!rsa.success);
   assert.match(rsa.issues[0].message, /ssh-ed25519/);
+});
+
+/** The hash of a container's source when `.factory/` has `files`. */
+const hashOf = (image: string | undefined, files: Record<string, string>, executables: string[] = []) => {
+  const { source, reads } = imageSource({ ...container, ...(image && { image }) }, files, accounts, DOCKERFILE);
+  const own = Object.fromEntries(Object.entries(files).map(([path, content]) => [`.factory/${path}`, content]));
+  return sourceHash({ ...own, ...source }, executables.map((path) => `.factory/${path}`), Object.keys(files), reads);
+};
+
+test("only the files that a container's image reads change the hash of its source", async () => {
+  const files = { Dockerfile: "FROM debian\nCOPY setup.sh /\n", "setup.sh": "a", "prompt.md": "a", "ci.Dockerfile": "FROM node" };
+  const hash = await hashOf("Dockerfile", files);
+  assert.equal(await hashOf("Dockerfile", { ...files, "prompt.md": "b", "ci.Dockerfile": "FROM bun", "new.ts": "" }, ["prompt.md"]), hash);
+  assert.notEqual(await hashOf("Dockerfile", { ...files, "setup.sh": "b" }), hash);
+  assert.notEqual(await hashOf("Dockerfile", files, ["setup.sh"]), hash);
+  assert.notEqual(await hashOf("Dockerfile", { ...files, Dockerfile: "FROM node\nCOPY setup.sh /\n" }), hash);
+  assert.equal(await hashOf(undefined, files), await hashOf(undefined, {}));
+});
+
+test("a rollout leaves an instance alone for longer than a run of 12 hours", () => {
+  const { containers } = JSON.parse(wranglerConfig(SETTINGS, "outpost-abc", "acme/api", "dev", container, imageSource(container, {}, accounts, DOCKERFILE)));
+  assert.ok(containers[0].rollout_active_grace_period * 1000 > parseTimeout("12h")!);
 });

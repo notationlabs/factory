@@ -22,7 +22,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `Repo` | The Artifacts repo that holds the Worker's source | Never updated |
 | `Worker` | The outpost Worker, which starts as a placeholder that answers 503, so that `DeliveryInbox` waits for the first build | Workers Builds deploys its code |
-| `Source` | The hash of the files on the repo's `main` | A new hash pushes the files |
+| `Source` | The hash of the files on the repo's `main` that the build depends on | A new hash pushes the files |
 | `Trigger` | The Workers Builds trigger that builds each push with `npx wrangler deploy` | Never updated |
 
 The Worker and the repo share the name `<prefix>-<sha256(repo/container)[0..12]>`. The name of the Cloudflare container application is the same, with consecutive hyphens collapsed.
@@ -35,6 +35,8 @@ On each deploy, Notation compares these resources with its state and with Cloudf
 - The resources of a removed container are deleted.
 
 Before a push, and before it deletes a Worker, the deployer cancels the Worker's builds and waits for them to stop. Otherwise an old build could deploy over the new source, or bring back the deleted Worker.
+
+The source has all of `.factory/`, but `sourceHash` leaves out the files that the Dockerfile can't copy. `contextFiles` in `packages/cloudflare/lib/build-context.ts` finds those that it can. If it can't tell which files an instruction reads, for example because of a wildcard or a variable, it includes more files than the image needs. The files that the hash leaves out can be out of date in the Artifacts repo.
 
 The source files aren't part of the state, which holds only their hash. `Source` reads the last push from the Durable Object's storage. If the build of that push failed or was cancelled, the hash reads as empty, so the next deploy pushes the source again.
 
@@ -51,7 +53,7 @@ Using `isomorphic-git` over an in-memory `memfs` volume in `packages/cloudflare/
 | `Dockerfile` | Container `image` or default Debian Dockerfile plus injected `factoryLayers` |
 | `.env` | Sets `WRANGLER_DOCKER_BIN=./factory-docker` for Wrangler |
 | `factory-docker` | Executable shell script that retries a push if Docker times out waiting for response headers |
-| `wrangler.json` | Worker and container config with `no_bundle`, `max_instances` from `maxInstances`, `regions`, and `sleepAfter` |
+| `wrangler.json` | Worker and container config with `no_bundle`, `max_instances` from `maxInstances`, `regions`, `sleepAfter`, and `rollout_active_grace_period`, which keeps a rollout from interrupting runs |
 | `outpost.js` | Pre-bundled `outpost.gen.ts` hosting `OutpostContainer` |
 
 Repository Dockerfiles only need project toolchains because `factoryLayers` appends the runtime environment in four steps:
